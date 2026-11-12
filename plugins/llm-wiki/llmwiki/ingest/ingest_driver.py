@@ -96,19 +96,31 @@ budget, opening no transaction):
     (always) -> delete the sidecar. Print {committed:true} or {rolled_back:true}.
 
   abort <root>
-    rollback + release_lock + delete sidecar (manual recovery, D-g). Safe when a
-    sidecar exists; no-op-with-message if none.
+    rollback + release_lock + delete sidecar (manual recovery, D-g; an operator
+    verb, never run by an orchestrator). Recovers from a sidecar, a journal or a
+    lock alone; no-op-with-message if none of them remains. Does NOT check
+    whether the owning ingest is still running: it refuses only when the sidecar
+    and lock tokens both exist and differ, so run it only after confirming no
+    other ingest uses this wiki root.
 
   enumerate <root> <glob>   (read-only helper, plan §2 A-1 / G-a/G-b/G-e/G-d)
     Expand the glob in Python (`Path.glob`, no shell expansion; OS-independent +
-    deterministic via sorting). Force-exclude wiki-internal paths (G-b: raw/,
-    wiki/, .git/, .qmd/, SCHEMA.md, .llmwiki[.lock/.txn], log.md, index.md,
-    .cc-turn-ledger.jsonl); files only. (F7: the turn ledger is a driver state
-    file — excluding it prevents enumerate from self-ingesting it.)
+    deterministic via sorting). A relative glob or directory resolves against the
+    process CWD (the same base a single-file `begin` uses), not against <root>;
+    an absolute glob is accepted. The metacharacter-free leading part of the
+    pattern is resolved first and the rest is expanded beneath it.
+    Force-exclude self-ingestion paths (G-b), files only. Matched at any depth:
+    .git/, .qmd/, .llmwiki[.lock/.txn], .cc-turn-ledger.jsonl and the other
+    llm-wiki state names. Matched only directly under a wiki root (<root> and
+    any ancestor directory holding a `.llmwiki` marker): raw/, wiki/, SCHEMA.md,
+    log.md, index.md. (F7: the turn ledger is a driver state file — excluding
+    it prevents enumerate from self-ingesting it.)
     A directory-only argument (`./docs/`) is sugar for `<dir>/**/*` restricted to
-    a text-type extension allowlist (G-e). `**` recurses (G-d). Zero matches is
-    an explicit error. No lock / checkpoint / write — pure enumeration. Print
-    {files: [rel_path,...], excluded: <count>, pattern: <effective glob>}.
+    a text-type extension allowlist (G-e). `**` recurses (G-d). Zero matches or
+    an unexpandable pattern is an explicit error (rc 2). No lock / checkpoint /
+    write — pure enumeration. Print {files: [path,...], excluded: <count>,
+    pattern: <effective glob>, base: <CWD, POSIX>}; each `files` entry is
+    accepted verbatim by `begin` run from the same CWD.
 
   session-plan <root> [--pj=<name>] [--workspace] [--scope=<scope>]
         [--kind=auto|fe_b_prime|fe_pi_log] [--sid=<sid>]
@@ -1262,17 +1274,26 @@ def abort(wiki_root: str) -> dict:
 # --------------------------------------------------------------------------- #
 # verb: enumerate  (read-only glob expansion; plan §2 A-1, G-a/G-b/G-e/G-d)
 # --------------------------------------------------------------------------- #
-# Force-excluded wiki-internal paths (G-b): self-ingestion guard. Any candidate
-# whose POSIX relative path is, or lives under, one of these is dropped.
-_EXCLUDED_DIRS = ("raw", "wiki", ".git", ".llmwiki.txn.d", ".llmwiki.toggle.d", ".qmd")
+# Force-excluded wiki-internal paths (G-b): self-ingestion guard. These names are
+# llm-wiki-specific (or `.git`), so they cannot collide with a user's own files:
+# a candidate whose output path has one as a directory segment, or whose basename
+# is one of the files, is dropped at ANY depth. The generic names (raw, wiki,
+# SCHEMA.md, log.md, index.md) are matched only under a wiki root, below.
+_EXCLUDED_DIRS = (".git", ".llmwiki.txn.d", ".llmwiki.toggle.d", ".qmd")
 _EXCLUDED_FILES = (
-    "SCHEMA.md", ".llmwiki", ".llmwiki.lock", ".llmwiki.txn",
-    "log.md", "index.md", ".cc-turn-ledger.jsonl",
+    ".llmwiki", ".llmwiki.lock", ".llmwiki.txn",
+    ".cc-turn-ledger.jsonl",
     # The source-ref log is a driver state file exactly like the turn ledger
     # above — referenced by constant (not re-typed) so a rename cannot drift
     # this exclusion and let `enumerate` self-ingest it.
     source_ref_log.SOURCE_REF_LOG_NAME,
 )
+
+# Generic names that are wiki-internal only directly under a wiki root (`<root>` as
+# given, or an ancestor directory holding a `.llmwiki` marker); elsewhere they are
+# ordinary user folders and documents.
+_ROOT_ONLY_DIRS = ("raw", "wiki")
+_ROOT_ONLY_FILES = ("SCHEMA.md", "log.md", "index.md")
 
 # Text-type default extension allowlist (G-e). A directory-only argument
 # (e.g. `./docs/`) is sugar for `<dir>/**/*` restricted to these extensions;
@@ -1282,81 +1303,164 @@ _TEXT_EXTENSIONS = frozenset({
 })
 
 
-def _is_excluded_internal(rel_posix: str) -> bool:
-    """True if a wiki-relative POSIX path is a force-excluded internal path (G-b)."""
-    parts = rel_posix.split("/")
-    # Drop anything under an excluded directory (raw/, wiki/, .git/) at any depth.
+def _is_excluded_internal(out_posix: str) -> bool:
+    """True if an output path carries an any-depth llm-wiki state name (G-b)."""
+    parts = out_posix.split("/")
+    # Drop anything under an excluded directory (.git/, .qmd/, ...) at any depth.
     if any(seg in _EXCLUDED_DIRS for seg in parts):
         return True
-    # Drop excluded files matched anywhere in the tree (e.g. nested SCHEMA.md).
+    # Drop excluded state files matched anywhere in the tree.
     if parts[-1] in _EXCLUDED_FILES:
         return True
     return False
 
 
+def _is_wiki_root_internal(path: Path, wiki_root: Path, marker_cache: dict) -> bool:
+    """True if `path` is a generic-named internal directly under a wiki root.
+
+    Wiki roots are `wiki_root` as given plus every ancestor of the resolved
+    candidate that holds a `.llmwiki` marker (D8), so a neighbouring or enclosing
+    wiki is guarded the same way. Containment is judged on resolved paths.
+    """
+    resolved = path.resolve()
+    roots = [wiki_root]
+    for ancestor in resolved.parents:
+        has_marker = marker_cache.get(ancestor)
+        if has_marker is None:
+            has_marker = (ancestor / marker.MARKER_NAME).exists()
+            marker_cache[ancestor] = has_marker
+        if has_marker:
+            roots.append(ancestor)
+    for root in roots:
+        try:
+            parts = resolved.relative_to(root).parts
+        except ValueError:
+            continue
+        if len(parts) > 1 and parts[0] in _ROOT_ONLY_DIRS:
+            return True
+        if len(parts) == 1 and parts[0] in _ROOT_ONLY_FILES:
+            return True
+    return False
+
+
+def _split_glob_anchor(pattern: str) -> tuple[str, str]:
+    """Split `pattern` into (leading directories free of metacharacters, the rest).
+
+    The leading part ends at the last separator before the first `*`, `?` or `[`;
+    `.` and `..` segments stay in it. With no metacharacter the whole pattern is
+    the leading part.
+    """
+    metas = [i for i in (pattern.find(c) for c in "*?[") if i >= 0]
+    if not metas:
+        return pattern, ""
+    first_meta = min(metas)
+    cut = max(pattern.rfind("/", 0, first_meta), pattern.rfind("\\", 0, first_meta)) + 1
+    return pattern[:cut], pattern[cut:]
+
+
 def enumerate_files(wiki_root: str, glob: str) -> dict:
     """Expand a glob in Python (G-a), drop internal paths (G-b), files only.
 
-    - `glob` is expanded with `pathlib.Path.glob` relative to `wiki_root`
+    - A relative `glob` resolves against the process CWD (the base a single-file
+      `begin` reads from), NOT against `wiki_root`; an absolute `glob` is accepted.
+      The metacharacter-free leading directories are resolved first (lexically,
+      `..` allowed) and the rest is expanded beneath them with `pathlib.Path.glob`
       (NO shell expansion; OS-independent + deterministic via sorting).
     - A directory-only argument (trailing `/`, or an existing directory with no
       glob metacharacters) is sugar for `<dir>/**/*` restricted to the text-type
       extension allowlist (G-e).
     - An explicit glob with its own extension is honored as-is; the G-b internal
-      exclusions still apply.
-    - `**` recursion works (G-d). Zero matches is an explicit error (G-d).
+      exclusions still apply: llm-wiki state names at any depth, and the generic
+      names (raw/, wiki/, SCHEMA.md, log.md, index.md) only directly under a wiki
+      root (`wiki_root`, or an ancestor holding a `.llmwiki` marker).
+    - `**` recursion works (G-d). Zero matches is an explicit error (G-d), and so
+      is a pattern `pathlib` cannot expand; both are the bare DriverError (rc 2).
 
     Read-only: no lock, no checkpoint, no writes (the per-file transaction stays
     in begin->finish; TA2 wires the loop).
 
-    Output: {files: [<rel path>...], excluded: <count>, pattern: <effective glob>}.
+    Output: {files: [<path>...], excluded: <count>, pattern: <effective glob>,
+    base: <CWD, POSIX>}. A relative pattern yields paths relative to the CWD, an
+    absolute pattern yields absolute POSIX paths; either is accepted verbatim by
+    `begin` run from the same CWD.
     """
-    root = Path(wiki_root)
+    root = Path(wiki_root).resolve()
+    cwd = Path.cwd()
+    base_posix = cwd.as_posix()
 
     # Directory-only sugar (G-e): a trailing slash, or a metacharacter-free token
     # that resolves to an existing directory, becomes `<dir>/**/*` + allowlist.
     glob_meta = any(c in glob for c in "*?[")
     is_dir_only = glob.endswith(("/", "\\")) or (
-        not glob_meta and (root / glob).is_dir()
+        not glob_meta and Path(glob).is_dir()
     )
     if is_dir_only:
         dir_token = glob.rstrip("/\\")
-        effective_pattern = f"{dir_token}/**/*" if dir_token else "**/*"
+        if dir_token:
+            effective_pattern = f"{dir_token}/**/*"
+        elif glob:
+            effective_pattern = f"{glob[0]}**/*"
+        else:
+            effective_pattern = "**/*"
         restrict_to_text = True
     else:
         effective_pattern = glob
         restrict_to_text = False
 
-    matches = sorted(root.glob(effective_pattern))
+    anchor_text, rest = _split_glob_anchor(effective_pattern)
+    absolute = bool(anchor_text) and (
+        os.path.isabs(anchor_text) or anchor_text[0] in "/\\"
+    )
+    if not anchor_text:
+        anchor_dir = cwd
+    elif absolute:
+        anchor_dir = Path(anchor_text)
+    else:
+        anchor_dir = Path(os.path.normpath(os.path.join(cwd, anchor_text)))
+
+    if not rest:
+        matches = [anchor_dir] if anchor_dir.is_file() else []
+    else:
+        try:
+            matches = sorted(anchor_dir.glob(rest))
+        except (ValueError, NotImplementedError, OSError) as exc:
+            raise DriverError(
+                f"cannot expand glob {glob!r} (effective pattern "
+                f"{effective_pattern!r}, base {base_posix}): {exc}"
+            ) from exc
 
     files: list[str] = []
     excluded = 0
+    marker_cache: dict = {}
     for path in matches:
         if not path.is_file():          # files only (drop directory entries)
             continue
-        try:
-            rel = path.relative_to(root)
-        except ValueError:
-            # A match outside the root (e.g. via `..`/absolute glob) is not a
-            # wiki-relative path; treat as excluded rather than emit it.
+        if absolute:
+            out_posix = path.as_posix()
+        else:
+            out_posix = Path(os.path.relpath(path, cwd)).as_posix()
+        if _is_excluded_internal(out_posix):
             excluded += 1
             continue
-        rel_posix = rel.as_posix()
-        if _is_excluded_internal(rel_posix):
+        if _is_wiki_root_internal(path, root, marker_cache):
             excluded += 1
             continue
         if restrict_to_text and path.suffix.lower() not in _TEXT_EXTENSIONS:
             excluded += 1
             continue
-        files.append(rel_posix)
+        files.append(out_posix)
 
     if not files:
         raise DriverError(
             f"glob matched zero files: {glob!r} "
-            f"(effective pattern {effective_pattern!r}, {excluded} excluded)"
+            f"(effective pattern {effective_pattern!r}, base {base_posix}, "
+            f"{excluded} excluded)"
         )
 
-    return {"files": files, "excluded": excluded, "pattern": effective_pattern}
+    return {
+        "files": files, "excluded": excluded, "pattern": effective_pattern,
+        "base": base_posix,
+    }
 
 
 # --------------------------------------------------------------------------- #

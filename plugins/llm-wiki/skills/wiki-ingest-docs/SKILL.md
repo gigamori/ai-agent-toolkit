@@ -59,7 +59,7 @@ you thread transaction state by hand, STOP and report
 > `apply-finish`). A lightweight or minimal model tends to drop the Stage2 apply dispatch, or
 > mistake the raw Stage1 blob for finished pages, or skip the `apply-finish` call — any of which
 > leaves the transaction **open** (a stale `.llmwiki.lock` / `.llmwiki.txn` with no pages
-> written; see the stuck-transaction recovery note at the end). Run it on a capable model.
+> written; see the section "Transaction-residue rule — stop and report" at the end). Run it on a capable model.
 
 > **Execution discipline — run the cycle yourself, one driver call at a time.**
 >
@@ -73,9 +73,10 @@ you thread transaction state by hand, STOP and report
 > - **NEVER parse driver stdout with tools.** No `jq` / `ConvertFrom-Json` / improvised
 >   parsers — deterministic extraction is code-owned by the driver verbs and the stdout JSON
 >   is deliberately small (E1); read the fields you need directly.
-> - **NEVER hand-clear a stuck transaction.** Recover a residual `.llmwiki.lock` /
->   `.llmwiki.txn.d` ONLY with `ingest abort`, never `rm -f`. On a lock-held `begin` error,
->   STOP and run `ingest abort` first.
+> - **NEVER hand-clear a stuck transaction.** Never delete or move a residual
+>   `.llmwiki.lock` / `.llmwiki.txn` / `.llmwiki.txn.d`, and never `rm -f` it. A lock-held
+>   `begin` error and every other transaction-residue signal are handled only as the
+>   section "Transaction-residue rule — stop and report" (at the end) says.
 
 ## Step 0 — Dispatch: single file vs glob / directory (deterministic, do not guess)
 
@@ -92,7 +93,8 @@ Apply this exact, deterministic rule to the source token — do not infer intent
 (Rule (c) requires checking whether the token is a directory; if you cannot determine
 that, treat a metacharacter-free, separator-free token as a single file — the default.
 The driver applies the same trailing-separator / directory-only sugar internally, so a
-bare `docs` directory token is also handled there.)
+bare `docs` directory token is also handled there, and it resolves a relative token
+against the same base — the process CWD — so rule (c) and the driver agree.)
 
 - **Single file** → run the per-file ingest cycle in Steps 1–5 once on that token,
   then report. (This is the unchanged classic flow.)
@@ -114,27 +116,37 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest enumerate \
 
 Here `$GLOB` is the source token from Step 0, passed quoted (the double-quotes above
 keep the shell from expanding `*`/`?`/`[` and the driver does the expansion). The driver
-prints JSON `{"files": [<rel-path>...], "excluded": <count>, "pattern": <effective glob>}`:
+prints JSON `{"files": [<path>...], "excluded": <count>, "pattern": <effective glob>,
+"base": <directory>}`:
 
-- `files` — wiki-root-relative POSIX paths, sorted/deterministic. These are the per-file
-  sources for the loop. Force-excluded wiki-internal paths (`raw/`, `wiki/`, `.git`,
-  `SCHEMA.md`, `.llmwiki[.lock/.txn]`, `log.md`, `index.md`) are already dropped (G-b),
-  and a directory-only token is already restricted to the text-type extension allowlist.
+- `files` — sorted/deterministic POSIX paths that `begin` accepts as they are when run from
+  the same working directory: relative to `base` for a relative token, absolute for an
+  absolute token. These are the per-file sources for the loop. Force-excluded paths are
+  already dropped (G-b): llm-wiki state names (`.git`, `.qmd`, `.llmwiki[.lock/.txn]`, the
+  ledger files) anywhere, and the wiki-internal `raw/`, `wiki/`, `SCHEMA.md`, `log.md`,
+  `index.md` only directly under a wiki root (`$WIKI_ROOT`, or any directory holding a
+  `.llmwiki` marker). A folder or file with one of those generic names elsewhere is
+  listed. A directory-only token is already restricted to the text-type extension
+  allowlist.
 - `excluded` — count of dropped candidates (internal + non-text); carry it for the summary.
 - `pattern` — the effective glob actually expanded (directory-only sugar surfaces
   `<dir>/**/*`); echo it to the user so the expansion is visible.
+- `base` — the directory a relative token was resolved against: the process CWD. Show it
+  to the user with `pattern`. Run `enumerate` and every `begin` of the loop from this same
+  working directory; do not `cd` in between.
 
 If `enumerate` exits non-zero it means zero files matched (incl. "all matches
-excluded") — the driver raises this as an explicit error (G-d). Report its stderr and
-stop; nothing was locked or written (`enumerate` is read-only: no lock, no checkpoint,
-no sidecar).
+excluded") or the pattern could not be expanded — the driver raises this as an explicit
+error (G-d). Report its stderr and stop; nothing was locked or written (`enumerate` is
+read-only: no lock, no checkpoint, no sidecar).
 
 ### Step 0b — loop per file (one independent transaction each) + summary
 
 **Before the first `begin`, take the batch-head confirmation (D5).** When `write_mode`
 resolved to `explicit`, a glob/dir run must not ask N times — one question covers the
-whole sweep. Ask ONCE here with `AskUserQuestion`, listing the enumerated `files` (and
-the `excluded` count), for a decision that then applies to every file in the loop:
+whole sweep. Ask ONCE here with `AskUserQuestion`, listing the `base` directory and the
+enumerated `files` (and the `excluded` count), for a decision that then applies to every
+file in the loop:
 
 - **Approve the sweep** → run the loop; do NOT ask again per file.
 - **Decline** → nothing was locked or written yet (`enumerate` is read-only), so simply
@@ -156,13 +168,11 @@ to write; report that the run needs an interactive session or a deliberate
 **A single-file run (Step 0's single-file branch) takes the same confirmation**, asked
 once before its one `begin`.
 
-For each `rel_path` in `files`, run the full per-file cycle Steps 1–5 with
-`"$WIKI_ROOT/$rel_path"` as `$SOURCE` — **not the bare `rel_path`**. `enumerate` returns
-wiki-root-relative POSIX paths (see Step 0a), but `begin` reads its source with
-`Path(source).read_text()`, i.e. resolved against the PROCESS CWD. Passing the bare value
-through therefore fails with `source not readable (missing/dir/permission): <rel_path>`
-whenever the CWD is not the wiki root — measured. Prefixing the resolved root makes the
-two contracts meet without changing either.
+For each entry of `files`, run the full per-file cycle Steps 1–5 with that entry,
+unchanged, as `$SOURCE` — do not prefix `$WIKI_ROOT/`. `enumerate` resolved the pattern
+against the process CWD (`base`) and `begin` reads its source against the same CWD, so
+the entry is already the path `begin` needs, provided both run from the same working
+directory (do not `cd` between them).
 
 Each iteration is a complete, independent transaction:
 `begin` acquires `.llmwiki.lock` and checkpoints (opens the journal), the stages run,
@@ -183,7 +193,10 @@ Maintain four counters across the loop: `total` (= len(files)), `succeeded`, `fa
 - A file that completes Steps 1–5 with a committed `apply-finish` → count `succeeded`.
 - **Failure-continue (G-f):** if any step for a file fails, roll back just that file —
   never abort the other files — count it as `failed`, and continue the loop. Route by
-  where it failed (Step 5): a `begin` error → `begin` already rolled back (replayed the
+  where it failed (Step 5), except that a transaction-residue signal (see the section
+  "Transaction-residue rule — stop and report") is not a failure of one file: it is not
+  counted as `failed`, it gets no `finish fail`, the loop does not continue, and that
+  section governs. Otherwise: a `begin` error → `begin` already rolled back (replayed the
   checkpoint) and released the lock itself, so do not call `finish` — report its stderr
   only; a Stage1/Stage2 error, or a `plan-fanout` budget gate (a failure before apply)
   → call its own `finish fail` (Step 5); an `apply-finish` REJECT (a write gate or an
@@ -241,8 +254,8 @@ acquires the lock then checkpoints (opens the journal) before the front-end, run
 FE-B front-end over the document, runs redaction + content-hash dedup, writes
 the raw artifact (unless a dedup no-op), writes the `.llmwiki.txn` sidecar, and prints
 the contract JSON on stdout. `$SOURCE` is this cycle's source — the single-file token in
-the single-file case, or one `rel_path` from the `enumerate` `files` list in the
-glob/dir loop (Step 0b). The axis overrides (`write_mode=...`, `apply_fanout_k=...`,
+the single-file case, or one entry of the `enumerate` `files` list, taken as it is, in
+the glob/dir loop (Step 0b). The axis overrides (`write_mode=...`, `apply_fanout_k=...`,
 `doc_type=...`, `external=...`) were parsed from `$ARGUMENTS` in Step 0 and apply
 identically to every file in the loop.
 
@@ -316,8 +329,9 @@ If `begin` exits non-zero, report its stderr and stop:
 - "not a wiki root" → this skill requires an active wiki.
 - `config-inconsistency:` → the consistency invariant (`apply_fanout_k ≤ max_count`)
   was violated; nothing was locked or written. Report and stop.
-- a lock-held error → another ingest holds `.llmwiki.lock`; report and stop (the
-  driver already rolled back its checkpoint).
+- a lock-held error (`.llmwiki.lock already held`) or `stale-journal:` → transaction
+  residue; follow the section "Transaction-residue rule — stop and report" (do not retry
+  `begin`).
 
 ## Step 2 — Stage1 EXTRACT (no write tool; untrusted read)
 
@@ -480,16 +494,32 @@ once per enumerated file, yielding N independent per-file transactions — not o
 transaction spanning the batch — after which you return to Step 0b for the next file or
 emit the final summary.
 
-**Stuck-transaction recovery (symptom → abort).** Symptom of a transaction left
-open — a run interrupted before the closing `apply-finish`/`finish` (e.g. a lightweight
-model dropped the Stage2 dispatch or skipped the closing verb): a stale `.llmwiki.lock`,
-`.llmwiki.txn`, and/or
-`.llmwiki.txn.d/` remain in the wiki root while `wiki/` has no new pages. Recovery is
-the operator running the driver's `abort` verb manually (the orchestrator does not invoke
-it automatically), which releases the lock and rolls back the open journal:
+## Transaction-residue rule — stop and report
+
+This rule outranks everything else in this skill: the failure-continue handling, the `finish fail` path and the REJECT handling of `apply-finish`. It also outranks any recovery the driver's own message suggests, such as running `abort` or running `begin` again. "Item" below means whatever one transaction covers in this run: a file, a session, or the whole run.
+
+**Signals.** Any one of these is transaction residue, not the failure of one item:
+
+- (a) `begin` exits 2 and prints `.llmwiki.lock already held` or `stale-journal:` on stderr.
+- (b) A later driver verb for the same item (`plan-fanout`, `apply-finish` or `finish`) exits 2 and prints `no .llmwiki.txn sidecar`, `REFUSED no-journal` or `lock ownership mismatch` on stderr.
+- (c) `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/` remains in the wiki root while no new page was written, seen before this run's first `begin` or after an item's closing verb has returned.
+
+**What a signal means.** (a) Another ingest is running against this wiki root, or an earlier run was interrupted. (b) This item's transaction was closed outside this run, or another ingest holds the lock. (c) An interrupted run left residue, or an ingest is running. In every case you cannot tell whether the residue is yours.
+
+**What you do.**
+
+- Do NOT run `ingest abort`, do NOT call `finish fail`, and do NOT retry `begin`.
+- Do NOT delete or move `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/`.
+- Stop the whole run. If you are processing several items, do not start the next one.
+- Report the wiki root, the stderr line(s) that triggered the stop, and the results so far.
+- Before stopping, do only the exit handling that leaves the wiki root untouched, and only if this skill has it: write the run summary (the counts so far, the number of items left untouched, and this signal as the reason for stopping) and remove temporary directories.
+
+**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root. Then run:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT"
 ```
+
+Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery. It rolls back the open transaction whoever owns it: it checks only that the sidecar token and the lock token match, not whether the owner is still running.
 
 ⟦INGEST-DISCIPLINE⟧ Before every driver call, re-confirm: no delegation, no wrapper scripts, no stdout-parsing tools, no manual lock removal — one verb, one Bash call.

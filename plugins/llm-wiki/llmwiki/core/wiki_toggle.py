@@ -18,8 +18,8 @@ State encoding (existence flag — no file contents parsed):
 So `wiki:off` creates the file, `wiki:on` removes it, and a brand-new session
 (no file) is ON. The toggle is session-sticky purely by the file persisting
 across turns within a session; a new session gets a fresh sid and thus starts
-ON (design: permanent off is the wiki config `activation_scope: manual`, not
-this per-session toggle).
+ON (design: the plugin has no permanent off; the wiki config `activation_scope`
+is INERT, so this per-session toggle is the only off switch).
 
 `prune()` removes `*.off` files older than `PRUNE_AGE_SEC` (mtime) so abandoned
 sessions do not accumulate. Every operation is best-effort: any OSError is

@@ -96,7 +96,7 @@ flowchart LR
 ### Add a document — `/wiki-ingest-docs`
 
 Each command is named after **what you are putting in**: a document, this conversation,
-or other sessions' logs. For a document, point it at a file, a folder, or a quoted glob:
+or other sessions' logs. For a document, point it at a file, a folder, or a quoted glob (relative paths are resolved from the directory you run the command in):
 
 ```
 /wiki-ingest-docs ./docs/rfc-routing.md     # one document
@@ -336,8 +336,8 @@ it back on with `wiki:on`; on turns the reply leads with `[wiki:on]` (mirroring
 taskflow's `[pj:…]`). The switch is **per session and sticky within it** — it stays how
 you last set it until you flip it — and a **new session always starts on**. The off
 state is remembered **per wiki**: if you switch projects mid-session (`pj:<other>`), the
-newly-resolved wiki appears on, and switching back restores your earlier off. (For a
-*permanent* off, set the wiki's `activation_scope` in `SCHEMA.md` instead.) If no wiki
+newly-resolved wiki appears on, and switching back restores your earlier off. (There is
+no permanent-off setting: the `activation_scope` key in `SCHEMA.md` is INERT.) If no wiki
 resolves at all, `wiki:on|off` does nothing — there's nothing to toggle.
 
 ### Keep the wiki current — re-run `/wiki-ingest-sessions` at milestones
@@ -358,7 +358,10 @@ so you can run it as often as you like without duplicating anything (see §4).
 ## 6. Handy recipes
 
 - **Bulk-import a docs tree:** `/wiki-ingest-docs "./docs/**/*.md"` — always quote the glob so
-  your shell doesn't expand it. Wiki-internal files are skipped automatically.
+  your shell doesn't expand it. The wiki's own internal files (its `raw/`, `wiki/`, `SCHEMA.md`,
+  `log.md`, `index.md` and state files) and any `.git/` folder are skipped; same-named folders elsewhere are not. From a
+  repository root, a `**` glob also picks up vendored trees such as `.venv/` and `node_modules/`,
+  so check the list in the confirmation before approving.
 - **Import a folder including notes and logs:** `/wiki-ingest-docs ./notes/` — folders pick up
   text files (`.md .markdown .txt .text .json .jsonl`) and skip images and binaries.
 - **Turn on full-text search for a big wiki (optional):** see the next section.
@@ -390,17 +393,22 @@ with nothing to interrupt it. Once built, questions come back quickly.
 **"Another ingest is already running" but nothing is.**
 An import that was killed partway can leave a stale lock behind. If it left only a bare
 lock (no in-progress transaction), you don't need to do anything: the next import notices
-the previous process is gone and clears the lock automatically. But if it was killed
-mid-transaction (a journal dir remains) — or the lock's owner can't be verified — the lock
-is NOT auto-cleared; roll back the interrupted import explicitly:
+the previous process is gone and clears the lock automatically (the only case where the
+owner's liveness is checked). But if it was killed mid-transaction (a journal dir remains) —
+or the lock's owner can't be verified — the lock is NOT auto-cleared, and the import skills
+stop and report it instead of clearing it. First make sure no other session is importing
+into this wiki; then roll back the interrupted import explicitly:
 
 ```
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root>
 ```
 
 This returns the wiki to its state *before* the interrupted import (removing any
-half-written source) and releases the lock. It's safe to run even if the import was
-interrupted very early.
+half-written source) and releases the lock. `abort` does not check whether the import that
+holds the lock is still running — it rolls back whichever transaction is open — so run it
+only after confirming no other import is active. Run against a live import, it discards that
+import's changes, and that import then fails with `no .llmwiki.txn sidecar`. With no other
+import active, it is safe to run even if the import was interrupted very early.
 
 **An import stalled — a lock remains but no pages were written.**
 `/wiki-ingest` (and `/wiki-ingest-sessions`) runs as a multi-step orchestration. On a very

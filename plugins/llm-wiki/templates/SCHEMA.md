@@ -7,8 +7,8 @@
 # Resolution per axis (code): prompt-explicit > wiki-local config > built-in default.
 # Empty value -> built-in default shown in the comment.
 config:
-  activation_scope: scoped     # scoped|always|manual    (empty -> scoped)
-  read_grounding:  implicit    # implicit|explicit        (empty -> implicit)
+  activation_scope: scoped     # INERT: no code acts on it; a wiki is active via the .llmwiki marker, silenced per session with wiki:off
+  read_grounding:  implicit    # INERT: no code acts on it; the hook always injects the implicit read-grounding text
   write_mode:      explicit    # explicit|implicit        (empty -> explicit)
   write_autocommit: auto       # INERT: the engine invokes no git; kept for config stability
   override_scope:  operation   # operation|session        (empty -> operation)
@@ -97,7 +97,7 @@ A wiki-root holds:
 ```
 
 Rules:
-- Marker presence is the wiki activation condition (when activation_scope=scoped).
+- Marker presence is the wiki activation condition.
   SCHEMA.md is config-only and is never used for detection (avoids generic-name
   misdetection).
 - The marker's `schema` field is forward-compatible. SCHEMA.md is fixed for now;

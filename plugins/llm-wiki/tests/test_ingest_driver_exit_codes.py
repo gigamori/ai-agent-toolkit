@@ -185,7 +185,8 @@ def test_abort_ownership_mismatch_is_sentinel_rc2(tmp_path):
     assert rc != drv.EX_USAGE
 
 
-def test_enumerate_zero_match_is_sentinel_rc2(tmp_path):
+def test_enumerate_zero_match_is_sentinel_rc2(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     _init_wiki(tmp_path)
     rc = drv.main(["enumerate", str(tmp_path), "*.no-such-ext"])
     assert rc == 2

@@ -65,7 +65,7 @@ you thread transaction state by hand, STOP and report
 > `apply-finish`). A lightweight or minimal model tends to drop the Stage2 apply dispatch, or
 > mistake the raw Stage1 blob for finished pages, or skip the `apply-finish` call — any of which
 > leaves the transaction **open** (a stale `.llmwiki.lock` / `.llmwiki.txn` with no pages
-> written; see the stuck-transaction recovery note at the end). Run it on a capable model.
+> written; see the section "Transaction-residue rule — stop and report" at the end). Run it on a capable model.
 
 > **Execution discipline — run the cycle yourself, one driver call at a time.**
 >
@@ -77,9 +77,10 @@ you thread transaction state by hand, STOP and report
 > - **NEVER parse driver stdout with tools.** No `jq` / `ConvertFrom-Json` / improvised
 >   parsers — deterministic extraction is code-owned by the driver verbs and the stdout JSON
 >   is deliberately small (E1); read the fields you need directly.
-> - **NEVER hand-clear a stuck transaction.** Recover a residual `.llmwiki.lock` /
->   `.llmwiki.txn.d` ONLY with `ingest abort`, never `rm -f`. On a lock-held `begin` error,
->   STOP and run `ingest abort` first.
+> - **NEVER hand-clear a stuck transaction.** Never delete or move a residual
+>   `.llmwiki.lock` / `.llmwiki.txn` / `.llmwiki.txn.d`, and never `rm -f` it. A lock-held
+>   `begin` error and every other transaction-residue signal are handled only as the
+>   section "Transaction-residue rule — stop and report" (at the end) says.
 
 ## Step 0 — Resolve the wiki root and the session id
 
@@ -224,8 +225,9 @@ If `begin` exits non-zero, report its stderr and stop:
   violated; nothing was locked or written.
 - a `--turns` hash-check failure (FLOW B) → an entry was EDITED, not merely dropped.
   Nothing was locked or written. Redo Step 0b's filtering with deletions only.
-- a lock-held error → another ingest holds `.llmwiki.lock`; report and stop (the driver
-  already rolled back its checkpoint).
+- a lock-held error (`.llmwiki.lock already held`) or `stale-journal:` → transaction
+  residue; follow the section "Transaction-residue rule — stop and report" (do not retry
+  `begin`).
 
 ## Step 2 — Stage1 EXTRACT (no write tool; untrusted read)
 
@@ -370,13 +372,32 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest project-batch-cl
 Run it on both the success and failure paths (the temp turn JSON is pre-redaction).
 Never `rm -rf` the directory yourself.
 
-**Stuck-transaction recovery (symptom → abort).** A run interrupted before the closing
-`apply-finish`/`finish` leaves a stale `.llmwiki.lock`, `.llmwiki.txn`, and/or
-`.llmwiki.txn.d/` while `wiki/derived/` has no new pages. Recovery is the operator
-running the driver's `abort` verb manually:
+## Transaction-residue rule — stop and report
+
+This rule outranks everything else in this skill: the failure-continue handling, the `finish fail` path and the REJECT handling of `apply-finish`. It also outranks any recovery the driver's own message suggests, such as running `abort` or running `begin` again. "Item" below means whatever one transaction covers in this run: a file, a session, or the whole run.
+
+**Signals.** Any one of these is transaction residue, not the failure of one item:
+
+- (a) `begin` exits 2 and prints `.llmwiki.lock already held` or `stale-journal:` on stderr.
+- (b) A later driver verb for the same item (`plan-fanout`, `apply-finish` or `finish`) exits 2 and prints `no .llmwiki.txn sidecar`, `REFUSED no-journal` or `lock ownership mismatch` on stderr.
+- (c) `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/` remains in the wiki root while no new page was written, seen before this run's first `begin` or after an item's closing verb has returned.
+
+**What a signal means.** (a) Another ingest is running against this wiki root, or an earlier run was interrupted. (b) This item's transaction was closed outside this run, or another ingest holds the lock. (c) An interrupted run left residue, or an ingest is running. In every case you cannot tell whether the residue is yours.
+
+**What you do.**
+
+- Do NOT run `ingest abort`, do NOT call `finish fail`, and do NOT retry `begin`.
+- Do NOT delete or move `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/`.
+- Stop the whole run. If you are processing several items, do not start the next one.
+- Report the wiki root, the stderr line(s) that triggered the stop, and the results so far.
+- Before stopping, do only the exit handling that leaves the wiki root untouched, and only if this skill has it: write the run summary (the counts so far, the number of items left untouched, and this signal as the reason for stopping) and remove temporary directories.
+
+**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root. Then run:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT"
 ```
+
+Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery. It rolls back the open transaction whoever owns it: it checks only that the sidecar token and the lock token match, not whether the owner is still running.
 
 ⟦INGEST-DISCIPLINE⟧ Before every driver call, re-confirm: no delegation, no wrapper scripts, no stdout-parsing tools, no manual lock removal — one verb, one Bash invocation.

@@ -58,8 +58,8 @@ thread transaction state by hand, STOP and report
 > Stage2 apply subagent → `apply-finish`). A lightweight or minimal model tends to drop the
 > Stage2 apply dispatch, or mistake the raw Stage1 blob for finished pages, or skip the
 > `apply-finish` call — any of which leaves that session's transaction **open** (a stale
-> `.llmwiki.lock` / `.llmwiki.txn` with no pages written; see the stuck-transaction
-> recovery note at the end) and stalls the whole per-session loop. Run it on a capable model.
+> `.llmwiki.lock` / `.llmwiki.txn` with no pages written; see the section "Transaction-residue
+> rule — stop and report" at the end) and stalls the whole per-session loop. Run it on a capable model.
 
 > **Execution discipline — run the loop yourself, one driver call at a time (a real Path B
 > run has failed by violating every rule below; each is a hard rule, not style).**
@@ -78,10 +78,12 @@ thread transaction state by hand, STOP and report
 >   python parsers. Every deterministic extraction is already code-owned by a driver verb
 >   (`session-plan` / `project-batch` / `begin` / `plan-fanout` / `apply-finish`); the stdout
 >   JSON is deliberately small (E1) — read the fields you need directly from it.
-> - **NEVER hand-clear a stuck transaction.** A residual `.llmwiki.lock` / `.llmwiki.txn.d`
->   (from an interrupted prior run) is recovered ONLY by `ingest abort` — never `rm -f` the
->   lock/journal (a partial `rm` leaves the `.llmwiki.txn.d` directory and a half-open
->   transaction). If `begin` reports a lock-held error, STOP and run `ingest abort` first.
+> - **NEVER hand-clear a stuck transaction.** Never delete or move a residual
+>   `.llmwiki.lock` / `.llmwiki.txn` / `.llmwiki.txn.d` (from an interrupted prior run), and
+>   never `rm -f` the lock/journal (a partial `rm` leaves the `.llmwiki.txn.d` directory and a
+>   half-open transaction). If `begin` reports a lock-held error, or any other
+>   transaction-residue signal appears, follow only the section "Transaction-residue rule —
+>   stop and report" (at the end).
 
 The turn ledger makes Path B idempotent and incremental: a turn already owned by a
 prior ingest (Path A or a previous Path B run) is dropped at projection time by the
@@ -290,7 +292,10 @@ Maintain five counters across the loop: `total` (= len(sids)), `succeeded`, `fai
   session is exactly the incremental case F6 must not hide.)
 - A sid that completes Steps 4–8 with a committed `apply-finish` → count `succeeded`.
 - **Failure-continue:** if any step for a sid fails, roll back just that sid —
-  never abort the other sessions — count it as `failed`, and continue the loop.
+  never abort the other sessions — count it as `failed`, and continue the loop. A
+  transaction-residue signal (see the section "Transaction-residue rule — stop and
+  report") is not a failure of one sid: it is not counted as `failed`, it gets no
+  `finish fail`, the loop does not continue, and that section governs.
   Route by where it failed (Step 8): a `begin` error → `begin` already rolled back and
   released the lock itself, so do not call `finish` — report its stderr only; a
   Stage1/Stage2 error, or a `plan-fanout` budget gate (a failure before apply) → call
@@ -313,7 +318,7 @@ look silent, RS-d):
 This full summary is mandatory even if every session failed, and even if
 `ledger_skipped_turns` is 0 (0 is a real, informative answer — it means nothing was
 already owned). Report the whole `sids` set as planned; never truncate the loop early or
-silently cut it off (RS-d).
+silently cut it off (RS-d); the one exception is the Transaction-residue rule, which stops the loop and says so in the summary.
 
 **After the summary, clean up the Step 2b temp dir.** Delete `out_dir` (the temp directory
 `project-batch` returned) — it holds the pre-extracted per-sid turn files, which are no
@@ -405,15 +410,17 @@ Then:
   Count the sid as `dedup_skipped`, and continue to the next sid. Do not dispatch the
   stages.
 
-If `begin` exits non-zero, roll back this sid (Step 8 `finish fail` is not needed —
+If `begin` exits non-zero and prints `.llmwiki.lock already held` or `stale-journal:`, that is
+transaction residue, not a failure of this sid: it is NOT failure-continue. Follow the section
+"Transaction-residue rule — stop and report": stop the whole run and do not retry `begin` (do
+not race the loop against a foreign lock).
+
+For any other `begin` error, roll back this sid (Step 8 `finish fail` is not needed —
 `begin` already released its own checkpoint on failure), count it as `failed`, report its
 stderr, and continue the loop (failure-continue):
 - "not a wiki root" → the resolved root lost its marker; report and stop the whole run.
 - `config-inconsistency:` → the consistency invariant (`apply_fanout_k ≤ max_count`) was
   violated; nothing was locked or written for this sid.
-- a lock-held error → another ingest holds `.llmwiki.lock`; report and stop the whole run
-  (the driver already rolled back its checkpoint) — do not race the loop against a
-  foreign lock.
 
 ## Step 5 — Stage1 EXTRACT (no write tool; untrusted read)
 
@@ -577,17 +584,32 @@ ever threaded by you. The loop (Step 3) repeats this whole `begin → … → ap
 once per sid, yielding N independent per-session transactions — not one transaction spanning
 the batch — after which you return to Step 3 for the next sid or emit the final summary.
 
-**Stuck-transaction recovery (symptom → abort).** Symptom of a session's transaction left
-open — a per-session cycle interrupted before the closing `apply-finish`/`finish` (e.g.
-a lightweight model dropped the Stage2 dispatch or skipped the closing verb): a stale
-`.llmwiki.lock`, `.llmwiki.txn`, and/or
-`.llmwiki.txn.d/` remain in the wiki root while `wiki/` has no new pages for that
-session. Recovery is the operator running the driver's `abort` verb manually (the
-orchestrator does not invoke it automatically), which releases the lock and rolls back the
-open journal:
+## Transaction-residue rule — stop and report
+
+This rule outranks everything else in this skill: the failure-continue handling, the `finish fail` path and the REJECT handling of `apply-finish`. It also outranks any recovery the driver's own message suggests, such as running `abort` or running `begin` again. "Item" below means whatever one transaction covers in this run: a file, a session, or the whole run.
+
+**Signals.** Any one of these is transaction residue, not the failure of one item:
+
+- (a) `begin` exits 2 and prints `.llmwiki.lock already held` or `stale-journal:` on stderr.
+- (b) A later driver verb for the same item (`plan-fanout`, `apply-finish` or `finish`) exits 2 and prints `no .llmwiki.txn sidecar`, `REFUSED no-journal` or `lock ownership mismatch` on stderr.
+- (c) `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/` remains in the wiki root while no new page was written, seen before this run's first `begin` or after an item's closing verb has returned.
+
+**What a signal means.** (a) Another ingest is running against this wiki root, or an earlier run was interrupted. (b) This item's transaction was closed outside this run, or another ingest holds the lock. (c) An interrupted run left residue, or an ingest is running. In every case you cannot tell whether the residue is yours.
+
+**What you do.**
+
+- Do NOT run `ingest abort`, do NOT call `finish fail`, and do NOT retry `begin`.
+- Do NOT delete or move `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/`.
+- Stop the whole run. If you are processing several items, do not start the next one.
+- Report the wiki root, the stderr line(s) that triggered the stop, and the results so far.
+- Before stopping, do only the exit handling that leaves the wiki root untouched, and only if this skill has it: write the run summary (the counts so far, the number of items left untouched, and this signal as the reason for stopping) and remove temporary directories.
+
+**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root. Then run:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT"
 ```
+
+Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery. It rolls back the open transaction whoever owns it: it checks only that the sidecar token and the lock token match, not whether the owner is still running.
 
 ⟦INGEST-DISCIPLINE⟧ Before every driver call, re-confirm: no delegation, no wrapper scripts, no stdout-parsing tools, no manual lock removal — one verb, one Bash call.

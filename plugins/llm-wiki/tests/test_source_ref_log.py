@@ -166,7 +166,8 @@ def test_dedup_noop_appends_nothing(tmp_path):
     assert _no_txn_residue(tmp_path)
 
 
-def test_source_ref_log_is_excluded_from_enumerate(tmp_path):
+def test_source_ref_log_is_excluded_from_enumerate(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     _init_wiki(tmp_path)
     (tmp_path / "doc.md").write_text("# doc", encoding="utf-8")
     srl.append_entries(tmp_path, [srl.SourceRefEntry(

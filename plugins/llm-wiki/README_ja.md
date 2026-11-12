@@ -69,7 +69,7 @@ wiki はプラグインの `templates/` から初期化される：
 
 1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。**pj** scope で解決した場合は wiki↔taskflow の棲み分けガイド（恒久・横断知識 → wiki／タスク遂行文脈・進捗 → taskflow）と filing 提案規範も加わる。何も解決しなければプラグインは不可視のまま。
 
-   **セッション単位でトグル — `wiki:on` / `wiki:off`。** wiki が解決されている限り既定は on。プロンプトの任意の位置に `wiki:off` を含めると、現在のセッションだけ静かにできる：hook は `wiki-active` / filing の注入を抑止し、最小限の `[wiki:off]` 通知のみを注入する（Claude は返答の冒頭に `[wiki:off]` を出し、wiki に触れない）。`wiki:on` で戻す。状態は解決した wiki root 直下の per-session marker（`.llmwiki.toggle.d/<session_id>.off`、存在 = off）なので、**セッション内では sticky**、**新しいセッションは on** で始まる。*恒久的な* off は代わりに wiki の `SCHEMA.md` の `activation_scope` を使う。wiki が一切解決されない場合、`wiki:on|off` は無視される（何も注入しない — pj 未割当と同型）。
+   **セッション単位でトグル — `wiki:on` / `wiki:off`。** wiki が解決されている限り既定は on。プロンプトの任意の位置に `wiki:off` を含めると、現在のセッションだけ静かにできる：hook は `wiki-active` / filing の注入を抑止し、最小限の `[wiki:off]` 通知のみを注入する（Claude は返答の冒頭に `[wiki:off]` を出し、wiki に触れない）。`wiki:on` で戻す。状態は解決した wiki root 直下の per-session marker（`.llmwiki.toggle.d/<session_id>.off`、存在 = off）なので、**セッション内では sticky**、**新しいセッションは on** で始まる。プラグインに恒久的な off の設定は無い：`SCHEMA.md` の `activation_scope` キーは INERT で、hook を止めない。wiki が一切解決されない場合、`wiki:on|off` は無視される（何も注入しない — pj 未割当と同型）。
 
 2. **何かを入れる。** コマンドは**対象**で命名されている — ドキュメントか、今している会話か、他セッションのログか：
 
@@ -87,7 +87,9 @@ wiki はプラグインの `templates/` から初期化される：
    /wiki-ingest-docs ./docs/                     # ディレクトリ：./docs/**/* として展開し、テキスト系 allowlist に限定
    ```
 
-   ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）のみ拾い、非テキスト（例：画像）はスキップする。バッチでは 1 ファイルの失敗は**そのファイルだけ**ロールバックして続行し、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する。0 件マッチはエラー。
+   ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）のみ拾い、非テキスト（例：画像）はスキップする。バッチでは 1 ファイルの失敗は**そのファイルだけ**ロールバックして続行し、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する。0 件マッチはエラー。ロックが保持されている（`.llmwiki.lock already held`）、`stale-journal:` が報告された、後続の手順が `no .llmwiki.txn sidecar` / `REFUSED no-journal` / `lock ownership mismatch` を報告した、という場合はファイル単位の失敗ではない：スキルは実行全体を止めて報告する（下の「回復（recovery）」参照）。
+
+   相対の glob / ディレクトリは現在の作業ディレクトリ（単一ファイルの引数と同じ基準）を基準に展開し、絶対パスも指定できる。除外するのは wiki 内部のパスと `.git/` だけ：llm-wiki の状態ファイル・フォルダ（`.qmd/` を含む）と `.git/` は任意の深さで、`raw/`・`wiki/`・`SCHEMA.md`・`log.md`・`index.md` は wiki root の直下だけを除外する。それ以外の場所にある同名のフォルダやファイルは列挙される。リポジトリの root から `**` を使うと `.venv/` や `node_modules/` のような vendored ツリーも列挙される。既定の `write_mode=explicit` では、書き込みの前にバッチ先頭の確認で基準ディレクトリとファイルの一覧が示される。
 
    何かが書き込まれる前に、解決値の一行宣言（`[wiki] write_mode = explicit (default)` …）が出る。既定の `write_mode=explicit` では Stage 2 のページ適用前に確認する。ingest 全体は（ファイル単位の）単一のファイルジャーナル・トランザクションなので、失敗や却下時は wiki が ingest 前の状態にロールバックする。
 
@@ -113,7 +115,13 @@ wiki はプラグインの `templates/` から初期化される：
 
 7. **Promote。** `wiki/derived/` のページが source tier に値する時：`/wiki-promote wiki/derived/retry-policy.md`。明示的な承認と contamination チェックの後、`wiki/retry-policy.md` へ move し inbound link を rewrite する。derived→source の唯一の経路。
 
-**回復（recovery）。** ingest が中断（プロセスが途中で kill）されると `.llmwiki.lock` と `.llmwiki.txn.d/` のジャーナルディレクトリが残ることがある。**単独の** stale lock — 死んだプロセスが残し、進行中トランザクションが無い（ジャーナルも sidecar も無い）もの — は次の ingest で自動回収される（記録された所有 pid の生存を確認し、疑わしきは held 扱いの fail-closed なので稼働中の ingest は決して奪わない）。ジャーナルや sidecar を伴う lock（中断されたトランザクション）は自動回収され**ない** — `abort` verb で明示的に回復する。`abort` は ingest 前の状態へロールバックし（ジャーナルを再生して orphan な `raw/` 生成物を除去し）lock を解放する。トランザクションの sidecar が書かれる前にクラッシュした場合でも回復する（sidecar だけでなくジャーナル / lock を手掛かりにする）：
+**回復（recovery）。** ingest が中断（プロセスが途中で kill）されると `.llmwiki.lock` と `.llmwiki.txn.d/` のジャーナルディレクトリが残ることがある。扱いは 3 通りに分かれる：
+
+- **自動回収（生存確認あり）。** **単独の** stale lock — 死んだプロセスが残し、進行中トランザクションが無い（ジャーナルも sidecar も無い）もの — は次の ingest で自動回収される。記録された所有 pid の生存を確認し、疑わしきは held 扱いの fail-closed なので、稼働中の ingest は決して奪わない。生存確認があるのはここだけ。
+- **自動では回収されないもの。** ジャーナルや sidecar を伴う lock（中断されたトランザクション）や、`begin` が報告する `stale-journal:` は、ingest スキルも消さない。止まって報告する。
+- **手動の `abort`（生存確認なし）。** operator が `abort` verb を実行すると、開いているトランザクションの持ち主にかかわらず、ingest 前の状態へロールバックし（ジャーナルを再生して orphan な `raw/` 生成物を除去し）lock を解放する。トランザクションの sidecar が書かれる前にクラッシュした場合でも回復する（sidecar だけでなくジャーナル / lock を手掛かりにする）。持ち主が動いているかは確かめない：拒否するのは、sidecar と lock の token が両方あって食い違う場合だけ。実行する前に、この wiki root に取り込み中の別のセッションが無いことを確かめること — 動いている ingest に実行すると、その ingest の変更が消え、次の手順は `no .llmwiki.txn sidecar` で失敗する。
+
+実行のしかた：
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root>
@@ -127,7 +135,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root
 
 ### scope 検出
 
-`activation_scope: scoped` は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装される：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外ではプラグインは不可視）。注入されるコンテキストと `wiki-query` skill の description が query を自動起動させる。書込を伴う操作は明示的コマンドで、hook には依存しない。
+有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外ではプラグインは不可視）。注入されるコンテキストと `wiki-query` skill の description が query を自動起動させる。書込を伴う操作は明示的コマンドで、hook には依存しない。
 
 hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wiki:off` マーカーが per-session フラグを設定する（解決した wiki root 直下に `.llmwiki.lock` / `.cc-turn-ledger.jsonl` と並べて `.llmwiki.toggle.d/<session_id>.off`、存在 = off として保持。`llmwiki/core/wiki_toggle.py` が管理し、best-effort で放置セッションを mtime prune する）。off の間は `wiki-active` / filing ブロック全体を抑止し、最小限の `[wiki:off]` 通知のみ注入する。トグルは wiki が解決された時のみ効き（それ以外は何も注入しない）、セッション sticky で既定 on（新しいセッションは on で始まる）。トグルディレクトリは ingest から強制除外される（self-ingestion guard の `.llmwiki.toggle.d`）。`.llmwiki.txn.d` と同様。
 
@@ -135,7 +143,7 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 書込を伴う 3 コマンドは、パイプラインの重さではなく**対象**で命名されている：`/wiki-ingest-docs` はドキュメント、`/wiki-file` は今している会話、`/wiki-ingest-sessions` は他セッションのログを取る。3 つとも同じ 2 段 `extract → apply` core を単一のファイルジャーナル・トランザクション内で回す。
 
-`/wiki-ingest-docs` は 3rd-party ソース（FE-B）を ingest する。引数は単一ファイルのほか、**クォートした glob**（`"./docs/**/*.md"`）や**ディレクトリ**（`./docs/`）も指定できる：driver が（シェルではなく）Python で展開し、wiki 内部パスを強制除外し、ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）に限定する。glob/ディレクトリは**1 ファイル 1 トランザクション**で ingest し、1 ファイルの失敗はそのファイルだけロールバックして続行、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する（0 件マッチはエラー）。
+`/wiki-ingest-docs` は 3rd-party ソース（FE-B）を ingest する。引数は単一ファイルのほか、**クォートした glob**（`"./docs/**/*.md"`）や**ディレクトリ**（`./docs/`）も指定できる：driver が（シェルではなく）Python で、現在の作業ディレクトリを基準に展開し（絶対パスも指定できる）、wiki 内部パス（llm-wiki の状態名と `.git/` は任意の深さで、`raw/`・`wiki/`・`SCHEMA.md`・`log.md`・`index.md` は wiki root の直下だけ。それ以外の場所にある同名のフォルダやファイルは列挙される）を強制除外し、ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）に限定する。glob/ディレクトリは**1 ファイル 1 トランザクション**で ingest し、1 ファイルの失敗はそのファイルだけロールバックして続行、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する（0 件マッチはエラー）。ロック保持やその他のトランザクション残骸はファイル単位の失敗ではなく、実行全体を止める（上記「回復（recovery）」参照）。
 
 `external=<url>` は ingest 対象ドキュメントに citation 用の permalink を付ける。これはページ frontmatter には書かれない：driver が wiki root の **source-ref 台帳** `.llmwiki.source-ref.jsonl` に追記する — append-only な JSON Lines で、1 レコード = 1 raw 生成イベント。raw の wiki 相対パス、content hash、`provenance`、`derived_origin`（あれば）、`doc_type`（あれば）、`external_locator`（指定された場合のみ）、記録日を保持する。**絶対パスは決して記録しない。** この台帳は `.cc-turn-ledger.jsonl` と同じ driver-written state file クラス：エンジンが書き、ingest トランザクションの journal に載り（rollback でレコードごと戻る）、Stage 2 の allowlist write ツールは構造的に触れない。
 
@@ -143,7 +151,7 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 現時点では 2 つの制限がある。**dedup no-op**（wiki が既に保持する内容の再 ingest）では台帳に追記しない。そして**既存 wiki の migration は不要**：raw 本文・content-hash 規則・raw のファイル名規則はいずれも変更していないため、台帳にレコードの無い raw は単に locator 未記録であり、台帳が存在しなかった時点と等価である。この状態を後から **backfill することはできない** — `raw/` の redaction 済みコピーから元 URL は復元できないため。
 
-3 つとも多段 orchestration（`begin` → Stage 1 subagent → Stage 2 subagent → `apply-finish`）なので、**能力の高いモデル**で実行すること：軽量/最小モデルは Stage 2 apply dispatch を取りこぼしたり 最後の `apply-finish` を省いたりしがちで、トランザクションが **open** のまま残る（`.llmwiki.lock` / `.llmwiki.txn` が残存しページ未生成 — `abort` verb で解消。上記「回復（recovery）」節参照）。
+3 つとも多段 orchestration（`begin` → Stage 1 subagent → Stage 2 subagent → `apply-finish`）なので、**能力の高いモデル**で実行すること：軽量/最小モデルは Stage 2 apply dispatch を取りこぼしたり 最後の `apply-finish` を省いたりしがちで、トランザクションが **open** のまま残る（`.llmwiki.lock` / `.llmwiki.txn` が残存しページ未生成 — スキルは止まって報告し、他の ingest が動いていないことを確かめたうえで operator が `abort` verb で解消する。上記「回復（recovery）」節参照）。
 
 - **Stage 1（extract）** — `wiki-ingest-extract` subagent が redaction 済み・untrusted の raw ソースを**構造的に書込ツールなし**で読み、提案編集のみを出力する。
 - **Stage 2（apply）** — `wiki-ingest-apply` subagent が**構造的に書込ツールなし**でページ更新を執筆し、page manifest として返す。orchestrator がそれらの manifest を allowlist write ツール（`llmwiki/write/write_tool.py`）に複合 `apply-finish` verb 経由で通す。同ツールは書込先を `wiki/`・`wiki/derived/` に限定し、`SCHEMA.md` / `.llmwiki` / `raw/` / 絶対パス / traversal を拒否し、budget でゲートする。touch ページが `apply_fanout_k` を超えると Stage 2 は per-cluster の apply worker に fan-out する。その後 `apply-finish` が各 cluster の manifest を適用し、index / log / commit を join 後に中央集約する。提案された touch ページ集合の総数はまず `max_count` でゲートされる：これを超える ingest は fan-out せず human gate へエスカレートするため、per-worker の書込 budget が cluster 数だけ暗黙に乗算されることはない。fan-out 時、各 cluster の worker はコード算出の絶対 manifest パス（`plan-fanout` が返す `manifest_paths`）も受け取るため、temp ファイルパスを自分で再構成する必要がない。
@@ -164,7 +172,7 @@ FE-B' の抽出は **fork 対応**：単一ファイル読み取りではなく�
 
 ### セッション集合を ingest — `/wiki-ingest-sessions [--workspace | --pj <name>] [--root <wiki>]`
 
-Path B は**解決されたセッション集合の全 cc-log セッション**を 1 コマンドで ingest する。セッション集合は次の優先順で解決する — 明示 `--workspace`（workspace 全体の `_projects/_state/*.json` を project filter なしで union）；なければ明示 `--pj <name>`（`_projects/_state/*.json` を `project == <name>` で filter）；なければ no-args で解決済み wiki scope（`resolve-root` の `WIKI_SCOPE`）に追従する：scope `workspace` は同じ workspace 全体 union、scope `pj`/`prompt` はこのセッション自身の taskflow-applied project（`_projects/_state/<sid>.json`）を解決し、未解決なら `--pj <name>` を促して fail-closed、scope `cwd`（不変・legacy/standalone）— および CWD 近傍の wiki である scope `child` — は実行中セッションの CC プロジェクトディレクトリ（ground-truth：現在のセッションの `<sid>.jsonl` を含むディレクトリ）を解決する。その後 session id をセッション開始タイムスタンプの昇順に並べ、既存の per-transaction ingest サイクルを **1 セッション 1 トランザクション**でループする（failure-continue、glob ループと同じ `N total / M succeeded / K failed / S dedup-skipped` サマリ）。dedup は ledger 駆動なので、プロジェクトの成長に伴う再実行は **incremental**：既に所有された turn は skip され、サマリは解決したセッション数と **ledger-skipped turn 数**も報告するため、incremental な再実行が無音の no-op になることはない。0 件マッチ / セッション集合解決不能は明示的エラー（fail-closed）。
+Path B は**解決されたセッション集合の全 cc-log セッション**を 1 コマンドで ingest する。セッション集合は次の優先順で解決する — 明示 `--workspace`（workspace 全体の `_projects/_state/*.json` を project filter なしで union）；なければ明示 `--pj <name>`（`_projects/_state/*.json` を `project == <name>` で filter）；なければ no-args で解決済み wiki scope（`resolve-root` の `WIKI_SCOPE`）に追従する：scope `workspace` は同じ workspace 全体 union、scope `pj`/`prompt` はこのセッション自身の taskflow-applied project（`_projects/_state/<sid>.json`）を解決し、未解決なら `--pj <name>` を促して fail-closed、scope `cwd`（不変・legacy/standalone）— および CWD 近傍の wiki である scope `child` — は実行中セッションの CC プロジェクトディレクトリ（ground-truth：現在のセッションの `<sid>.jsonl` を含むディレクトリ）を解決する。その後 session id をセッション開始タイムスタンプの昇順に並べ、既存の per-transaction ingest サイクルを **1 セッション 1 トランザクション**でループする（failure-continue、glob ループと同じ `N total / M succeeded / K failed / S dedup-skipped` サマリ。ロック保持やその他のトランザクション残骸は 1 セッションの失敗ではなく、実行全体を止める — 「回復（recovery）」参照）。dedup は ledger 駆動なので、プロジェクトの成長に伴う再実行は **incremental**：既に所有された turn は skip され、サマリは解決したセッション数と **ledger-skipped turn 数**も報告するため、incremental な再実行が無音の no-op になることはない。0 件マッチ / セッション集合解決不能は明示的エラー（fail-closed）。
 
 `--pj <name>` スコープ（および no-args の `pj`/`prompt` 解決）は **taskflow が登録したセッションのみ**（`_projects/_state/*.json` の `project == <name>`）を対象にし、CC ディレクトリ全体ではない：`_state` ファイルの無いセッションは `--pj` 集合に入らない。`--workspace`（および workspace-scoped wiki での no-args）はこれを project 制限なしの全登録セッションに拡げる — あくまで taskflow が登録した範囲であり、CC ディレクトリ全体ではない。standalone/legacy リポジトリの全 CC セッションを対象にするには、cwd-scoped wiki で両フラグを省く（ドライバが CC ディレクトリを ground truth として解決する）。CC セッションログ corpus 全体（`~/.claude/projects`、および `$CLAUDE_CONFIG_DIR` 設定時はその `projects/` も）をセッションごとに再スキャンする（N セッション → N スキャン）のを避けるため、read-only の `project-batch` verb がループ前に全セッションの turn を **1 回**のスキャンで抽出する（per-session の turn ファイルを temp dir に書き、ループが cleanup する）。各 `begin` は `--turns` で抽出済み turn を受け取り、安価な per-session の dedup + ledger 差分のみを実行するので、ledger の read-after-write が逐次に保たれる。
 
@@ -230,8 +238,8 @@ config は `SCHEMA.md` frontmatter（wiki-local）にあり、Claude Code の設
 
 | キー | デフォルト | 意味 |
 |---|---|---|
-| `activation_scope` | `scoped` | `.llmwiki` wiki root の中でのみ起動（D3） |
-| `read_grounding` | `implicit` | query は明示指示なしで wiki に接地（D3） |
+| `activation_scope` | `scoped` | INERT — この値によって挙動が変わるコードは無い。`.llmwiki` マーカーが解決されれば wiki は有効になり、セッション単位の抑止は `wiki:off` |
+| `read_grounding` | `implicit` | INERT — この値によって挙動が変わるコードは無い。hook は常に implicit の read-grounding 文を注入する |
 | `write_mode` | `explicit` | 書込適用前に確認（D3）。`implicit` は確認を省略し、セッション冒頭で loud に告知 |
 | `write_autocommit` | `auto` | INERT — エンジンは git を一切呼ばない。config 安定性のため保持 |
 | `override_scope` | `operation` | prompt override は 1 操作に適用。`session` で sticky |

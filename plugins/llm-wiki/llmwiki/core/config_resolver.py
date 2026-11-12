@@ -49,8 +49,10 @@ from pathlib import Path
 
 # Built-in defaults (design §3 / SCHEMA.md frontmatter comments). Authoritative.
 DEFAULTS: dict[str, str] = {
-    "activation_scope": "scoped",
-    "read_grounding": "implicit",
+    "activation_scope": "scoped",      # INERT: no code branches on it; the hook
+                                        # activates on the .llmwiki marker and wiki:off.
+    "read_grounding": "implicit",       # INERT: no code branches on it; the hook text
+                                        # is fixed. Kept for config stability.
     "write_mode": "explicit",
     "write_autocommit": "auto",         # INERT: the engine invokes no git; kept for
                                         # config stability (removing would churn AXES).

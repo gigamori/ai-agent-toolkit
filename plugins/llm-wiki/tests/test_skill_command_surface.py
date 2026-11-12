@@ -1,3 +1,4 @@
+import glob
 import os
 import re
 import shlex
@@ -5,6 +6,7 @@ import shlex
 import pytest
 
 from llmwiki.ingest import ingest_driver as drv
+from llmwiki.write import transaction
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SKILLS_DIR = os.path.join(_PKG_ROOT, "skills")
@@ -148,11 +150,16 @@ def test_batch_skills_ask_once_at_the_batch_head(skill_dir, loop_word):
         f"confirmation")
 
 
-def test_wiki_ingest_docs_prefixes_the_wiki_root_onto_enumerate_output():
+def test_wiki_ingest_docs_passes_enumerate_files_to_begin_verbatim():
     _, body = _load_skill_md("wiki-ingest-docs")
-    assert '"$WIKI_ROOT/$rel_path"' in body, (
-        "the docs loop must pass the wiki-root-prefixed path to begin, not the "
-        "bare enumerate rel_path")
+    assert '"$WIKI_ROOT/$rel_path"' not in body, (
+        "enumerate returns paths that begin accepts from the same working "
+        "directory, so the docs loop must not prefix the wiki root onto them"
+    )
+    assert "`base`" in body, (
+        "the docs loop must show the user the base directory enumerate resolved "
+        "the pattern against"
+    )
 
 
 def test_wiki_view_passes_sid():
@@ -208,3 +215,165 @@ def test_session_plan_flag_values(selector, expected):
     assert opts.get("sid") == _SP_SID, (
         f"--sid must reach the driver as {_SP_SID!r}; got {opts.get('sid')!r} "
         f"from {matches[0]!r}")
+
+
+_WRITE_SKILLS = ["wiki-ingest-docs", "wiki-ingest-sessions", "wiki-file"]
+_RESIDUE_HEADING = "## Transaction-residue rule \u2014 stop and report"
+_DISCIPLINE_TAG = "\u27e6INGEST-DISCIPLINE\u27e7"
+_LLMWIKI_DIR = os.path.join(_PKG_ROOT, "llmwiki")
+_DRIVER_SOURCES = ["ingest/ingest_driver.py", "ingest/apply_finish.py"]
+
+
+def _residue_section(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    lines = body.replace("\r\n", "\n").split("\n")
+    if _RESIDUE_HEADING not in lines:
+        return None, lines
+    start = lines.index(_RESIDUE_HEADING)
+    end = len(lines)
+    fenced = False
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        if line.startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if re.match(r"#{1,6} ", line) or _DISCIPLINE_TAG in line:
+            end = i
+            break
+    return lines[start + 1:end], lines[:start] + lines[end:]
+
+
+def _section_text(section_lines):
+    return "\n".join(section_lines).rstrip("\n")
+
+
+def _source_text(rel):
+    with open(os.path.join(_LLMWIKI_DIR, *rel.split("/")), encoding="utf-8") as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_share_one_transaction_residue_rule(skill_dir):
+    section, _ = _residue_section(skill_dir)
+    assert section is not None, (
+        f"{skill_dir}: missing the section headed {_RESIDUE_HEADING!r}"
+    )
+    reference, _ = _residue_section("wiki-ingest-docs")
+    assert reference is not None, "wiki-ingest-docs: missing the shared rule section"
+    assert _section_text(section) == _section_text(reference), (
+        f"{skill_dir}: the shared rule body must be byte-identical across the "
+        f"three write skills so there is exactly one rule"
+    )
+
+
+def test_abort_is_named_only_inside_the_shared_rule():
+    offenders = []
+    for skill_dir in _WRITE_SKILLS:
+        _, outside = _residue_section(skill_dir)
+        for line in outside:
+            if "ingest abort" in line or "`abort`" in line:
+                offenders.append(f"{skill_dir}: {line.strip()!r}")
+    assert not offenders, (
+        "abort is the operator's recovery step and may be named only inside the "
+        "shared rule; found outside it: " + "; ".join(offenders)
+    )
+
+
+@pytest.mark.parametrize("signal,source_files,needle", [
+    (f"{transaction.LOCK_NAME} already held",
+     ["write/transaction.py"], " already held"),
+    ("stale-journal:", _DRIVER_SOURCES, "stale-journal:"),
+    (f"no {drv.SIDECAR_NAME} sidecar", _DRIVER_SOURCES,
+     f"no {drv.SIDECAR_NAME} sidecar"),
+    ("REFUSED no-journal", _DRIVER_SOURCES, "REFUSED no-journal"),
+    ("lock ownership mismatch", _DRIVER_SOURCES, "lock ownership mismatch"),
+])
+def test_shared_rule_quotes_the_driver_residue_signals(signal, source_files, needle):
+    for skill_dir in _WRITE_SKILLS:
+        section, _ = _residue_section(skill_dir)
+        assert section is not None, (
+            f"{skill_dir}: missing the section headed {_RESIDUE_HEADING!r}"
+        )
+        assert signal in _section_text(section), (
+            f"{skill_dir}: the rule must quote {signal!r}, the text the driver "
+            f"prints, so the orchestrator can match it"
+        )
+    assert any(needle in _source_text(rel) for rel in source_files), (
+        f"the rule must quote what the driver actually prints so the "
+        f"orchestrator can match it; {needle!r} is in none of {source_files!r}"
+    )
+
+
+_INERT_KEYS = ("activation_scope", "read_grounding")
+_INERT_FILES = [
+    "README.md", "README_ja.md", "USER_GUIDE.md", "USER_GUIDE_ja.md",
+    "GET_STARTED.md", "GET_STARTED_ja.md", os.path.join("templates", "SCHEMA.md"),
+]
+_INERT_GLOBS = [
+    os.path.join("skills", "*", "SKILL.md"),
+    os.path.join("agents", "*.md"),
+    os.path.join("docs", "*.md"),
+]
+
+
+def _inert_files():
+    found = list(_INERT_FILES)
+    for pattern in _INERT_GLOBS:
+        found.extend(
+            os.path.relpath(p, _PKG_ROOT)
+            for p in sorted(glob.glob(os.path.join(_PKG_ROOT, pattern)))
+        )
+    return found
+
+
+def _inert_units(rel, text):
+    lines = text.replace("\r\n", "\n").split("\n")
+    units = []
+    paragraph = []
+    fenced = False
+    in_front = rel == os.path.join("templates", "SCHEMA.md") and lines[0] == "---"
+    for line in lines[1:] if in_front else lines:
+        if in_front:
+            if line == "---":
+                in_front = False
+            else:
+                units.append(line)
+            continue
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if line.startswith("|"):
+            if paragraph:
+                units.append("\n".join(paragraph))
+                paragraph = []
+            units.append(line)
+        elif line.strip():
+            paragraph.append(line)
+        elif paragraph:
+            units.append("\n".join(paragraph))
+            paragraph = []
+    if paragraph:
+        units.append("\n".join(paragraph))
+    return units
+
+
+def test_inert_config_keys_are_marked_inert_wherever_documented():
+    offenders = []
+    mentions = 0
+    for rel in _inert_files():
+        with open(os.path.join(_PKG_ROOT, rel), encoding="utf-8") as f:
+            text = f.read()
+        for unit in _inert_units(rel, text):
+            if any(key in unit for key in _INERT_KEYS):
+                mentions += 1
+                if "INERT" not in unit:
+                    offenders.append(f"{rel}: {unit.strip()[:70]!r}")
+    assert mentions > 0, "no documented unit names either key, so the scan is vacuous"
+    assert not offenders, (
+        f"{len(offenders)} unit(s) name activation_scope or read_grounding "
+        "without marking it INERT: " + "; ".join(offenders)
+    )

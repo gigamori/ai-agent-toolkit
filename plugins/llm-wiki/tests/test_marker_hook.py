@@ -141,3 +141,51 @@ def test_off_plus_marker_reports_dropped(tmp_path):
     assert "[wiki:off]" in ctx
     assert "DROPPED because wiki is OFF" in ctx
     assert "Re-send `wiki:on`" in ctx
+
+
+_INERT_CONFIG_VARIANTS = [
+    ("scoped", "implicit"),
+    ("manual", "implicit"),
+    ("always", "implicit"),
+    ("scoped", "explicit"),
+]
+
+
+def _schema_with(activation_scope: str, read_grounding: str) -> str:
+    return (
+        "---\nconfig:\n"
+        f"  activation_scope: {activation_scope}\n"
+        f"  read_grounding: {read_grounding}\n"
+        "---\n"
+    )
+
+
+@pytest.mark.parametrize("scope", ["cwd", "pj"])
+@pytest.mark.parametrize("prompt", ["hello", "answer this llm-wiki:file=page-x"])
+def test_inert_config_keys_do_not_change_hook_output(tmp_path, scope, prompt):
+    if scope == "pj":
+        proot = tmp_path / "roots"
+        wiki = proot / "myproj" / "wiki"
+        _make_wiki(wiki)
+        _write_state(tmp_path, "myproj", name="sid-a.json")
+        env = dict(os.environ, TASKFLOW_PROJECT_ROOTS=str(proot))
+    else:
+        wiki = tmp_path
+        _make_wiki(wiki)
+        env = None
+
+    def ctx_for(config, sent=prompt):
+        (wiki / "SCHEMA.md").write_text(_schema_with(*config), encoding="utf-8")
+        return _ctx(_run(tmp_path, prompt=sent, session_id="sid-a", env=env))
+
+    baseline = ctx_for(_INERT_CONFIG_VARIANTS[0])
+    assert f"(scope: {scope})" in baseline, "the fixture must resolve in the intended scope"
+    for config in _INERT_CONFIG_VARIANTS[1:]:
+        assert ctx_for(config) == baseline, (
+            f"config {config!r} changed the hook output; the keys are documented "
+            "INERT in README, USER_GUIDE and templates/SCHEMA.md; implementing "
+            "either must update those and this test"
+        )
+    assert ctx_for(_INERT_CONFIG_VARIANTS[0], sent="wiki:off") != baseline, (
+        "the comparison must be able to see a real difference: wiki:off changes the output"
+    )
