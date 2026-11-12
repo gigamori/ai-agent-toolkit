@@ -157,7 +157,7 @@ non-destructive read or rebuild operations). Proceed to Step 6.
 
 For `approve` / `start` / `unstart`:
 
-1. Print a plan summary in text (before the AskUserQuestion call):
+1. Print a plan summary in text (before asking for approval):
 
    ```
    router: <reasoning>  (confidence: <level>)
@@ -167,18 +167,27 @@ For `approve` / `start` / `unstart`:
      ...
    ```
 
-2. Call AskUserQuestion with:
-   - question: `Execute <action> on <N> target(s)?`
+2. Ask the user to approve the plan. It is one multiple-choice question:
+   - Question: `Execute <action> on <N> target(s)?`
      - If any target has `status_mismatch: true` (`<K>` = count of such
-       targets), instead use: `Execute <action> on <N> target(s)? — ⚠ <K> task(s) make a non-adjacent jump (skipping 1_in_progress)`
-   - options:
-     - label: `Yes, execute`, description: `Apply the move + log update`
-       - If any target has `status_mismatch: true`, instead use description:
+       targets), instead ask: `Execute <action> on <N> target(s)? — ⚠ <K> task(s) make a non-adjacent jump (skipping 1_in_progress)`
+   - Choices:
+     - `Yes, execute` — Apply the move + log update
+       - If any target has `status_mismatch: true`, instead describe it as:
          `Apply the move + log update (incl. <K> non-adjacent jump(s))`
-     - label: `No, cancel`, description: `Stop without changes`
+     - `No, cancel` — Stop without changes
 
-3. If the user picks `No, cancel`, reply `cancelled` and stop. Otherwise
-   proceed to Step 6.
+   If your environment gives you a tool for asking the user multiple-choice
+   questions, ask with that tool. If it does not, ask in the chat: print the
+   question and both choices, then end your turn without running Step 6.
+
+3. Proceed to Step 6 only on explicit approval: the user picks
+   `Yes, execute`, or a free-text answer to the question (or, when you
+   asked in the chat, the user's next message) plainly approves this plan.
+   Anything else cancels: `No, cancel`, an answer that does not plainly
+   approve, an answer that adds conditions, the question closed without an
+   answer, or the question tool failing. On a cancel, reply `cancelled` and
+   stop.
 
 ## Step 6 — Dispatch on action
 
@@ -269,7 +278,8 @@ auto-rebuild hook, leaving the progress.md cache stale.
 - Echo each Bash command's relevant output (or a 1-line summary).
 - For state-changing actions (`approve`, `start`, `unstart`), list each moved file as
   `<stem>: <current_status> → <target_status>`.
-- Total response ≤ 30 lines (excluding the AskUserQuestion UI).
+- Total response ≤ 30 lines (excluding the approval question of Step 5,
+  whether asked with a tool or in the chat).
 - Include the `[pj:<current_project>]` leading line per the Leading-line
   invariant above (it does not count toward the 30-line limit).
 

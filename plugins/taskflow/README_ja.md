@@ -213,7 +213,7 @@ cold のケースは机上の話ではない。参照 machine では、同一 ru
 
 ### /progress — タスク進捗コマンド
 
-`/progress` はタスク状態の参照・変更の統一窓口。自然言語入力を `progress-router` サブエージェントが (action, targets) に解釈し、`AskUserQuestion` で確認（`-y` 指定時はスキップ）して実行する。
+`/progress` はタスク状態の参照・変更の統一窓口。自然言語入力を `progress-router` サブエージェントが (action, targets) に解釈し、ユーザーの確認を取って（`-y` 指定時はスキップ）実行する。
 
 | sub-action | 効果 | 例 |
 |---|---|---|
@@ -245,7 +245,7 @@ cold のケースは机上の話ではない。参照 machine では、同一 ru
 
 同じプロンプトでプロジェクトも選ぶときは、`pj:<project>` を `/progress` の前ではなく意図の後ろに置く（`/progress audit pj:customer-portal`）。Claude Code はプロンプトが `/` で始まるときだけスラッシュコマンドを実行するためである。`pj:` トークンは hook が読み、コマンドは router に渡す前に取り除くので、プロジェクト名が意図の語として読まれることはない。
 
-destructive アクション（`approve` / `start` / `unstart`）では、メインエージェントが解決済 plan を表示し `AskUserQuestion` で確認を取ってから初めて mutation を実行する。`-y` で対象が確定済の場合はスキップ可。0 match / 低 confidence の複数 match の場合、router は候補を列挙して停止する（推測進行しない）。
+destructive アクション（`approve` / `start` / `unstart`）では、メインエージェントが解決済 plan を表示し、承認を得てから初めて mutation を実行する。ホストに選択式の質問ツールがあればそれで聞き、無ければチャットで聞いてターンを終える。実行するのは、承認の選択肢を選んだとき、または自由入力の答えか次のメッセージが plan をはっきり承認しているときだけ。それ以外の答えは、条件を付けた答えも含めて取り消しとして扱う。`-y` で対象が確定済の場合はスキップ可。0 match / 低 confidence の複数 match の場合、router は候補を列挙して停止する（推測進行しない）。
 
 ### /pj-rules — プロジェクト固有ルール
 
@@ -254,7 +254,7 @@ destructive アクション（`approve` / `start` / `unstart`）では、メイ�
 | Action | 動作 | 例 |
 |---|---|---|
 | `show`（別名 `list`） | ルール本文・`## ` 見出し数・行数 vs cap を表示。read-only、確認不要。 | `/pj-rules show` |
-| `write` | ルールの追加/編集、または `inject_every_turn`/`max_lines` frontmatter の変更。常に diff として提示し `AskUserQuestion` で承認後に適用。 | `/pj-rules add a rule: never edit dist/ directly` |
+| `write` | ルールの追加/編集、または `inject_every_turn`/`max_lines` frontmatter の変更。常に diff として提示し、明示的な承認を得てから適用（聞き方は `/progress` と同じ）。 | `/pj-rules add a rule: never edit dist/ directly` |
 
 **`write` に `-y` スキップは無い。** `/progress` と異なり、この skill には確認バイパスが存在しない — `rules.md` はプロジェクトの以降の全ターンに注入されるため、blast radius が当該ターンを超えて及ぶ。入力中の `-y`/`--yes` は無条件に無視される。
 

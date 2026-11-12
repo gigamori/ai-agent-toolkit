@@ -214,7 +214,7 @@ Put `pj:<project>` near the beginning of the prompt — it is recognized at the 
 
 ### /progress — task progress commands
 
-`/progress` is the unified entry for inspecting and mutating task state. Natural-language input is parsed by the `progress-router` subagent into (action, targets), confirmed via `AskUserQuestion` (unless `-y`), and executed.
+`/progress` is the unified entry for inspecting and mutating task state. Natural-language input is parsed by the `progress-router` subagent into (action, targets), confirmed with the user (unless `-y`), and executed.
 
 | Sub-action | Effect | Examples |
 |---|---|---|
@@ -246,7 +246,7 @@ Put `pj:<project>` near the beginning of the prompt — it is recognized at the 
 
 To select the project in the same prompt, put `pj:<project>` after the intent (`/progress audit pj:customer-portal`), not before `/progress`: Claude Code runs a slash command only when the prompt starts with `/`. The hook reads the `pj:` token, and the command removes it before routing, so a project name is never read as an intent word.
 
-For destructive actions (`approve` / `start` / `unstart`), the main agent prints the resolved plan and asks via `AskUserQuestion` before any mutation. `-y` skips this when the target is already verified. When the router returns zero matches or ambiguous low-confidence candidates, it stops and lists candidates rather than guessing.
+For destructive actions (`approve` / `start` / `unstart`), the main agent prints the resolved plan and asks for your approval before any mutation. It asks with the host's multiple-choice question tool when there is one; otherwise it asks in the chat and ends its turn. It acts only on an answer that explicitly approves the plan: the approve choice, or a free-text answer or next chat message that plainly approves it. Any other answer cancels, including one that adds conditions. `-y` skips this when the target is already verified. When the router returns zero matches or ambiguous low-confidence candidates, it stops and lists candidates rather than guessing.
 
 ### /pj-rules — per-project rules
 
@@ -255,7 +255,7 @@ For destructive actions (`approve` / `start` / `unstart`), the main agent prints
 | Action | What it does | Example |
 |---|---|---|
 | `show` (alias `list`) | Print the rules, their `## ` heading count, and line count vs. the cap. Read-only, no confirmation. | `/pj-rules show` |
-| `write` | Add or edit a rule, or change `inject_every_turn`/`max_lines` frontmatter. Always shown as a diff and confirmed via `AskUserQuestion` before applying. | `/pj-rules add a rule: never edit dist/ directly` |
+| `write` | Add or edit a rule, or change `inject_every_turn`/`max_lines` frontmatter. Always shown as a diff and applied only after your explicit approval, asked the same way as for `/progress`. | `/pj-rules add a rule: never edit dist/ directly` |
 
 **No `-y` skip for `write`.** Unlike `/progress`, this skill has no confirmation bypass: `rules.md` is injected into every future turn of the project, so its blast radius extends well past the current turn. `-y`/`--yes` in the input is silently ignored.
 

@@ -133,7 +133,7 @@ When the LLM spawns a new session via the Agent tool (subagent) or a CLI launch 
 **Editing `rules.md` (human-initiated only, via `/pj-rules`).** There is no model-autonomous write to this file. Use the `/pj-rules` skill for both reading and writing:
 
 - `/pj-rules show` (read-only, no confirmation) — lists the current rules, heading count, and line count vs. cap.
-- `/pj-rules <NL description of the change>` — proposes the change as a diff and applies it only after the user confirms via `AskUserQuestion`. There is no `-y`/`--yes` skip for this write — the blast radius is every future turn of the project, so confirmation is never bypassed even on an explicit human request.
+- `/pj-rules <NL description of the change>` — proposes the change as a diff and applies it only after the user explicitly approves it (with no question tool available, the skill asks in the chat and applies only on explicit approval in the next message). There is no `-y`/`--yes` skip for this write — the blast radius is every future turn of the project, so confirmation is never bypassed even on an explicit human request.
 
 Manual hand-editing of `_projects/<project>/rules.md` by the user is also fine at any time. When the user's plain-language request (not a `/pj-rules` invocation) is clearly about adding or changing a project rule, route it through the same `/pj-rules` procedure rather than editing the file directly.
 

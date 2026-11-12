@@ -121,16 +121,25 @@ uv run python ${CLAUDE_PLUGIN_ROOT}/scripts/pj_rules.py show "<project-root>"
 
 3. **Diff and confirm.** Show the user the concrete change (unified diff, or
    for a new file, the full proposed content) via a plan-summary text block,
-   then call AskUserQuestion:
-   - question: `Apply this change to <project>'s rules.md?`
-   - options: `Yes, apply` / `No, cancel`
+   then ask the user to approve it. It is one multiple-choice question:
+   - Question: `Apply this change to <project>'s rules.md?`
+   - Choices: `Yes, apply` / `No, cancel`
+
+   If your environment gives you a tool for asking the user multiple-choice
+   questions, ask with that tool. If it does not, ask in the chat: print the
+   question and both choices, then end your turn without applying anything.
 
    **There is no `-y` bypass for `write`** — always ask, even if the user's
    original input contained `-y` (stripped in Step 1). The file is injected
    into every future turn of this project, so the blast radius extends well
    past this turn.
 
-4. If declined, reply `cancelled` and stop.
+4. Apply only on explicit approval: the user picks `Yes, apply`, or a
+   free-text answer to the question (or, when you asked in the chat, the
+   user's next message) plainly approves this change. Anything else is a
+   decline: `No, cancel`, an answer that does not plainly approve, an answer
+   that adds conditions, the question closed without an answer, or the
+   question tool failing. If declined, reply `cancelled` and stop.
 
 5. If approved, apply the change with `Write`/`Edit` to
    `<project-root>/rules.md`.
@@ -165,8 +174,8 @@ uv run python ${CLAUDE_PLUGIN_ROOT}/scripts/pj_rules.py show "<project-root>"
 
 ## Output rules
 
-- Total response ≤ 20 lines (excluding the AskUserQuestion UI and any diff
-  preview shown before it).
+- Total response ≤ 20 lines (excluding the approval question, whether asked
+  with a tool or in the chat, and any diff preview shown before it).
 - Include the `[pj:<current_project>]` leading line per the Leading-line
   invariant above (it does not count toward the 20-line limit).
 
@@ -176,8 +185,8 @@ uv run python ${CLAUDE_PLUGIN_ROOT}/scripts/pj_rules.py show "<project-root>"
   `pj_rules.py reset-indexed` only, never by hand-editing — the current
   session's `state_file`'s `project_rules_indexed` field. Do NOT touch any
   other file.
-- `write` always requires explicit `AskUserQuestion` approval; there is no
-  flag or phrasing that skips it.
+- `write` always requires the user's explicit approval (step 4 of `write`);
+  there is no flag or phrasing that skips it.
 - Do NOT invoke `pj_rules.py reset-indexed` except immediately after a
   successful, heading-verified `write` (steps 6-7 above) — it is not a
   general "refresh" command.

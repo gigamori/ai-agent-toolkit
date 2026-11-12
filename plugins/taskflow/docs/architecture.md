@@ -94,7 +94,7 @@ The router reads nothing under `project-notes/` on this build, so the question o
 
 ## `/progress` operations
 
-`/progress` is a slash command (skill: `skills/progress/SKILL.md`). Natural-language input is parsed by the **progress-router subagent** (`agents/progress-router.md`, `model: sonnet`, read-only) into `(action, targets)`; the main agent confirms via `AskUserQuestion` (skipped with `-y`) and executes. This is a separate subagent from the per-turn project-router.
+`/progress` is a slash command (skill: `skills/progress/SKILL.md`). Natural-language input is parsed by the **progress-router subagent** (`agents/progress-router.md`, `model: sonnet`, read-only) into `(action, targets)`; the main agent gets the user's explicit approval (skipped with `-y`) and executes. It asks with the host's multiple-choice question tool when there is one; otherwise it asks in the chat, ends its turn, and acts only on explicit approval in the next message. This is a separate subagent from the per-turn project-router.
 
 | Sub-action | Effect |
 |---|---|
