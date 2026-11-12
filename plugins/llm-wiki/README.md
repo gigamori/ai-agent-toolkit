@@ -37,6 +37,8 @@ The commands / skills / agents / hook are thin shims that invoke these entrypoin
 
 ## Initializing a wiki
 
+> **The wiki is your project's memory, not the project itself.** It is where the project's findings and decisions are kept; the project's own files stay where they are. Create the wiki in a directory of its own — the pj (`_projects/<project>/wiki/`) or workspace (`<workspace-root>/_llm-wiki/`) scope below, or another folder — and keep working from your project directory as usual: a wiki in the pj or workspace scope is found automatically (for one elsewhere, pass `--root <path>`). Do not make the root of the project you work in a wiki root (do not run `/wiki-init` there): the wiki's own files (`SCHEMA.md`, `index.md`, `log.md`, `raw/`, `wiki/`) would mix with the project's files, and project files with those names would be treated as part of the wiki — for example, the wiki overwrites `index.md` and appends to `log.md`.
+
 Initialize a wiki with **`/wiki-init`**. It creates the wiki as a **plain directory** (git-independent; the engine invokes no git) at a scope you select interactively:
 
 - **taskflow active and a project is assigned** — choose the **active pj** (`_projects/<project>/wiki/`), the **workspace** (`<workspace-root>/_llm-wiki/`), or **enter a path**.

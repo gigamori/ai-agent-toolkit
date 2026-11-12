@@ -37,6 +37,8 @@ commands / skills / agents / hook はこれらの entrypoint を呼ぶだけの�
 
 ## wiki の初期化
 
+> **wiki はプロジェクトの記憶であって、プロジェクトそのものではない。** wiki はプロジェクトで分かったことや決めたことを置く場所で、プロジェクト自身のファイルは今の場所に置いたままにする。wiki は専用のディレクトリに作る（下の pj scope の `_projects/<project>/wiki/`、workspace scope の `<workspace-root>/_llm-wiki/`、または別のフォルダ）。作業はこれまでどおりプロジェクトのディレクトリで行えばよく、pj か workspace の scope にある wiki は自動で見つかる（それ以外の場所にある wiki は `--root <path>` を渡す）。作業中のプロジェクトのルートを wiki root にしない（そこで `/wiki-init` を実行しない）。wiki 自身のファイル（`SCHEMA.md`・`index.md`・`log.md`・`raw/`・`wiki/`）がプロジェクトのファイルと混ざり、同じ名前のプロジェクトのファイルは wiki の一部として扱われる — たとえば `index.md` は wiki が上書きし、`log.md` には wiki が追記する。
+
 wiki は **`/wiki-init`** で初期化する。選択した scope に、wiki を**プレーンなディレクトリ**（git 非依存。エンジンは git を一切呼ばない）として作成する。scope は対話的に選ぶ：
 
 - **taskflow 有効かつ project 割当あり** — **active pj**（`_projects/<project>/wiki/`）／ **workspace**（`<workspace-root>/_llm-wiki/`）／ **path 入力** から選ぶ。
