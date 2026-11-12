@@ -25,7 +25,7 @@ Verbs (bin/llmwiki, dep-free):
     resolve-root [--root R] [--sid S] -> wiki_root_resolver.resolve
                               stdout: <root> on line 1, <scope> on line 2
     scan-pages   <root>       -> wiki_index.scan_pages / tier_of
-    search       <root> --q Q -> read.query (index) | read.qmd_search (qmd), internal dispatch
+    search       <root> --q Q -> read.query (index: content search) | read.qmd_search (qmd), internal dispatch
     marker-detect <dir>       -> marker.detect
     file         <root> <page> <title> [--content-file P]
                               -> frontends.fe_a -> write_tool/transaction/...
@@ -46,10 +46,12 @@ Verbs (bin/llmwiki, dep-free):
 
 The `search` verb (task-B) dispatches index|qmd INTERNALLY (DEC-3 B-lite): the
 skill calls one `search --q` entrypoint and this verb chooses `read.query`
-(index-direct enumeration, byte-identical to `scan-pages`) or `read.qmd_search`
-(the optional external qmd backend, D-Q8 predicate) and prints `<tier> <rel_path>`
-per line either way. It stays a read-path verb (branch-local imports of
-`read`/`core` only; never write/ingest — D-2).
+(content search over the page bodies: ranked top-k pages, each with its matching
+lines) or `read.qmd_search` (the optional external qmd backend, D-Q8 predicate; its
+ranking is kept and each page gets the same matching-line display) and prints one
+`<tier> <rel_path>` block per page either way. When qmd is unavailable, fails or
+returns nothing the verb falls back to the content search. It stays a read-path verb
+(branch-local imports of `read`/`core` only; never write/ingest — D-2).
 """
 
 from __future__ import annotations
@@ -163,8 +165,10 @@ def _scan_pages(argv: list[str]) -> int:
 def _search(argv: list[str]) -> int:
     # read-path verb (D-2): closure stays clear of write/ingest. Dispatches
     # index|qmd INTERNALLY (DEC-3 B-lite) so the skill calls ONE `search`
-    # entrypoint. Output = `<tier> <rel_path>` per line (same shape as scan-pages),
-    # so the index backend is byte-identical grounding to today (Invariant #4).
+    # entrypoint. Output = one block per page, `<tier> <rel_path>` then the matched
+    # terms and matching lines (read.query.format_hit); the same shape for both
+    # backends. The default backend is a content search: it returns only pages whose
+    # body matches the query terms, ranked, top k.
     from llmwiki.core import config_resolver as cr
     from llmwiki.core import marker
     from llmwiki.read import query as read_query
@@ -205,6 +209,12 @@ def _search(argv: list[str]) -> int:
     if root is None or not q:
         print("usage: search <root> --q <phrased> [--k N]", file=sys.stderr)
         return EX_USAGE
+    terms = read_query.extract_terms(q)
+    if not terms:
+        print("usage: search <root> --q <phrased> [--k N] "
+              "(no searchable terms in --q)", file=sys.stderr)
+        return EX_USAGE
+    k = max(k, 1)
 
     # Receiver-side validation (theme1 i:45): fail CLOSED on a missing/broken
     # marker instead of silently continuing with the default config and returning
@@ -226,7 +236,7 @@ def _search(argv: list[str]) -> int:
 
         if not qs.is_available(qmd_bin):
             # D-Q8: qmd selected but binary unresolvable -> loud-announce, never
-            # silent, then degrade to index-direct.
+            # silent, then degrade to the content search (index-direct).
             print(f"[search] search_backend=qmd but '{qmd_bin}' not on PATH; "
                   f"using index-direct fallback", file=sys.stderr)
         elif qs.should_use(root, res):
@@ -252,10 +262,19 @@ def _search(argv: list[str]) -> int:
         # else: below page threshold -> silent index-direct (not an error, D-Q8)
 
     if pages is None:
-        pages = read_query.enumerate_pages(root)
+        total, hits = read_query.search_pages(root, terms, k)
+    else:
+        hits = read_query.describe_ranked(root, pages, terms)
+        total = len(hits)
 
-    for tier, rel in pages:
-        print(tier, rel)                          # same shape as scan-pages
+    if not hits:
+        print("[search] no page matched: " + ", ".join(t.text for t in terms),
+              file=sys.stderr)
+        return 0
+    if total > len(hits):
+        print(f"[search] {total} pages matched; showing top {k} "
+              f"(pass --k to see more)", file=sys.stderr)
+    print("\n\n".join(read_query.format_hit(h, len(terms)) for h in hits))
     return 0
 
 

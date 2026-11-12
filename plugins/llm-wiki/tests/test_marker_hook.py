@@ -135,6 +135,15 @@ def test_skill_md_references_file_marker_tag():
     )
 
 
+def test_injection_gives_the_search_command_for_the_resolved_root(tmp_path):
+    _make_wiki(tmp_path)
+    ctx = _ctx(_run(tmp_path, session_id="sid-a"))
+    command = f'"{_HOOK.parents[1].as_posix()}/bin/llmwiki" search "{tmp_path.as_posix()}" --q'
+    assert command in ctx, "the injection must carry the exact search command for the resolved root"
+    for needle in ("relative", "Grep", "subagent", "read-grounding (implicit)"):
+        assert needle in ctx, f"the injection must mention {needle!r}"
+
+
 def test_off_plus_marker_reports_dropped(tmp_path):
     _make_wiki(tmp_path)
     ctx = _ctx(_run(tmp_path, prompt="wiki:off please file this llm-wiki:file", session_id="sid-a"))

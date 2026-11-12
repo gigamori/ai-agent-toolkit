@@ -9,9 +9,10 @@ Resolves the active wiki via `wiki_root_resolver.resolve(cwd=<hook cwd>)` so
 pj / workspace / cwd / child scopes are ALL honored (plan §2-C, W-f) — not just the CWD's
 `.llmwiki` marker. This is VSCode-safe / CWD-independent: a wiki linked through
 the active pj or the workspace convention path resolves even when the CWD has no
-marker. When a wiki resolves, injects a "wiki-active" additionalContext so the
-wiki query skill (description-driven) activates and the LLM knows it is operating
-inside a wiki-root, AND a discovery line (W-f):
+marker. When a wiki resolves, injects a "wiki-active" additionalContext that tells
+the LLM it is operating inside a wiki-root and gives it the exact `search` command
+for that wiki (a Grep on the wiki is blocked by hooks/wiki_read_guard.py), AND a
+discovery line (W-f):
 
     active wiki: <root> (scope: pj|workspace|cwd|child)
 
@@ -157,15 +158,33 @@ def main() -> None:
 
     m = marker.detect(root)
 
+    plugin_root = _PLUGIN_ROOT.replace("\\", "/")
+    search_command = (
+        f'uv run --script "{plugin_root}/bin/llmwiki" search '
+        f'"{root.as_posix()}" --q "<distinctive words>"'
+    )
+
     context = (
         # Discovery line (W-f): the active wiki path + scope, shown every turn so
         # it is visible even when the CWD is invisible (e.g. VSCode).
         f"active wiki: {root} (scope: {scope})\n"
         "[wiki-active] This directory is an LLM-wiki root "
         f"(.llmwiki version {(m.version if m else None) or '?'}). "
-        "Wiki query is read-grounding (implicit): when answering, read pages under "
-        "wiki/ and wiki/derived/ and cite by path (path encodes the source/derived "
-        "tier). Writes go only through the wiki ingest/filing commands."
+        "Wiki query is read-grounding (implicit): before you answer, and before you "
+        "start implementation or investigation work that touches decisions, "
+        "conventions or specs the wiki may hold, look the wiki up by content, Read "
+        "the pages that look relevant, and cite them by path (path encodes the "
+        "source/derived tier). Writes go only through the wiki ingest/filing "
+        "commands. "
+        f"Look-up command: {search_command} "
+        '(for example --q "retry backoff 上限": distinctive nouns and identifiers '
+        "separated by spaces; Japanese and English phrasings may be mixed). It prints "
+        "one block per matching page, best first: a header line `<tier> <rel_path>` "
+        "(the path is relative to the wiki root), the matched terms, and the matching "
+        "lines. A Grep, grep, rg, findstr or Select-String on the wiki is blocked; do "
+        "not search the wiki any other way. A subagent does not receive this context: "
+        "when you delegate work that needs the wiki, pass the search command to the "
+        "subagent."
         # [wiki:on] leading-line directive (Phase 1 P3), mirrors `[pj:...]`.
         "\n[wiki:on] Emit `[wiki:on]` in your response leading lines "
         "(mirrors `[pj:...]`)."

@@ -1,6 +1,6 @@
 ---
 name: wiki-query
-description: Answer questions from the active LLM wiki. Use when a wiki is active (a "wiki-active" context is injected, or the CWD has a `.llmwiki` marker) and the user asks about content the wiki may hold, asks to look something up, recall a decision, find a page, or summarize what is known. Reads both `wiki/` and `wiki/derived/` and cites every claim by page path. Read-only by default; files an answer only when the user explicitly asks to file/save it.
+description: Answer questions from the active LLM wiki, and ground implementation, investigation and judgment work in it. Use when a wiki is active (a "wiki-active" context is injected, or the CWD has a `.llmwiki` marker) and the user asks about content the wiki may hold, asks to look something up, recall a decision, find a page, or summarize what is known, and before implementation, investigation or judgment work that touches decisions, conventions or specs the wiki may hold. Looks the wiki up with the `search` verb only (a content search that returns the matching lines) and Reads the pages it returns; a Grep on the wiki is blocked. Reads both `wiki/` and `wiki/derived/` and cites every claim by page path. Read-only by default; files an answer only when the user explicitly asks to file/save it.
 ---
 
 # wiki-query
@@ -25,7 +25,7 @@ SAME active wiki the marker hook keyed its filing directive off. Resolve it via
 `--root <path>` if the user passed one as the top override (Q4). Parse
 `--root <path>` out of the request first (it is NOT a `key=value` axis); pass it
 as `prompt_root`, else pass nothing. Do this **before any `$WIKI_ROOT` use**
-below (Steps 1–3) — including the read-enumeration in Step 1.
+below (Steps 1–3) — including the `search` call in Step 1.
 
 Also capture the running session's own id as `SID` via the `${CLAUDE_SESSION_ID}`
 skill-template substitution (the harness replaces this placeholder with the literal
@@ -53,26 +53,37 @@ root — the marker hook keyed its directive off this active wiki, so binding
 ## Step 1 — Retrieve pages across BOTH namespaces (D22; 05-plan §2.1 step 1)
 
 Ground every answer in BOTH `wiki/` (source tier) AND `wiki/derived/` (derived
-tier). Phrase the user's question into a short search query, then call the
-`search` verb — it prints candidate pages as `<tier> <rel_path>` per line (tier
-decided in code via `wiki_index.tier_of(path)`, never guessed):
+tier). Look the wiki up with the `search` verb and with nothing else. Put into
+`--q` the distinctive words the pages would contain (nouns, identifiers), separated
+by spaces; Japanese and English spellings may be mixed:
 
 ```bash
-uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki search "$WIKI_ROOT" --q "<your phrased query>"
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki search "$WIKI_ROOT" --q "<distinctive words>"
 ```
 
-`search` dispatches the backend INTERNALLY (DEC-3), so you always call this one
-verb regardless of config:
+`search` reads the page bodies and prints the best matches first, at most the top 10
+(`--k N` changes the count). One block per page (tier decided in code via
+`wiki_index.tier_of(path)`, never guessed):
 
-- **`search_backend=index` (default):** returns the FULL page set across `wiki/`
-  and `wiki/derived/` — identical to the old `scan-pages` enumeration (the `--q`
-  is accepted but not used for ranking). Select the relevant pages yourself, as
-  before.
-- **`search_backend=qmd` (opt-in, large wikis):** returns a RANKED top-k of the
-  most relevant pages (external qmd full-text backend; optional-search-qmd.md).
-  A one-line `[search] …` notice on stderr means qmd was unavailable/degraded and
-  the verb fell back to the index enumeration — treat the output as the index
-  case. A steady-state qmd query is bounded (30s, after which it degrades): the
+```
+<tier> <rel_path>
+  matched <m>/<n>: <term>, <term>
+  L<line> [<section heading>]: <matching line>
+```
+
+`<rel_path>` is relative to `$WIKI_ROOT`: Read it as `$WIKI_ROOT/<rel_path>`.
+
+`search` dispatches the backend INTERNALLY (DEC-3), so you always call this one
+verb regardless of config, and the output shape is the same either way:
+
+- **`search_backend=index` (default):** a content search over the pages of `wiki/`
+  and `wiki/derived/`, ranked by how many of your words a page matches and how rare
+  those words are across the wiki.
+- **`search_backend=qmd` (opt-in, large wikis):** the same blocks in the order of
+  the external qmd full-text backend (optional-search-qmd.md). A one-line
+  `[search] …` notice on stderr means qmd was unavailable/degraded and the verb fell
+  back to the content search — treat the output as the default case. A steady-state
+  qmd query is bounded (30s, after which it degrades): the
   query skips both of qmd's model-backed stages, so only the embedding model is
   loaded, not the query-expansion or reranker ones.
   **The FIRST qmd-backed query is not bounded.** If `/wiki-reindex` was never
@@ -81,9 +92,18 @@ verb regardless of config:
   cutting it off would abort the build rather than speed it up. Run
   `/wiki-reindex` beforehand to pay that cost out of band.
 
-Either way the output shape and the read-only invariant are the same. Read
-`index.md` and the returned pages under both directories with the Read tool (for
-the qmd case the returned list is already the ranked shortlist to read).
+Choose by the matching lines and the section headings, then Read the pages that
+look relevant with the Read tool, from both tiers. Searching never writes: the
+read-only invariant is unchanged.
+
+No match (empty stdout, `[search] no page matched` on stderr): query again with other
+words (synonyms, the other language) once or twice; if there is still no match, say
+that the wiki has no page on it.
+
+Do not look for pages any other way. A Grep on the wiki, and a grep, egrep, fgrep, rg,
+findstr, Select-String / `sls` or `git grep` on it run through Bash or PowerShell, are
+blocked by a hook (the call is denied); do not list pages with Glob and Read them by
+guessing their names.
 
 ## Step 2 — Answer with path-citations; the path IS the tier (D22)
 

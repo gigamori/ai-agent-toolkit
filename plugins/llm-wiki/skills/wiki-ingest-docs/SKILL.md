@@ -109,6 +109,9 @@ Call the driver's read-only `enumerate` verb. The driver expands the glob in Pyt
 pass the glob/dir token double-quoted (as in the code block below) so the shell does
 not glob-expand or word-split it; the literal pattern reaches the driver intact.
 
+On Windows under Git Bash, write an absolute token in drive form (`C:/docs/**/*.md`):
+an MSYS-form glob (`/c/docs/**/*.md`) reaches the driver unconverted and matches nothing.
+
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest enumerate \
   "$WIKI_ROOT" "$GLOB"

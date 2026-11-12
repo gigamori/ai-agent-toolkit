@@ -77,9 +77,12 @@ That's it — you now have a wiki folder containing an empty catalog, a log, and
 
 ## 4. The everyday loop
 
-Work from inside your wiki folder (or pass `--root <path>` to any command). Each turn,
-Claude quietly shows a line like `active wiki: <path>` so you always know which wiki
-you're in. Outside a wiki, the plugin stays completely out of your way.
+Keep working from your project folder as usual: a project (pj) or workspace wiki is
+found automatically (see §5); for a wiki anywhere else, pass `--root <path>` to any
+command. Each turn, Claude quietly shows a line like `active wiki: <path>` so you always
+know which wiki you're in. When no wiki is found, the plugin adds nothing to your
+prompts; the one thing it still does is refuse a Grep or `grep`-style search aimed at a
+wiki's content, wherever you run it from (see §7).
 
 ```mermaid
 flowchart LR
@@ -103,6 +106,8 @@ or other sessions' logs. For a document, point it at a file, a folder, or a quot
 /wiki-ingest-docs "./docs/**/*.md"          # many files at once (quote the glob!)
 /wiki-ingest-docs ./docs/                   # a whole folder (text files only)
 ```
+
+On Windows under Git Bash, write an absolute glob in drive form (`"C:/docs/**/*.md"`): an MSYS-form glob such as `"/c/docs/**/*.md"` is passed on unconverted and matches nothing.
 
 Optionally attach a link so answers can cite the original:
 
@@ -198,9 +203,15 @@ No command needed. Ask in plain language:
 
 > what did we decide about retry backoff?
 
-Claude reads across your pages and answers, **citing each point by page path** so you
-can see whether it came from an established (`wiki/…`) or a synthesized (`wiki/derived/…`)
-page. Asking never changes anything — it's read-only.
+Claude looks your wiki up by content — it searches the text of your pages and reads the
+ones that match — and answers, **citing each point by page path** so you can see whether
+it came from an established (`wiki/…`) or a synthesized (`wiki/derived/…`) page. Asking
+never changes anything — it's read-only.
+
+Claude is not allowed to search your wiki with grep: a Grep, or a `grep` / `rg` / `findstr`
+/ `Select-String` command aimed at the wiki, is refused, and Claude is pointed at the
+wiki's own search instead. If you want to grep the wiki yourself, do it in your own
+terminal.
 
 ### File this conversation — `/wiki-file`
 
@@ -368,8 +379,8 @@ so you can run it as often as you like without duplicating anything (see §4).
 
 ### Faster search for large wikis (optional)
 
-By default, queries scan all pages — great for small and medium wikis, with zero extra
-setup. For a large wiki you can opt in to **qmd**, an on-device full-text search engine
+By default, queries search the text of all pages — great for small and medium wikis, with
+zero extra setup. For a large wiki you can opt in to **qmd**, an on-device full-text search engine
 (installed separately). Turn it on by setting `search_backend: qmd` in your wiki's
 `SCHEMA.md`, then build the index once:
 
@@ -379,8 +390,8 @@ setup. For a large wiki you can opt in to **qmd**, an on-device full-text search
 
 Run `/wiki-reindex` again after large imports to refresh it. Everything qmd stores stays
 inside your wiki (in a `.qmd/` folder); your `raw/` sources are never indexed. If qmd
-isn't installed or hits a problem, queries automatically fall back to the normal scan and
-tell you they did — nothing breaks.
+isn't installed or hits a problem, queries automatically fall back to the built-in search
+and tell you they did — nothing breaks.
 
 **Build the index before you query.** If you skip `/wiki-reindex`, the first question you
 ask builds it instead — and that question then sits there, for minutes on a large wiki,
@@ -450,8 +461,19 @@ design. This is the safety boundary working, not a bug.
 
 **Search says it's "using index-direct fallback."**
 That just means the optional qmd backend wasn't available (not installed, still building,
-or empty) and the query used the normal page scan instead. Answers are still correct;
-run `/wiki-reindex` if you expected qmd to be active.
+or empty) and the query used the built-in content search instead. Answers are still
+correct; run `/wiki-reindex` if you expected qmd to be active.
+
+**Claude says a search of the wiki is blocked.**
+That is the read-path guard: a Grep, or a `grep` / `rg` / `findstr` / `Select-String`
+command, aimed at your wiki's content (`wiki/`, `raw/`, `.qmd/`, `index.md`, `log.md`, or
+the wiki root itself) is refused on purpose, and Claude is told to use the wiki's search
+command instead. It applies even when the wiki is switched off for the session. Nothing
+is broken, and no setting turns it off for Claude; to grep the wiki yourself, run grep in
+your own terminal. A wiki is meant to live in a directory of its own, not at the root of
+the project you work in; if it does sit at that root, searches that start at that root are
+refused too, and Claude is told to start in the directory that holds the files it wants —
+moving the wiki to its own directory avoids this.
 
 **Re-ingesting an old source filed a second `raw/` copy instead of being recognized as a
 duplicate.**
@@ -484,7 +506,7 @@ them; the defaults are sensible. The ones most worth knowing:
 | `write_mode` | `explicit` | Confirm before pages are written. Set to `implicit` to skip the prompt (announced loudly at session start). |
 | `apply_fanout_k` | `10` | How many pages an import handles at once before splitting the work into batches. |
 | `max_count` | `100` | Most pages one import may write. A bigger import is handed to you instead of running unattended. |
-| `search_backend` | `index` | `index` = scan all pages (no setup). `qmd` = opt-in full-text search (see §6). |
+| `search_backend` | `index` | `index` = the built-in search of page text (no setup). `qmd` = opt-in full-text search (see §6). |
 
 A settings change applies only to the wiki it's in — it never leaks to your other wikis.
 

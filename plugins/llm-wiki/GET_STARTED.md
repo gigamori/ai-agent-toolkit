@@ -45,6 +45,7 @@ A local viewer opens at `http://127.0.0.1:17330/`. You can click through linked 
 ## You stay in control
 
 - Asking a question only reads your wiki; it does not change anything.
+- Claude looks your wiki up with the wiki's own search command and does not grep it. If you want to grep it, run grep in your own terminal.
 - Before an ordinary import writes pages, you review and approve it.
 - If an import fails partway through, its changes are rolled back.
 

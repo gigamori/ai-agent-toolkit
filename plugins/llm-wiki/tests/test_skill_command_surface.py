@@ -1,4 +1,5 @@
 import glob
+import json
 import os
 import re
 import shlex
@@ -377,3 +378,116 @@ def test_inert_config_keys_are_marked_inert_wherever_documented():
         f"{len(offenders)} unit(s) name activation_scope or read_grounding "
         "without marking it INERT: " + "; ".join(offenders)
     )
+
+
+_GUARD_SCRIPT = os.path.join("hooks", "wiki_read_guard.py")
+_GUARD_TOOLS = {"Grep", "Bash", "PowerShell"}
+
+
+def test_hooks_json_registers_the_read_guard_fail_open_for_grep_bash_and_powershell():
+    with open(os.path.join(_PKG_ROOT, "hooks", "hooks.json"), encoding="utf-8") as f:
+        hooks = json.load(f)["hooks"]
+    registered = []
+    for entry in hooks.get("PreToolUse", []):
+        if not _GUARD_TOOLS <= set(entry.get("matcher", "").split("|")):
+            continue
+        for hook in entry.get("hooks", []):
+            command = hook.get("command", "")
+            if "hooks/wiki_read_guard.py" in command and command.rstrip().endswith("|| true"):
+                registered.append(command)
+    assert registered, (
+        "a launcher failure must allow the tool call, not block every Bash: the guard "
+        "needs a PreToolUse entry for Grep, Bash and PowerShell whose command ends in || true")
+    assert os.path.isfile(os.path.join(_PKG_ROOT, _GUARD_SCRIPT)), (
+        "the registered guard script must exist")
+    assert "UserPromptSubmit" in hooks, "the prompt-injection hook must stay registered"
+
+
+def _step_one_section(body):
+    lines = body.replace("\r\n", "\n").split("\n")
+    start = next(i for i, line in enumerate(lines) if line.startswith("## Step 1"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    return "\n".join(lines[start:end])
+
+
+def test_wiki_query_routes_lookups_through_search_only():
+    frontmatter, body = _load_skill_md("wiki-query")
+    description = next(line for line in frontmatter.splitlines()
+                       if line.startswith("description:"))
+    assert "search" in description, "the description must send lookups to the search verb"
+    step = _step_one_section(body)
+    assert "Grep" in step and ("blocked" in step or "denied" in step), (
+        "Step 1 must say that a Grep on the wiki is refused")
+    for phrase in ("FULL page set", "not used for ranking", "`index.md`"):
+        assert phrase not in step, (
+            f"Step 1 must not keep the enumerate-everything wording: {phrase!r}")
+
+
+def _bash_blocks():
+    blocks = []
+    for path in sorted(glob.glob(os.path.join(_SKILLS_DIR, "*", "SKILL.md"))):
+        skill = os.path.basename(os.path.dirname(path))
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().replace("\r\n", "\n").split("\n")
+        current = None
+        for line in lines:
+            if current is None:
+                if line.strip() == "```bash":
+                    current = []
+            elif line.strip() == "```":
+                blocks.append((skill, "\n".join(current)))
+                current = None
+            else:
+                current.append(line)
+    return blocks
+
+
+def _guard_tree(base):
+    ws = base / "ws"
+    root = ws / "_llm-wiki"
+    (root / "wiki").mkdir(parents=True)
+    (root / ".llmwiki").write_text("version: 1\nschema: SCHEMA.md\n", encoding="utf-8")
+    (root / ".llm-wiki-view.log").write_text("[wiki-view] serving 1 pages\n", encoding="utf-8")
+    return ws, root
+
+
+def test_plugin_skill_commands_are_not_denied_by_the_read_guard(tmp_path):
+    import llmwiki.core.read_guard as read_guard
+
+    ws, root = _guard_tree(tmp_path)
+    plugin = _PKG_ROOT.replace("\\", "/")
+    blocks = _bash_blocks()
+    assert any("grep" in block for _, block in blocks), (
+        "no skill block contains a search command, so the scan would be vacuous")
+    for skill, block in blocks:
+        text = (block
+                .replace("${WIKI_ROOT}", root.as_posix())
+                .replace("$WIKI_ROOT", root.as_posix())
+                .replace("${CLAUDE_PLUGIN_ROOT}", plugin))
+        variants = [text]
+        if "--serve" in text:
+            variants.append(text.replace("--serve", f'--serve --root "{root.as_posix()}"', 1))
+        for command in variants:
+            for cwd in (root, ws):
+                denial = read_guard.check("Bash", {"command": command}, str(cwd))
+                assert denial is None, (
+                    f"{skill}: the plugin's own commands must pass the guard "
+                    f"(cwd={cwd.name}): {command!r}")
+
+
+def _skill_lines(skill, needle):
+    _, body = _load_skill_md(skill)
+    return [line.strip() for line in body.splitlines() if needle in line]
+
+
+def test_wiki_view_and_stop_commands_still_pass_the_guard_in_cwd_scope(tmp_path):
+    import llmwiki.core.read_guard as read_guard
+
+    _, root = _guard_tree(tmp_path)
+    view = _skill_lines("wiki-view", 'grep "serving"')
+    stop = _skill_lines("wiki-view-stop", "netstat -ano")
+    assert len(view) == 1 and len(stop) == 1, (
+        f"expected one viewer grep line and one stop line; found {view!r} and {stop!r}")
+    for command in view + stop:
+        assert read_guard.check("Bash", {"command": command}, str(root)) is None, (
+            f"with the wiki root as the working directory this command must pass: {command!r}")

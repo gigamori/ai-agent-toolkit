@@ -33,7 +33,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest ... # duckdb:   
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-view view --serve # markdown: ローカル HTML ビューア
 ```
 
-commands / skills / agents / hook はこれらの entrypoint を呼ぶだけの薄い shim。dep-free な読取経路（`bin/llmwiki`）は `duckdb` も `markdown` も巻き込まない。プラグインのロードに別途 `init` ステップは不要。`UserPromptSubmit` hook はプラグインを有効化した時点で起動する。
+commands / skills / agents はこれらの entrypoint を呼ぶだけの薄い shim。2 つの hook（`UserPromptSubmit`、`PreToolUse`）は entrypoint を起動せず `llmwiki.core` を直接 import する。dep-free な読取経路（`bin/llmwiki`）は `duckdb` も `markdown` も巻き込まない。プラグインのロードに別途 `init` ステップは不要。2 つの hook はどちらもプラグインを有効化した時点で起動する。
 
 ## wiki の初期化
 
@@ -69,7 +69,7 @@ wiki はプラグインの `templates/` から初期化される：
 
 典型的なセッション：
 
-1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。**pj** scope で解決した場合は wiki↔taskflow の棲み分けガイド（恒久・横断知識 → wiki／タスク遂行文脈・進捗 → taskflow）と filing 提案規範も加わる。何も解決しなければプラグインは不可視のまま。
+1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。**pj** scope で解決した場合は wiki↔taskflow の棲み分けガイド（恒久・横断知識 → wiki／タスク遂行文脈・進捗 → taskflow）と filing 提案規範も加わる。何も解決しなければ何も注入されない（下の「Read-path guard」は解決に依存しない）。
 
    **セッション単位でトグル — `wiki:on` / `wiki:off`。** wiki が解決されている限り既定は on。プロンプトの任意の位置に `wiki:off` を含めると、現在のセッションだけ静かにできる：hook は `wiki-active` / filing の注入を抑止し、最小限の `[wiki:off]` 通知のみを注入する（Claude は返答の冒頭に `[wiki:off]` を出し、wiki に触れない）。`wiki:on` で戻す。状態は解決した wiki root 直下の per-session marker（`.llmwiki.toggle.d/<session_id>.off`、存在 = off）なので、**セッション内では sticky**、**新しいセッションは on** で始まる。プラグインに恒久的な off の設定は無い：`SCHEMA.md` の `activation_scope` キーは INERT で、hook を止めない。wiki が一切解決されない場合、`wiki:on|off` は無視される（何も注入しない — pj 未割当と同型）。
 
@@ -95,7 +95,7 @@ wiki はプラグインの `templates/` から初期化される：
 
    何かが書き込まれる前に、解決値の一行宣言（`[wiki] write_mode = explicit (default)` …）が出る。既定の `write_mode=explicit` では Stage 2 のページ適用前に確認する。ingest 全体は（ファイル単位の）単一のファイルジャーナル・トランザクションなので、失敗や却下時は wiki が ingest 前の状態にロールバックする。
 
-3. **質問する。** 自然言語で尋ねるだけ — 例：*「retry backoff について何を決めたっけ？」*。`wiki-query` skill が自動起動し、`wiki/` と `wiki/derived/` の両方を読み、各 claim をページパスで citation する（パスが source / derived tier を示す）。これは read-only。
+3. **質問する。** 自然言語で尋ねるだけ — 例：*「retry backoff について何を決めたっけ？」*。Claude は hook が注入する `search` コマンドで wiki を引き（ページ本文を検索し、一致した行を返す）、返ったページを `wiki/` と `wiki/derived/` の両方から読み、各 claim をページパスで citation する（パスが source / derived tier を示す）。wiki への Grep は拒否される（「Read-path guard」参照）。これは read-only。
 
 4. **会話を filing（任意・明示）。** query 自体は書き込まない。会話が生んだものを残す手段は 2 つある：
 
@@ -137,7 +137,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root
 
 ### scope 検出
 
-有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外ではプラグインは不可視）。注入されるコンテキストと `wiki-query` skill の description が query を自動起動させる。書込を伴う操作は明示的コマンドで、hook には依存しない。
+有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外では、この hook はプロンプトに何も足さない）。注入されるコンテキストが、解決した wiki 用の正確な `search` コマンドを示し、query はそれで行われる。書込を伴う操作は明示的コマンドで、hook には依存しない。もう 1 つの hook、`PreToolUse` のガードが、wiki の中身への Grep と Bash / PowerShell の文字列検索を拒否する（「Read-path guard」参照）。ガードは wiki が解決することに依存しない。プラグインを有効にしたすべてのセッションで、Grep・Bash・PowerShell の呼び出しのたびに起動し、その呼び出しが `.llmwiki` マーカーのある wiki の中身を検索するのでない限り何も出さない。
 
 hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wiki:off` マーカーが per-session フラグを設定する（解決した wiki root 直下に `.llmwiki.lock` / `.cc-turn-ledger.jsonl` と並べて `.llmwiki.toggle.d/<session_id>.off`、存在 = off として保持。`llmwiki/core/wiki_toggle.py` が管理し、best-effort で放置セッションを mtime prune する）。off の間は `wiki-active` / filing ブロック全体を抑止し、最小限の `[wiki:off]` 通知のみ注入する。トグルは wiki が解決された時のみ効き（それ以外は何も注入しない）、セッション sticky で既定 on（新しいセッションは on で始まる）。トグルディレクトリは ingest から強制除外される（self-ingestion guard の `.llmwiki.toggle.d`）。`.llmwiki.txn.d` と同様。
 
@@ -145,7 +145,7 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 書込を伴う 3 コマンドは、パイプラインの重さではなく**対象**で命名されている：`/wiki-ingest-docs` はドキュメント、`/wiki-file` は今している会話、`/wiki-ingest-sessions` は他セッションのログを取る。3 つとも同じ 2 段 `extract → apply` core を単一のファイルジャーナル・トランザクション内で回す。
 
-`/wiki-ingest-docs` は 3rd-party ソース（FE-B）を ingest する。引数は単一ファイルのほか、**クォートした glob**（`"./docs/**/*.md"`）や**ディレクトリ**（`./docs/`）も指定できる：driver が（シェルではなく）Python で、現在の作業ディレクトリを基準に展開し（絶対パスも指定できる）、wiki 内部パス（llm-wiki の状態名と `.git/` は任意の深さで、`raw/`・`wiki/`・`SCHEMA.md`・`log.md`・`index.md` は wiki root の直下だけ。それ以外の場所にある同名のフォルダやファイルは列挙される）を強制除外し、ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）に限定する。glob/ディレクトリは**1 ファイル 1 トランザクション**で ingest し、1 ファイルの失敗はそのファイルだけロールバックして続行、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する（0 件マッチはエラー）。ロック保持やその他のトランザクション残骸はファイル単位の失敗ではなく、実行全体を止める（上記「回復（recovery）」参照）。
+`/wiki-ingest-docs` は 3rd-party ソース（FE-B）を ingest する。引数は単一ファイルのほか、**クォートした glob**（`"./docs/**/*.md"`）や**ディレクトリ**（`./docs/`）も指定できる：driver が（シェルではなく）Python で、現在の作業ディレクトリを基準に展開し（絶対パスも指定できる）、wiki 内部パス（llm-wiki の状態名と `.git/` は任意の深さで、`raw/`・`wiki/`・`SCHEMA.md`・`log.md`・`index.md` は wiki root の直下だけ。それ以外の場所にある同名のフォルダやファイルは列挙される）を強制除外し、ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）に限定する。Windows の Git Bash では、絶対パスの glob はドライブ形式（`"C:/docs/**/*.md"`）で書く。MSYS 形式の glob（`"/c/docs/**/*.md"` など）は変換されないまま driver に届き、何にも一致しない。glob/ディレクトリは**1 ファイル 1 トランザクション**で ingest し、1 ファイルの失敗はそのファイルだけロールバックして続行、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する（0 件マッチはエラー）。ロック保持やその他のトランザクション残骸はファイル単位の失敗ではなく、実行全体を止める（上記「回復（recovery）」参照）。
 
 `external=<url>` は ingest 対象ドキュメントに citation 用の permalink を付ける。これはページ frontmatter には書かれない：driver が wiki root の **source-ref 台帳** `.llmwiki.source-ref.jsonl` に追記する — append-only な JSON Lines で、1 レコード = 1 raw 生成イベント。raw の wiki 相対パス、content hash、`provenance`、`derived_origin`（あれば）、`doc_type`（あれば）、`external_locator`（指定された場合のみ）、記録日を保持する。**絶対パスは決して記録しない。** この台帳は `.cc-turn-ledger.jsonl` と同じ driver-written state file クラス：エンジンが書き、ingest トランザクションの journal に載り（rollback でレコードごと戻る）、Stage 2 の allowlist write ツールは構造的に触れない。
 
@@ -178,18 +178,37 @@ Path B は**解決されたセッション集合の全 cc-log セッション**�
 
 `--pj <name>` スコープ（および no-args の `pj`/`prompt` 解決）は **taskflow が登録したセッションのみ**（`_projects/_state/*.json` の `project == <name>`）を対象にし、CC ディレクトリ全体ではない：`_state` ファイルの無いセッションは `--pj` 集合に入らない。`--workspace`（および workspace-scoped wiki での no-args）はこれを project 制限なしの全登録セッションに拡げる — あくまで taskflow が登録した範囲であり、CC ディレクトリ全体ではない。standalone/legacy リポジトリの全 CC セッションを対象にするには、cwd-scoped wiki で両フラグを省く（ドライバが CC ディレクトリを ground truth として解決する）。CC セッションログ corpus 全体（`~/.claude/projects`、および `$CLAUDE_CONFIG_DIR` 設定時はその `projects/` も）をセッションごとに再スキャンする（N セッション → N スキャン）のを避けるため、read-only の `project-batch` verb がループ前に全セッションの turn を **1 回**のスキャンで抽出する（per-session の turn ファイルを temp dir に書き、ループが cleanup する）。各 `begin` は `--turns` で抽出済み turn を受け取り、安価な per-session の dedup + ledger 差分のみを実行するので、ledger の read-after-write が逐次に保たれる。
 
-### Query — `wiki-query` skill
+### Query — `search` verb と `wiki-query` skill
 
-wiki が active で**かつ off にトグルされていない**時に description 駆動で自動起動する（`wiki:off` はそのセッションの起動注入を抑止する）。`wiki/` と `wiki/derived/` の**両方**を読み、すべての claim をページパスで citation する。パスが trust tier を表す（`wiki/` = source、`wiki/derived/` = derived）。既定で read-only。明示的な自然言語の依頼（LLM 判断）がある時のみ回答を wiki へ filing する — 意図の判断を一切挟まず意図的に filing したい場合は `/wiki-file` を使う。どちらの経路でも redaction → write-tool ゲート → 単一トランザクションの包絡は同じ。
+wiki が active で**かつ off にトグルされていない**時（`wiki:off` はそのセッションの注入を抑止する）、注入されるコンテキストが解決した wiki 用の正確なコマンド `llmwiki search <root> --q "<distinctive words>"` を Claude に渡す。`search` はページ本文の中身検索で、一致したページを関連度の高い順に返す（既定は上位 10 件、`--k N` で変更）。各ページに一致行とその節見出しが付く。Claude は関係しそうなページを `wiki/` と `wiki/derived/` の**両方**から読み、すべての claim をページパスで citation する。パスが trust tier を表す（`wiki/` = source、`wiki/derived/` = derived）。`wiki-query` skill はその結果の引き方・読み方を書いた文書で、description でも起動する。wiki への Grep は下の「Read-path guard」で拒否される。wiki を自分で grep したいときは、自分の端末で実行する。既定で read-only。明示的な自然言語の依頼（LLM 判断）がある時のみ回答を wiki へ filing する — 意図の判断を一切挟まず意図的に filing したい場合は `/wiki-file` を使う。どちらの経路でも redaction → write-tool ゲート → 単一トランザクションの包絡は同じ。
+
+### Read-path guard
+
+`PreToolUse` hook（`hooks/wiki_read_guard.py`、matcher `Grep|Bash|PowerShell`）が、wiki の中身を search 経路に保つ。次を拒否し、拒否文は使うべき `search` コマンドをそのまま示す。
+
+- 起点（`path`、無ければ作業ディレクトリ）か `glob`（`!` で始まる除外でなければ、その固定部分）が wiki の中身の領域にある Grep ツールの呼び出し。
+- Bash か PowerShell のコマンドのうち、`grep`・`egrep`・`fgrep`・`rg`・`findstr`・`Select-String` / `sls`（と `git grep`）がそのようなパスを検索するもの — 被演算子として名指しする、同じパイプラインの上流のコマンドから渡される（`cat <page> | grep …`、`find <wiki> | xargs grep …`）、またはパスを指定しない再帰検索で作業ディレクトリが該当する場合。
+
+wiki の中身の領域は、wiki root 自体（検索の起点として）、`wiki/`、`raw/`、`.qmd/`、`index.md`、`log.md`。`SCHEMA.md`、dotfile の台帳、その隣の wiki 以外のファイルは守らない。ガードは `.llmwiki` マーカーのあるすべての wiki に掛かる（active かどうかを問わない）。`wiki:off` でも効き、サブエージェントにも掛かる。セッションの状態は読まない。
+
+止めないもの: Read と Glob ツール、wiki より上を起点にした検索（たとえばプロジェクトのルートでの `grep -r … .`）、その他のシェルの経路（`cat`、`awk`、スクリプト、実行時に組み立てるパス）。読取り経路を守るもので、安全境界ではない。失敗時は通す: hook がコマンドを解析できない、または失敗したときはツール呼び出しが進み、hook の登録（`|| true`）が起動器自身の失敗も通す。
+
+wiki は専用のディレクトリに置く前提（「wiki の初期化」参照）。作業中のプロジェクトのルートが wiki root も兼ねている場合 — その注記が避けるよう勧めている配置 — は、そのルートからの再帰検索と `path` の無い Grep が wiki の検索として扱われて拒否される。拒否文は、探したいファイルのあるディレクトリ（たとえば `src/`）を起点にするよう Claude に伝える。wiki を専用のディレクトリに移せば避けられる。
+
+Claude に grep で wiki を検索させる切り替えは無い。wiki を自分で grep したいときは、自分の端末で grep を実行する。
 
 ### 検索 backend（任意の外部依存）— qmd
 
-既定の query 経路は `index`：`wiki-query` は全ページを列挙し（`llmwiki search <root>
---q …` が `scan-pages` と同じ集合を返す）、LLM が読むページを選ぶ — **外部依存なし・
-従来と byte 等価**。大規模 wiki 向けに、外部のオンデバイス全文検索エンジン **qmd
-（Quick Markdown Search、別途インストール・~GB のモデル）** に opt-in できる。wiki の
+既定の query 経路は `index`：`llmwiki search <root> --q …` はページ本文の中身検索。query を
+語（ASCII の語、カタカナの連なり、漢字の連なり）に切り、ページを、一致した語の種類数
+（各語はそれが wiki 内でどれだけ少数のページにしか出ないかで重み付け）で順位付けし、
+上位 k 件（既定 10）を一致行と節見出しつきで出力する。frontmatter、`wiki/README.md`、
+`raw/` は検索しない — **外部依存なし・決定的**。使える語が 1 つも取れない query（たとえば
+ひらがなだけ）は usage エラー（exit 64）。どのページにも当たらない query は stdout に何も出さず、
+stderr に `[search] no page matched` を 1 行出す。大規模 wiki 向けに、外部のオンデバイス全文検索
+エンジン **qmd（Quick Markdown Search、別途インストール・~GB のモデル）** に opt-in できる。wiki の
 `SCHEMA.md` config で `search_backend: qmd` を設定すると、`search` verb が内部で qmd に
-dispatch し、全列挙の代わりに関連度上位 k の ranked なページを返す。
+dispatch し、qmd の上位 k の ranked 結果を同じ出力の形（各ページに一致行つき）で返す。
 
 - **opt-in かつ隔離。** qmd は同梱せず Python 依存も増やさない（`read/` 層が `qmd` CLI に
   shell-out する）。qmd の状態は全て `<wiki-root>/.qmd/` 配下（project-local、`wiki/`
@@ -262,8 +281,9 @@ ingest のジャーナル checkpoint は毎回取得する（D14）：`write_mod
 plugins/llm-wiki/
   .claude-plugin/plugin.json   # manifest: name / description / version / author.name
   hooks/
-    hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py
-    wiki_marker_inject.py      # active wiki を解決 -> "wiki-active" ＋ "active wiki:" 行を注入。dormant 時は silent
+    hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py; PreToolUse (Grep|Bash|PowerShell) -> wiki_read_guard.py
+    wiki_marker_inject.py      # active wiki を解決 -> "wiki-active" ＋ "active wiki:" 行 ＋ search コマンドを注入。dormant 時は silent
+    wiki_read_guard.py         # wiki の中身への Grep / grep / rg / findstr / Select-String を拒否し search コマンドを示す。fail-open
   agents/
     wiki-ingest-extract.md     # Stage1 extract（tools: Read。書込ツールなし）
     wiki-ingest-apply.md       # Stage2 apply（page manifest を執筆・書込ツールなし）
@@ -275,7 +295,7 @@ plugins/llm-wiki/
     wiki-init/SKILL.md            # /wiki-init（対話的に scope 選択 -> llmwiki init）
     wiki-lint/SKILL.md            # /wiki-lint（read-only lint ディスパッチ）
     wiki-promote/SKILL.md         # /wiki-promote（derived -> source）
-    wiki-query/SKILL.md           # query skill（description 駆動の自動起動）
+    wiki-query/SKILL.md           # query skill（search での引き方と結果の読み方）
     wiki-reindex/SKILL.md         # /wiki-reindex（任意の qmd 検索 index を再構築。.qmd/ のみ）
     wiki-view/SKILL.md            # /wiki-view（ローカル HTML ページビューアを起動）
     wiki-view-stop/SKILL.md       # /wiki-view-stop（ビューア停止。ポート 17330 をクロスプラットフォームに解放）
@@ -283,7 +303,7 @@ plugins/llm-wiki/
     __init__.py                # version ＋ 公開 re-export
     cli.py                     # verb dispatch（branch-local lazy import で read-only profile を強制）
     core/                      # 単一権威・dep-free
-      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py   # wiki_toggle: per-session wiki:on|off 状態
+      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py read_guard.py   # wiki_toggle: per-session wiki:on|off 状態；read_guard: wiki の中身への Grep / Bash / PowerShell 検索を判定
     write/                     # allowlist write ゲート ＋ promote
       write_tool.py transaction.py promote.py
     ingest/                    # duckdb
