@@ -12,7 +12,7 @@ The body of the response follows the user's input language.
 
 ### Discovery via `pj:?`
 
-When the user prompt contains `pj:?`, this is a discovery request and the `[Progress Session]` header carries `discovery=1`. The main agent MUST:
+When the `[Progress Session]` header carries `discovery=1` (the hook sets it for a `pj:?` outside backtick code regions), this is a discovery request. The main agent MUST:
 
 1. Invoke the project router for that turn (see "Running the project router"). The router reads `_projects/index.md` and ranks the projects by meaning. You do not read that file and you do not rank.
 2. Display the router's candidate lines as they came back: `- <project> — <label>: <one-line reason>`

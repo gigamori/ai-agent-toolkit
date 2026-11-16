@@ -201,7 +201,7 @@ The cold case is not hypothetical. On the reference machine one query measured 8
 
 ### Specifying a project
 
-Put `pj:<project>` near the beginning of the prompt — it is recognized at the start or after any whitespace, so it may follow other leading lines (e.g. `mode:`); it need not be the literal first line. **`pj:` must appear within the first 500 characters of the message to be recognized.** If omitted, the previously set project (if any) is kept; the project is NOT inferred from context.
+Put `pj:<project>` near the beginning of the prompt — it is recognized at the start or after any whitespace, so it may follow other leading lines (e.g. `mode:`); it need not be the literal first line. **`pj:` must appear within the first 500 characters of the message to be recognized.** `pj:` (and `norouter`) inside a backtick code region is not recognized. A code region is the text between two backtick runs of equal length, paired left to right, newlines included; an unpaired run is plain text. A region that opens inside the 500 characters and closes beyond them still hides its content. If omitted, the previously set project (if any) is kept; the project is NOT inferred from context.
 
 | Action | Example prompt |
 |---|---|

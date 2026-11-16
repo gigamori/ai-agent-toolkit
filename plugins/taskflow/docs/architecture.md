@@ -116,7 +116,7 @@ user prompt
   │
   ▼ [UserPromptSubmit hook] session_init.py
   │  ├─ first turn: create state_file
-  │  │   1. parse the first `pj:xx` (at start or after any whitespace; not necessarily line 1)
+  │  │   1. parse the first `pj:xx` outside backtick code regions (at start or after any whitespace; not necessarily line 1)
   │  │   2. if absent: keep empty — NO path-based inference
   │  │   3. fork detection: if forked (a parent `[Progress Session]` marker — or
   │  │      a matching first user-entry — survives in a sibling JSONL; message
@@ -627,7 +627,7 @@ The hook (`session_init.py`) writes the full schema below. The project-router su
 
 ## `pj:` syntax
 
-Place `pj:<project_name>` near the beginning of the prompt. It is recognized at the start of the prompt or after any whitespace, so it may follow other leading lines (e.g. `mode:`); it need NOT be the literal first line. **`pj:` (and `norouter`) are only recognized within the first 500 characters of the prompt** — occurrences beyond that window are ignored (prevents accidental project switches from literal mentions in body text).
+Place `pj:<project_name>` near the beginning of the prompt. It is recognized at the start of the prompt or after any whitespace, so it may follow other leading lines (e.g. `mode:`); it need NOT be the literal first line. **`pj:` (and `norouter`) are only recognized within the first 500 characters of the prompt** — occurrences beyond that window are ignored (prevents accidental project switches from literal mentions in body text). Neither is recognized inside a backtick code region (the text between two backtick runs of equal length, paired left to right, newlines included; an unpaired run is plain text). The regions are masked over the whole prompt before the window is cut, so a span that opens inside the window and closes beyond it still hides its content.
 
 | Input | Effect |
 |---|---|
