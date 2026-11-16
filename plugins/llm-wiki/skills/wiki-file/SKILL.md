@@ -292,17 +292,26 @@ If a worker errors or fails to return a manifest, this run failed before apply: 
 ## Step 5 — Pre-apply confirmation (D5; skip only on `write_mode=implicit`)
 
 **When `write_mode` resolved to `explicit`** (the template default — so this is the normal
-path, not an edge case), ask before any page is written. Use `AskUserQuestion` with the
-page list drawn from the Step 4 manifests:
+path, not an edge case), ask before any page is written — one multiple-choice question with
+the choices `Yes, file it` and `No, cancel`, showing the page list drawn from the Step 4
+manifests. List every `rel_path` you are about to write, and for each say whether it is a
+NEW page or an UPDATE to an existing one. This is the point of the gate: the user asked to
+file, but never chose which pages get created — this is where LLM-authored content becomes
+visible before it lands.
 
-- List every `rel_path` you are about to write, and for each say whether it is a NEW page
-  or an UPDATE to an existing one. This is the point of the gate: the user asked to file,
-  but never chose which pages get created — this is where LLM-authored content becomes
-  visible before it lands.
+If your environment gives you a tool for asking the user multiple-choice questions, ask
+with that tool. If it does not, do NOT ask in the chat — the transaction is open — and take
+the non-interactive carve-out below.
+
+Proceed only on explicit approval: the user picks `Yes, file it`, or a free-text answer to
+the question plainly approves this. Anything else cancels: `No, cancel`, an answer that
+does not plainly approve, an answer that adds conditions, the question closed without an
+answer, or the question tool failing.
+
 - Approved → run Step 6.
-- Declined → run Step 6's `finish fail` path. Nothing is written, the journal is replayed
+- Cancelled → run Step 6's `finish fail` path. Nothing is written, the journal is replayed
   and the lock released. Report the rollback. Do NOT re-ask, re-word, or retry around a
-  decline.
+  cancel.
 
 **When `write_mode` resolved to `implicit`**, skip the question — you already announced at
 Step 1 that per-apply confirmation is skipped — and go straight to Step 6.

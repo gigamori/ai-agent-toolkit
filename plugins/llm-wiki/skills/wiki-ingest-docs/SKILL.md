@@ -147,12 +147,22 @@ read-only: no lock, no checkpoint, no sidecar).
 
 **Before the first `begin`, take the batch-head confirmation (D5).** When `write_mode`
 resolved to `explicit`, a glob/dir run must not ask N times — one question covers the
-whole sweep. Ask ONCE here with `AskUserQuestion`, listing the `base` directory and the
-enumerated `files` (and the `excluded` count), for a decision that then applies to every
-file in the loop:
+whole sweep. Ask ONCE here — one multiple-choice question with the choices
+`Yes, run the sweep` and `No, cancel` — listing the `base` directory and the enumerated
+`files` (and the `excluded` count).
 
-- **Approve the sweep** → run the loop; do NOT ask again per file.
-- **Decline** → nothing was locked or written yet (`enumerate` is read-only), so simply
+If your environment gives you a tool for asking the user multiple-choice questions, ask
+with that tool. If it does not, ask in the chat: print the question and the choices, then
+end your turn.
+
+Proceed only on explicit approval: the user picks `Yes, run the sweep`, or a free-text
+answer to the question (or, when you asked in the chat, the user's next message) plainly
+approves this. Anything else cancels: `No, cancel`, an answer that does not plainly
+approve, an answer that adds conditions, the question closed without an answer, or the
+question tool failing. The answer applies to every file in the loop:
+
+- **Approved** → run the loop; do NOT ask again per file.
+- **Cancelled** → nothing was locked or written yet (`enumerate` is read-only), so simply
   stop and report. There is no transaction to roll back at this point.
 
 Per-file confirmation is deliberately NOT offered: the pages a given file produces are
@@ -434,7 +444,7 @@ the `apply-finish` call and roll it back via `finish fail` (Step 5's failure pat
 
 **The pre-apply confirmation for this run was already taken at Step 0b (batch head).** Do
 NOT ask again here — that is the whole point of hoisting it: one question governs the
-sweep. If it was declined, the loop never started.
+sweep. If it was cancelled, the loop never started.
 
 When every cluster's worker returned a manifest (Step 4), run the driver's compound
 `apply-finish` verb once for this file, passing one `--manifest` per cluster in ordinal

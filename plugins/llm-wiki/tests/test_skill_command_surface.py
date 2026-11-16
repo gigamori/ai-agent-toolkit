@@ -112,16 +112,59 @@ def test_wiki_file_narrowing_protects_the_cutoff_anchor():
         "driver will not catch this mistake")
 
 
+_ASK_PATH = ("If your environment gives you a tool for asking the user multiple-choice "
+             "questions, ask with that tool.")
+_CANCEL_PHRASES = ("Anything else cancels:", "an answer that adds conditions",
+                   "the question closed without an answer")
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
 @pytest.mark.parametrize("skill_dir", [
     "wiki-ingest-docs", "wiki-file", "wiki-ingest-sessions",
 ])
 def test_write_skills_ask_before_applying_when_explicit(skill_dir):
     _, body = _load_skill_md(skill_dir)
-    assert "AskUserQuestion" in body, (
-        f"{skill_dir}: declares AskUserQuestion in allowed-tools but never tells "
-        f"the orchestrator to USE it, so the explicit branch would do nothing")
+    assert _ASK_PATH in _flat(body), (
+        f"{skill_dir}: must tell the orchestrator to ask with the host's question "
+        f"tool, or the explicit branch would never ask")
     assert "write_mode" in body and "explicit" in body, (
         f"{skill_dir}: must branch on write_mode resolving to explicit")
+
+
+@pytest.mark.parametrize("skill_dir", [
+    "wiki-ingest-docs", "wiki-file", "wiki-ingest-sessions", "wiki-promote",
+])
+def test_approval_skills_cancel_on_anything_but_explicit_approval(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    flat = _flat(body)
+    for phrase in _CANCEL_PHRASES:
+        assert phrase in flat, (
+            f"{skill_dir}: only an explicit approval may proceed; the judgement "
+            f"must name {phrase!r} as a cancel")
+
+
+@pytest.mark.parametrize("skill_dir", ["wiki-init", "wiki-promote"])
+def test_question_skills_ask_through_the_host_question_tool(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    assert _ASK_PATH in _flat(body), (
+        f"{skill_dir}: must ask with the host's question tool when there is one")
+
+
+def test_skill_bodies_never_name_the_question_tool():
+    paths = sorted(glob.glob(os.path.join(_SKILLS_DIR, "*", "SKILL.md")))
+    assert paths, "no SKILL.md found, so the scan would be vacuous"
+    offenders = []
+    for path in paths:
+        skill_dir = os.path.basename(os.path.dirname(path))
+        _, body = _load_skill_md(skill_dir)
+        if "AskUserQuestion" in body:
+            offenders.append(skill_dir)
+    assert not offenders, (
+        "a skill body states the intent to ask, never the tool name; the name "
+        "stays in allowed-tools only: " + ", ".join(offenders))
 
 
 @pytest.mark.parametrize("skill_dir", [

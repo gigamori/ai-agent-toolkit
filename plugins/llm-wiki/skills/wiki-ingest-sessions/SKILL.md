@@ -242,12 +242,22 @@ and stop; nothing was locked or written.
 
 **Before the first `begin`, take the batch-head confirmation (D5).** When `write_mode`
 resolved to `explicit`, this sweep must not ask once per sid — a workspace-scope run can
-resolve dozens, and N prompts would make the gate unusable. Ask ONCE here with
-`AskUserQuestion`, showing the resolved `scope`, the `pattern`, and `len(sids)` (the set
-Step 2 resolved), for a decision that then applies to every sid in the loop:
+resolve dozens, and N prompts would make the gate unusable. Ask ONCE here — one
+multiple-choice question with the choices `Yes, run the sweep` and `No, cancel` — showing
+the resolved `scope`, the `pattern`, and `len(sids)` (the set Step 2 resolved).
 
-- **Approve the sweep** → run the loop; do NOT ask again per sid.
-- **Decline** → `session-plan` and `project-batch` are read-only, so nothing was locked or
+If your environment gives you a tool for asking the user multiple-choice questions, ask
+with that tool. If it does not, ask in the chat: print the question and the choices, then
+end your turn.
+
+Proceed only on explicit approval: the user picks `Yes, run the sweep`, or a free-text
+answer to the question (or, when you asked in the chat, the user's next message) plainly
+approves this. Anything else cancels: `No, cancel`, an answer that does not plainly
+approve, an answer that adds conditions, the question closed without an answer, or the
+question tool failing. The answer applies to every sid in the loop:
+
+- **Approved** → run the loop; do NOT ask again per sid.
+- **Cancelled** → `session-plan` and `project-batch` are read-only, so nothing was locked or
   written; stop and report. Delete the Step 2b temp dir with `project-batch-cleanup`
   before stopping (Step 3's cleanup line applies to every exit path, including this one).
 
@@ -520,7 +530,7 @@ the `apply-finish` call and roll the sid back via `finish fail` (Step 8's failur
 
 **The pre-apply confirmation for this run was already taken at Step 3 (batch head).** Do
 NOT ask again here — that is the point of hoisting it: one question governs the sweep. If
-it was declined, the loop never started.
+it was cancelled, the loop never started.
 
 When every cluster's worker returned a manifest (Step 7), run the driver's compound
 `apply-finish` verb once for this sid, passing one `--manifest` per cluster in ordinal

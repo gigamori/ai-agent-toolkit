@@ -87,10 +87,21 @@ Present to the user: the candidate path, the destination (`wiki/X.md`), and the
 contamination result. If contamination is non-empty, STOP — report that the page
 cannot be promoted until the inline-derived content is removed.
 
-If clean, ask for explicit approval via AskUserQuestion ("Promote
+If clean, ask the user to approve the move — one multiple-choice question: "Promote
 `wiki/derived/X.md` → `wiki/X.md`? This moves the file and rewrites inbound
-references."). Do NOT proceed without an explicit yes. (05-plan §4.2:
-human-approval-precedes-move.)
+references." with the choices `Yes, promote` and `No, cancel`.
+
+If your environment gives you a tool for asking the user multiple-choice questions, ask
+with that tool. If it does not, ask in the chat: print the question and the choices, then
+end your turn.
+
+Proceed only on explicit approval: the user picks `Yes, promote`, or a free-text answer to
+the question (or, when you asked in the chat, the user's next message) plainly approves
+this. Anything else cancels: `No, cancel`, an answer that does not plainly approve, an
+answer that adds conditions, the question closed without an answer, or the question tool
+failing. On a cancel, report that nothing was moved and stop.
+
+Do NOT proceed without an explicit yes. (05-plan §4.2: human-approval-precedes-move.)
 
 ## Step 3 — Run the deterministic promote INSIDE the transaction
 

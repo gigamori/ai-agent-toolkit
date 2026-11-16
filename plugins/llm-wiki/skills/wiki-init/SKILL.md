@@ -40,7 +40,7 @@ First read the context for two facts:
   `wiki_root_resolver` uses; you MAY call it to compute the candidate paths, but
   resolver never generates — generation is this skill's call to `wiki_init.py`.)
 
-Then branch with **AskUserQuestion**:
+Then ask the user to choose one of these options — one multiple-choice question:
 
 - **taskflow active AND a pj is assigned** — options:
   1. **active pj** — `<proot>/<project>/wiki/` (scope label `pj`)
@@ -52,6 +52,11 @@ Then branch with **AskUserQuestion**:
      project's wiki is `<proot>/<project>/wiki/` (scope label `pj`)
   2. **workspace** — `<workspace-root>/_llm-wiki/` (scope label `workspace`)
   3. **enter a path** — ask for the path (scope label `prompt`)
+
+If your environment gives you a tool for asking the user multiple-choice questions, ask
+with that tool. If it does not, ask in the chat: print the question and the choices, then
+end your turn. If the question is closed without an answer or the question tool fails,
+stop without initializing anything.
 
 Do NOT add non-active projects to the active-pj branch's menu — those go through
 `--root <path>` (Q4).
