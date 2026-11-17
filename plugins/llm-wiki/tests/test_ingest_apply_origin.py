@@ -56,3 +56,16 @@ def test_fe_b_maps_to_source_tier(tmp_path, monkeypatch):
                            [{"rel_path": "wiki/from-source.md", "content": "x"}])
     assert rc == 0
     assert (tmp_path / "wiki" / "from-source.md").is_file()
+
+
+def test_ingest_apply_rejects_a_malformed_mark_from_a_projection_origin(
+        tmp_path, monkeypatch):
+    _init_wiki_with_txn(tmp_path)
+    with pytest.raises(WriteRejected) as exc:
+        _run_ingest_apply(monkeypatch, tmp_path, "fe_b_prime",
+                          [{"rel_path": "wiki/derived/a.md",
+                            "content": "- [確認 2026-11-17] x"}])
+    assert exc.value.gate == "mark_format", (
+        "a mark with no target from a projection origin is rejected by the "
+        "mark format gate, not by a location gate")
+    assert not (tmp_path / "wiki" / "derived" / "a.md").exists()

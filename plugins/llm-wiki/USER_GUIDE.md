@@ -170,6 +170,8 @@ session-set command:
 /wiki-ingest-sessions                 # follows the resolved wiki scope (workspace/pj/cwd)
 /wiki-ingest-sessions --workspace     # every session registered anywhere in the workspace
 /wiki-ingest-sessions --pj my-proj    # only sessions tagged to a named project
+/wiki-ingest-sessions --pj my-proj --focus "retry and backoff"   # keep only what concerns a subject or kind
+/wiki-ingest-sessions --workspace --no-focus                    # go ahead without naming a target
 ```
 
 With no flags, the session set **follows the active wiki's resolved scope** — a
@@ -181,15 +183,27 @@ cwd-scoped wiki keeps resolving the current project's session directory directly
 It finds the session set, ingests each session **one at a time** (each in its own
 transaction, so one bad session never sinks the others), and prints a
 `succeeded / failed / skipped` summary plus how many sessions it resolved and how many
-turns it skipped.
+turns it skipped, and the focus you used (`focus: none` when there was none).
 
-Two things worth knowing:
+What gets written is distilled to its final state (see *File this conversation* below), so
+you choose what to keep: `--focus "<subject or kind>"` names a subject (`retry and backoff`)
+or a kind (`decisions and specs only`); `--no-focus` says to go ahead without naming one.
+With neither, you get a warning before anything is locked and one question — `Proceed
+without a target` or `Cancel` — whatever `write_mode` is. A run that can't answer (`claude -p`)
+stops and asks for `--focus` or `--no-focus`.
+
+Three things worth knowing:
 
 - **It's incremental and safe to re-run.** Each turn is remembered the first time it's
   filed (in a small ledger), so running it again as the project grows only files the
   *new* turns — the same turn is never filed twice, even across `/wiki-file` and
   `/wiki-ingest-sessions`. The summary's **ledger-skipped turns** count tells you how much
   was already there, so a re-run is never a silent no-op.
+- **A focus narrows what is written, not what counts as filed.** Every turn of a session it
+  processed is recorded as filed whatever the focus, so running again later with another
+  focus finds nothing new in that session (the `--whole-session` narrowing of `/wiki-file`
+  is different: it files only the turns it kept). A session with nothing worth keeping
+  finishes with 0 pages, counts as `succeeded`, and its turns are recorded as filed.
 - **`--pj` (and `--workspace`) cover only what taskflow tagged.** With `--pj <name>`, the
   scope is the sessions taskflow registered for that project; `--workspace` widens that
   to every project's registered sessions — neither is *every* session on disk. To sweep
@@ -208,6 +222,9 @@ ones that match — and answers, **citing each point by page path** so you can s
 it came from an established (`wiki/…`) or a synthesized (`wiki/derived/…`) page. Asking
 never changes anything — it's read-only.
 
+To keep an answer exactly as you read it, use two steps (details under *File this
+conversation*): ask for the summary, read it, then ask for that answer to be saved.
+
 Claude is not allowed to search your wiki with grep: a Grep, or a `grep` / `rg` / `findstr`
 / `Select-String` command aimed at the wiki, is refused, and Claude is pointed at the
 wiki's own search instead. If you want to grep the wiki yourself, do it in your own
@@ -215,33 +232,84 @@ terminal.
 
 ### File this conversation — `/wiki-file`
 
-Nothing is saved unless you ask. The most common thing you'll want to keep is the
-conversation you just had, so that has its own command:
+Nothing is saved unless you ask. To keep an answer **exactly as you read it**, use two
+steps:
+
+1. Ask for the summary — e.g. *"summarize this investigation as decisions and verified
+   findings, with the date and target of each"* — and read the reply.
+2. Ask for that answer to be saved — *"save that as a page."* What you read is saved under
+   `wiki/derived/` as synthesis, with no question asked, because you have already read it.
+
+If one request asks for both (*"summarize it and save it"*), Claude shows you the exact page
+content first and writes only after you approve — whatever `write_mode` says. Asking for the
+marks in step 1 (*"with the date and target of each"*) makes the saved page carry them (see
+*Reading the marks* below).
+
+The conversation you just had also has its own command, which keeps the **latest exchange**
+by default:
 
 ```
-/wiki-file                          # file this conversation
-/wiki-file just the last answer     # narrow it down
-/wiki-file the retry-policy part    # narrow by topic
+/wiki-file                          # the last exchange (your last message and what came back)
+/wiki-file --last=3                 # the last 3 exchanges
+/wiki-file --whole-session          # everything not filed yet, after you approve the proposed pages
+/wiki-file --whole-session the retry-policy part   # the whole session, narrowed to one topic
 ```
 
 You don't need to know your session id or type a path — `/wiki-file` already knows which
 conversation you're in. It stops just before your `/wiki-file` line, because that line is
-an instruction to the wiki rather than part of the conversation; everything up to and
-including the previous answer is filed.
+an instruction to the wiki rather than part of the conversation. An **exchange** starts with
+a message you typed and runs to just before your next one; a subagent's instruction or result
+notice, or an interrupt marker, never starts one, so a conversation that delegated work still
+files your question. Unlike the two-step save, `/wiki-file` distils the exchange again, so the
+page can differ from the wording you read.
 
-With the default `write_mode=explicit`, `/wiki-file` shows you the exact page list first —
-which pages are new and which get updated — and writes nothing until you approve.
+**What gets kept.** `/wiki-file` does not store the conversation. It distils it to its final
+state: decisions you approved, findings that were checked (with the date and what they were
+checked against), events in your subject with their date, and an alternative only as a
+rejected note under the decision it lost to. What was tried, compared, redone or left to do is
+not kept, and no page is made of the chat itself. A decision is kept only when your approval
+and what was approved are both in range: if the approval comes in a later exchange than the
+proposal, use `--last=<N>` so the range reaches back to it. A summary you asked for is not an
+approval, so a decision inside it may not be recorded as a decision — use the two-step save
+for that.
+
+**The whole session shows the pages first.** `--whole-session` always shows the proposed
+pages (path, new or overwrite, title, one-line summary) before anything is written — whatever
+`write_mode` says — and writes only if you choose `Yes, write these pages`. Any other answer
+cancels, with nothing written and nothing marked as filed; to change what is filed, run it
+again with narrowing text. A run that cannot ask (`claude -p`) stops there; for unattended
+imports use `/wiki-ingest-sessions`.
+
+With the default `write_mode=explicit`, the default and `--last` runs show the exact page
+list first — which pages are new and which get updated — and write nothing until you approve.
+
+**Nothing worth keeping?** If nothing in the range qualifies, `/wiki-file` writes no pages and
+records those turns as filed. With `write_mode=explicit` it asks first and says so; if what you
+wanted kept was approved or described in an earlier exchange, cancel and run
+`/wiki-file --last=<N>`. With `write_mode=implicit` it only reports `0 pages` afterwards, and
+those turns can no longer be filed together with an earlier approval — next time pass
+`--last=<N>` covering both.
 
 **Run it as often as you like.** Each turn is remembered the first time it's filed, so a
 second run only picks up what's new. That also means you can file early, keep working,
 and file again later — nothing is duplicated.
 
-Text after the command narrows *which turns* get filed. It cannot change what they say:
-Claude may only drop whole turns, and the engine verifies this by re-checking each
+Text after the flags tells Claude what matters; it cannot override what is kept. Only with
+`--whole-session` can it also narrow *which turns* get filed, and then it cannot change what
+they say: Claude may only drop whole turns, and the engine verifies this by re-checking each
 remaining turn's fingerprint, so a filed turn is always the real one.
 
-Or just say so in passing: *"file that as a page."* It's saved under `wiki/derived/` as
-synthesis, the same as any other filing.
+**Reading the marks.** A line of a filed page may start with a mark: `[実施 2026-04-01]` is an
+event or decision on that date (for a decision, when it was decided, not a claim that it is in
+effect); `[確認 2026-04-03 billing-service v2.3.0]` is a finding checked on that date against
+that target (`版不明` when no version was named); `[不採用]` is an alternative that was not
+adopted, listed under the decision it lost to; `[置換済み 2026-05-01]` is replaced on that
+date. This version never writes `[置換済み …]` itself, and a decision replaced by a newer one
+is shown by the page's note rather than by a mark. Dates taken from a transcript are UTC, so
+a turn between 00:00 and 09:00 in Japan carries the previous day. An unreadable mark at the
+head of a line stops a `/wiki-file` or `/wiki-ingest-sessions` write (nothing is written;
+run the same command again); anything else is listed by `/wiki-lint`, and a mark nobody wrote
+cannot be detected.
 
 ### Keep it healthy — `/wiki-lint`
 
@@ -252,7 +320,8 @@ synthesis, the same as any other filing.
 Read-only. It checks the wiki's links and catalog for problems and hands you a
 prioritized list of "next questions" worth resolving. It never edits anything. It also
 flags transcript claims that don't carry a clear yes/no signal — currently English-only
-(see §7 if you work in Japanese transcripts).
+(see §7 if you work in Japanese transcripts) — and lists every page line whose mark is
+unreadable, misplaced, not in the set or dated in the future (`mark-format:`).
 
 ### Browse it — `/wiki-view`
 
@@ -362,7 +431,10 @@ project's sessions in:
 ```
 
 It's incremental and safe to re-run — the turn ledger means only *new* turns are filed,
-so you can run it as often as you like without duplicating anything (see §4).
+so you can run it as often as you like without duplicating anything (see §4). With no
+`--focus` or `--no-focus` it warns you first: a focus narrows only what is written, while every
+turn of a processed session is recorded as filed, so a later run with another focus finds
+nothing new in that session.
 
 ---
 
@@ -444,6 +516,38 @@ to roll back. The usual cause is that Claude Code keeps its logs somewhere other
 did not stop — it filed an empty import instead — so a wiki used before then may hold a
 source file containing nothing but a transcript heading.)
 
+**An import finished but wrote no pages.**
+When nothing in the range qualifies as an approved decision, a checked finding or a dated
+event, the import commits with 0 pages and records the turns as filed, so they are not offered
+again. A document import keeps its `raw/` copy, and re-importing identical content is a
+duplicate no-op — a document that was wrongly judged empty cannot be re-imported unless its
+content changes. For a session import, the turns are recorded as filed, so a later run does not
+return to them.
+
+**It stopped with `REJECTED mark_format`.**
+A page the model wrote had a mark at the head of a line whose date, target or order could not
+be read (for example `[実施 2026/04/01]`). Nothing was written and no turn was recorded; run
+the same command again. If you write about the marks themselves, put them in backticks and a
+bracketed word such as a button label `[確認]` as well.
+
+**`/wiki-file` only saved the last exchange.**
+That is the default range. Pass `--last=<N>` for the last N exchanges, or `--whole-session` for
+everything not filed yet (it shows the proposed pages first).
+
+**I approved a decision, but `/wiki-file` did not keep it.**
+A decision is kept only when your approval and what was approved are both in the range. When
+the approval sits in a later exchange than the content, the default one-exchange range holds
+only one of them. With `write_mode=explicit` the zero-pages question lets you cancel and run
+`/wiki-file --last=<N>` reaching back to it. With `write_mode=implicit` the turns were already
+recorded as filed, so a later run cannot combine them with the earlier approval; next time pass
+`--last=<N>` covering both.
+
+**"No save target named" appeared.**
+`/wiki-ingest-sessions` was run without `--focus` or `--no-focus`. Choose `Proceed without a
+target`, or cancel and run it with `--focus "<subject or kind>"`. A focus narrows only what is
+written: every turn of a processed session is recorded as filed whatever the focus, so a later
+run with a different focus finds nothing new in that session.
+
 **An import was rejected as "too large."**
 A single import that would write more pages than the configured limit (`max_count`, 100
 by default), or more total bytes than `max_bytes` (10 MiB by default), is stopped and
@@ -493,6 +597,10 @@ decision currently fails that check and gets flagged — this is a known limitat
 sign your wiki is broken. Treat flagged Japanese-transcript decisions as needing your own
 manual read rather than the floor's verdict; the floor still fails in the *safe*
 direction (over-flagging, never silently accepting a claim that wasn't actually agreed).
+A filed page does not quote the approval of a decision, so a flag on an English-language
+page does not show the decision was unapproved either: check the approval in the raw
+transcript the page names (`raw/derived/…`) before relying on the flag. A claim that was
+never approved appears on a page only as a `[不採用]` line under the decision it lost to.
 
 ---
 
@@ -503,7 +611,7 @@ them; the defaults are sensible. The ones most worth knowing:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `write_mode` | `explicit` | Confirm before pages are written. Set to `implicit` to skip the prompt (announced loudly at session start). |
+| `write_mode` | `explicit` | Confirm before pages are written. Set to `implicit` to skip the prompt (announced loudly at session start). Two confirmations ignore it: the `/wiki-file --whole-session` page preview, and the approval of content Claude had to produce when you ask to summarize and save in one request. |
 | `apply_fanout_k` | `10` | How many pages an import handles at once before splitting the work into batches. |
 | `max_count` | `100` | Most pages one import may write. A bigger import is handed to you instead of running unattended. |
 | `search_backend` | `index` | `index` = the built-in search of page text (no setup). `qmd` = opt-in full-text search (see §6). |

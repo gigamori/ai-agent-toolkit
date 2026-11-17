@@ -1085,3 +1085,123 @@ def test_c2_single_cluster_unapplied_rolls_back(tmp_path):
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
     assert not (tmp_path / tx.LOCK_NAME).exists()
     assert not (tmp_path / tx.JOURNAL_DIR).exists()
+
+
+def _xt(role, text, uuid, start=False):
+    turn = _t(role, text, uuid)
+    turn["exchange_start"] = start
+    return turn
+
+
+def _stub_projection(monkeypatch, extracted, seen=None):
+    monkeypatch.setattr(cc_log_project, "extract_owned",
+                        lambda sid, *, ledger: list(extracted))
+
+    def _capture(root, sid, turn_list, *, ledger):
+        if seen is not None:
+            seen["turns"] = turn_list
+        return cc_log_project.ProjectionResult(markdown="# CC Session transcript\n")
+    monkeypatch.setattr(cc_log_project, "project_from_turns", _capture)
+
+
+def test_begin_keeps_only_the_last_n_exchanges_before_the_ledger_diff(
+        tmp_path, monkeypatch):
+    extracted = [
+        _xt("user", "Q1 question", "q1", True),
+        _xt("assistant", "A1 answer", "a1"),
+        _xt("user", "subagent instruction", "sub"),
+        _xt("assistant", "A1 continued", "a1b"),
+        _xt("user", "Q2 question", "q2", True),
+        _xt("assistant", "A2 answer", "a2"),
+        _xt("user", "<task-notification>done</task-notification>", "notice"),
+        _xt("assistant", "A2 continued", "a2b"),
+        _xt("user", "/wiki-file", "invoke", True),
+    ]
+    seen = {}
+    _stub_projection(monkeypatch, extracted, seen)
+    cases = [
+        ("1", ["q2", "a2", "notice", "a2b"], 4),
+        ("2", ["q1", "a1", "sub", "a1b", "q2", "a2", "notice", "a2b"], 0),
+    ]
+    for exchanges, expected_uuids, expected_dropped in cases:
+        root = tmp_path / f"wiki-{exchanges}"
+        root.mkdir()
+        _init_wiki(root)
+        out = drv.begin(str(root), "sid-a", kind="fe_b_prime",
+                        cutoff=drv._CUTOFF_LAST_USER, exchanges=exchanges)
+        assert [t["uuid"] for t in seen["turns"]] == expected_uuids, (
+            f"exchanges={exchanges}: the window starts at the user's own "
+            "utterance, never at a subagent instruction or notice")
+        assert out["exchanges_dropped"] == expected_dropped, (
+            f"exchanges={exchanges}: the window starts at the user's own "
+            "utterance, never at a subagent instruction or notice")
+        drv.abort(str(root))
+
+
+def test_begin_accepts_an_exchange_window_only_as_a_positive_count_on_a_projection_origin(
+        tmp_path, monkeypatch):
+    _init_wiki(tmp_path)
+    _stub_projection(monkeypatch, [_xt("user", "Q1 question", "q1", True)])
+    doc = tmp_path / "exchange-window-doc.txt"
+    doc.write_text("a document, not a transcript", encoding="utf-8")
+    root = str(tmp_path)
+
+    rc = drv.main(["begin", root, "sid-a", "--kind=fe_b_prime", "--exchanges=1"])
+    assert rc == 0, "a positive count on a projection origin is accepted"
+    drv.abort(root)
+
+    rejected = [
+        ["begin", root, str(doc), "--kind=fe_b", "--exchanges=1"],
+        ["begin", root, "sid-a", "--kind=fe_b_prime", "--exchanges=0"],
+        ["begin", root, "sid-a", "--kind=fe_b_prime", "--exchanges=x"],
+    ]
+    for argv in rejected:
+        assert drv.main(argv) == drv.EX_USAGE, (
+            f"{argv[2:]}: a document has no exchanges and a window must be a "
+            "positive integer")
+        assert not (tmp_path / tx.LOCK_NAME).exists(), (
+            f"{argv[2:]}: a rejected window must not leave a lock behind")
+        assert not (tmp_path / drv.SIDECAR_NAME).exists(), (
+            f"{argv[2:]}: a rejected window must not leave a sidecar behind")
+
+
+def test_plan_fanout_previews_the_planned_pages_with_code_checked_existence(
+        tmp_path, monkeypatch):
+    _init_wiki(tmp_path)
+    _stub_projection(monkeypatch, [_xt("user", "Q1 question", "q1", True)])
+    out = drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime")
+    existing = tmp_path / "wiki" / "derived"
+    existing.mkdir(parents=True)
+    (existing / "a.md").write_text("# A\n", encoding="utf-8")
+    page_a, page_b, page_c = ("wiki/derived/a.md", "wiki/derived/b.md",
+                              "wiki/derived/c.md")
+    blob = Path(out["stage1_blob_path"])
+    blob.write_text(json.dumps({
+        "touched": [page_b, page_a, page_c],
+        "edits": [
+            {"rel_path": page_a, "op": "update", "title": "A",
+             "summary": "sa", "proposal": "- [確認 2026-11-17 x 1.0] a"},
+            {"rel_path": page_b, "op": "new", "title": "B",
+             "summary": "sb", "proposal": "- [実施 2026-11-17] b"},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    planned = drv.plan_fanout(str(tmp_path), str(blob))
+    assert planned["preview"] == [
+        {"rel_path": page_b, "exists": False, "title": "B", "summary": "sb"},
+        {"rel_path": page_a, "exists": True, "title": "A", "summary": "sa"},
+        {"rel_path": page_c, "exists": False, "title": "", "summary": ""},
+    ], (
+        "the preview lists what can be written, the plan's touched pages in "
+        "plan order, with existence from the file system rather than the "
+        "proposal's op")
+
+    empty = drv.plan_fanout(str(tmp_path),
+                            json.dumps({"touched": [], "edits": []}))
+    assert empty["preview"] == [], "an empty plan previews no page"
+
+    bare = drv.plan_fanout(str(tmp_path), json.dumps([page_a]))
+    assert bare["preview"] == [
+        {"rel_path": page_a, "exists": True, "title": "", "summary": ""},
+    ], "a bare list of paths previews each page with an empty title and summary"
+    drv.abort(str(tmp_path))

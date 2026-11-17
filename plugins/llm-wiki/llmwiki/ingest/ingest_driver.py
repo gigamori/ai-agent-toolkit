@@ -17,7 +17,7 @@ budget, opening no transaction):
 
   begin <root> <source> [--kind=auto|fe_b|fe_b_prime|fe_pi_log] [--write_mode=..]
         [--apply_fanout_k=..] [--doc_type=..] [--external=..] [--turns=<path>]
-        [--cutoff=none|last-user]
+        [--cutoff=none|last-user] [--exchanges=<N>]
     marker.detect -> config_resolver.resolve_all + declare_all
     -> config_resolver.check_consistency (raises ConfigInconsistency) BEFORE
        locking (plan §3 / D-c: violation surfaces before any side effect)
@@ -34,7 +34,8 @@ budget, opening no transaction):
        D18 content-hash is unaffected) + write the sidecar
     -> print JSON {declaration[], raw_rel_path, declaration_hash,
        stage1_blob_path, origin, doc_type, max_count, max_bytes, apply_fanout_k,
-       dedup_noop, redaction_flags[], ledger_skipped, cutoff_dropped}
+       dedup_noop, redaction_flags[], ledger_skipped, cutoff_dropped,
+       exchanges_dropped}
        (E1/D-1: `raw_rel_path`=
        `fe.rel_path` + code-side `declaration_hash` REPLACE the old inline
        `redacted_body`). `stage1_blob_path` (#1 follow-up) is the ABSOLUTE path the
@@ -75,6 +76,18 @@ budget, opening no transaction):
     assembled, before the lock; the number of turns it removed is reported as
     `cutoff_dropped`. Passing it with `--kind=fe_b` is a usage error — a
     document has no turn list to cut.
+    `--exchanges=<N>` (opt-in, projection origins; default no window) keeps only
+    the last N EXCHANGES. An exchange runs from a turn whose `exchange_start` is
+    true (the human's own utterance on the main thread; the projector decides it
+    from the record's `isSidechain` / `isMeta` / `origin.kind`) to the turn before
+    the next one. A turn dict with no `exchange_start` key (the pi projector's)
+    counts a non-empty user turn as a start. Applied after `--cutoff`, before the
+    lock and therefore before the ledger diff, on BOTH channels: the window is a
+    position in the conversation, so it must not stretch back over turns an
+    earlier ingest already owns. Turns before the N-th start from the end are
+    dropped; with N or fewer starts nothing is. N must be a positive integer, and
+    `--kind=fe_b` is a usage error (a document has no exchanges). The number of
+    turns dropped is reported as `exchanges_dropped` (0 without the flag).
     D12: `--external=<locator>` (FE-B only) records a url/permalink for the
     ingested document in the source-ref log. Passing it with a projection origin
     is a usage error — a session transcript has no external locator, and
@@ -86,7 +99,13 @@ budget, opening no transaction):
     touched <= k -> one cluster; touched > k -> ceil(touched/k) clusters each
     <= k. touched > max_count -> DriverError (F2 ingest-grain budget / human gate,
     since the per-worker WriteSession budget would otherwise be multiplied by the
-    cluster count). Print {clusters: [[rel_path,...], ...]}.
+    cluster count). Print {clusters: [[rel_path,...], ...], manifest_paths:
+    [...], preview: [{rel_path, exists, title, summary}, ...]}. `preview` lists
+    the pages that can be written (the plan's `touched`, in plan order) for a
+    human to approve before Stage2: `exists` is decided here from the file
+    system, `title` / `summary` come from the blob's `edits[]` element with the
+    same `rel_path` (empty string when there is none). It is not saved in the
+    sidecar.
 
   finish <root> <outcome:success|fail>
     reconstruct lock handle + checkpoint from the sidecar -> join (confirm
@@ -380,7 +399,7 @@ INGEST_VERBS = (
 # rather than a silently-ignored token.
 _BEGIN_OPTS = frozenset({
     "kind", "write_mode", "apply_fanout_k", "doc_type",
-    "external", "turns", "out_dir", "cutoff",
+    "external", "turns", "out_dir", "cutoff", "exchanges",
 })
 
 # session-plan's accepted --flags, same strict parse as begin. `_parse_opts`
@@ -549,6 +568,37 @@ def _apply_cutoff(turn_list: list, cutoff: str) -> list:
     return turn_list if anchor is None else turn_list[:anchor]
 
 
+def _parse_exchanges(exchanges: "str | int | None") -> "int | None":
+    """`--exchanges` value -> a positive int (None when the flag is absent)."""
+    if exchanges is None:
+        return None
+    text = str(exchanges)
+    if not re.fullmatch(r"[0-9]+", text) or int(text) < 1:
+        raise DriverUsageError(
+            f"--exchanges must be a positive integer, got {exchanges!r}")
+    return int(text)
+
+
+def _is_exchange_start(turn) -> bool:
+    if not isinstance(turn, dict):
+        return False
+    if "exchange_start" in turn:
+        return bool(turn["exchange_start"])
+    return (turn.get("role") or "") == "user" and bool(_turn_text(turn).strip())
+
+
+def _apply_exchange_window(turn_list: list, exchanges: int) -> list:
+    """Keep the turns from the `exchanges`-th exchange start counted from the end.
+
+    Position and the projector's `exchange_start` mark only — no text inspection,
+    no LLM judgement. With `exchanges` or fewer starts nothing is dropped.
+    """
+    starts = [i for i, turn in enumerate(turn_list) if _is_exchange_start(turn)]
+    if len(starts) <= exchanges:
+        return turn_list
+    return turn_list[starts[-exchanges]:]
+
+
 def begin(wiki_root: str, source: str, *, kind: str = "auto",
           write_mode: "str | None" = None,
           apply_fanout_k: "str | None" = None,
@@ -556,11 +606,13 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
           external: "str | None" = None,
           turns: "str | None" = None,
           out_dir: "str | None" = None,
-          cutoff: str = _CUTOFF_NONE) -> dict:
+          cutoff: str = _CUTOFF_NONE,
+          exchanges: "str | None" = None) -> dict:
     root = Path(wiki_root)
     if cutoff not in _CUTOFFS:
         raise DriverUsageError(
             f"unknown --cutoff: {cutoff!r} ({'|'.join(_CUTOFFS)})")
+    exchange_count = _parse_exchanges(exchanges)
 
     # 1) marker.detect — the directory must be a wiki root (D8).
     mk = marker.detect(root)
@@ -625,6 +677,15 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
             f"--cutoff={cutoff} is not applicable to --kind={kind} (origin "
             f"{origin!r}): a cutoff cuts a projected TURN LIST, and FE-B "
             f"ingests a document. Drop the flag, or use a projection kind "
+            f"(fe_b_prime / fe_pi_log).")
+
+    # 3a-1) `--exchanges` likewise cuts a TURN LIST: a document has no exchanges.
+    #     Same fail-closed answer, raised before acquire_lock.
+    if exchange_count is not None and origin == ORIGIN_FE_B:
+        raise DriverUsageError(
+            f"--exchanges is not applicable to --kind={kind} (origin "
+            f"{origin!r}): an exchange window cuts a projected TURN LIST, and "
+            f"FE-B ingests a document. Drop the flag, or use a projection kind "
             f"(fe_b_prime / fe_pi_log).")
 
     # 3a-2) `--external` is meaningful only where there IS an external source to
@@ -764,6 +825,15 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         # "why is that turn not in the page?" is answerable without re-running
         # the projector by hand. 0 whenever cutoff is `none`.
         cutoff_dropped = _pre_cutoff_count - len(turn_list)
+
+        # 3d) `--exchanges` window — after the cutoff (so the running session's own
+        #     invocation turn is already gone), before the lock and the in-lock
+        #     ledger diff (a conversation position, not a count of unowned
+        #     turns). Both channels, like the cutoff.
+        _pre_window_count = len(turn_list)
+        if exchange_count is not None:
+            turn_list = _apply_exchange_window(turn_list, exchange_count)
+        exchanges_dropped = _pre_window_count - len(turn_list)
 
     # 4) acquire_lock THEN checkpoint (lock-first). Only the lock holder ever
     #    creates/touches the fixed-path journal dir, so a second ingest that fails
@@ -980,6 +1050,12 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         "cutoff_dropped": (
             cutoff_dropped if origin in _PROJECTOR_BY_ORIGIN else 0
         ),
+        # `--exchanges` window drop count: turns before the N-th exchange start
+        # from the end, removed before dedup/ledger ran. Separate from both
+        # `cutoff_dropped` and `ledger_skipped`; 0 without the flag and for FE-B.
+        "exchanges_dropped": (
+            exchanges_dropped if origin in _PROJECTOR_BY_ORIGIN else 0
+        ),
     }
     return out
 
@@ -996,6 +1072,17 @@ def handle_pid(handle: transaction.LockHandle) -> "int | None":
 # --------------------------------------------------------------------------- #
 # verb: plan-fanout
 # --------------------------------------------------------------------------- #
+def _parse_proposal(stage1_proposal: str):
+    text = stage1_proposal
+    p = Path(stage1_proposal)
+    if p.is_file():
+        text = p.read_text(encoding="utf-8")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise DriverUsageError(f"stage1 proposal is neither a file nor JSON: {exc}") from exc
+
+
 def _load_touched(stage1_proposal: str) -> list[str]:
     """Accept either a path to a JSON file or an inline JSON string.
 
@@ -1003,14 +1090,7 @@ def _load_touched(stage1_proposal: str) -> list[str]:
       - {"touched": [rel_path, ...]}
       - [rel_path, ...]
     """
-    text = stage1_proposal
-    p = Path(stage1_proposal)
-    if p.is_file():
-        text = p.read_text(encoding="utf-8")
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise DriverUsageError(f"stage1 proposal is neither a file nor JSON: {exc}") from exc
+    data = _parse_proposal(stage1_proposal)
     if isinstance(data, dict):
         touched = data.get("touched", [])
     elif isinstance(data, list):
@@ -1020,6 +1100,27 @@ def _load_touched(stage1_proposal: str) -> list[str]:
     if not all(isinstance(t, str) for t in touched):
         raise DriverUsageError("touched entries must be rel_path strings")
     return list(touched)
+
+
+def _edit_labels(stage1_proposal: str) -> dict:
+    """rel_path -> (title, summary) from the blob's `edits[]` (empty when absent).
+
+    Only labels the preview; `touched` alone decides what can be written. The
+    first element for a rel_path wins; a missing or non-string value is "".
+    """
+    data = _parse_proposal(stage1_proposal)
+    labels: dict = {}
+    edits = data.get("edits") if isinstance(data, dict) else None
+    if not isinstance(edits, list):
+        return labels
+    for edit in edits:
+        if not isinstance(edit, dict) or not isinstance(edit.get("rel_path"), str):
+            continue
+        title, summary = edit.get("title"), edit.get("summary")
+        labels.setdefault(edit["rel_path"].replace("\\", "/"), (
+            title if isinstance(title, str) else "",
+            summary if isinstance(summary, str) else ""))
+    return labels
 
 
 def plan_fanout(wiki_root: str, stage1_proposal: str) -> dict:
@@ -1106,7 +1207,17 @@ def plan_fanout(wiki_root: str, stage1_proposal: str) -> dict:
     # transaction keys — journal_dir, lock_token, pending_ledger_entries, ...).
     state["planned_clusters"] = clusters
     _write_sidecar(root, state)
-    return {"clusters": clusters, "manifest_paths": manifest_paths}
+    # Preview of what can be written (the plan's `touched`, in plan order): whether
+    # each page exists is read from the file system here, never from Stage1's `op`
+    # (unverified). Not persisted — it is output for the human who approves.
+    labels = _edit_labels(stage1_proposal)
+    preview = []
+    for rel in touched:
+        title, summary = labels.get(rel.replace("\\", "/"), ("", ""))
+        preview.append({"rel_path": rel, "exists": (root / rel).exists(),
+                        "title": title, "summary": summary})
+    return {"clusters": clusters, "manifest_paths": manifest_paths,
+            "preview": preview}
 
 
 # --------------------------------------------------------------------------- #
@@ -2218,7 +2329,8 @@ def main(argv: "list[str] | None" = None) -> int:
                 "usage: begin <root> <source> "
                 "[--kind=auto|fe_b|fe_b_prime|fe_pi_log] [--write_mode=...] "
                 "[--apply_fanout_k=N] [--doc_type=...] [--external=...] "
-                "[--turns=<path>] [--out_dir=<dir>] [--cutoff=none|last-user]")
+                "[--turns=<path>] [--out_dir=<dir>] [--cutoff=none|last-user] "
+                "[--exchanges=<N>]")
             unknown = sorted(k for k in opts if k not in _BEGIN_OPTS)
             if unknown:
                 raise DriverUsageError(
@@ -2246,6 +2358,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 turns=opts.get("turns"),
                 out_dir=opts.get("out_dir"),
                 cutoff=opts.get("cutoff", _CUTOFF_NONE),
+                exchanges=opts.get("exchanges"),
             )
         elif verb == "plan-fanout":
             if len(pos) < 2:

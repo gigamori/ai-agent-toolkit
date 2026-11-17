@@ -53,7 +53,8 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki lint "$WIKI_ROOT"
 ```
 
 Capture the verb's stdout **verbatim** as `$LINT_OUTPUT` (`missing-crossrefs:`,
-`orphans:`, `integrity-ok:`, `index-missing:` / `index-stale:`, `tier-mismatch:`).
+`orphans:`, `integrity-ok:`, `index-missing:` / `index-stale:`, `tier-mismatch:`,
+`mark-format:`).
 
 ## Step 2 — Dispatch the read-only lint subagent
 
@@ -86,4 +87,5 @@ span (empty output = no violations).
 Relay the subagent's "next questions" report to the user verbatim, appending any
 `FLOOR-VIOLATION` lines from Step 3 under a `Floor-check violations:` heading. If
 the report or the floor-check flags missing cross-refs, orphans, integrity drift,
-or transcript decision-floor violations, surface those at the top.
+unreadable, misplaced, unknown or future-dated marks, or transcript decision-floor violations, surface those at
+the top.

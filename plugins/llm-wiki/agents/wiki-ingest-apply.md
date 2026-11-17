@@ -28,8 +28,8 @@ in the write-ahead undo journal so a failed `finish` rolls it back. You do NOT o
 or close the transaction, and there is no git: the ONE central finalize (discard the
 journal) is the orchestrator's `finish`, after the fan-out join. <!-- design: D23 --> The
 orchestrator passes you: a PATH to the Stage1 proposed-edits blob — a JSON object
-`{"touched": [...], "edits": [{rel_path, op, proposal}, ...], "contradictions": [...],
-"doc_type": ...}` (Read it with your `Read` tool) — plus your cluster's `rel_path` list on
+`{"touched": [...], "edits": [{rel_path, op, title, summary, proposal}, ...],
+"contradictions": [...], "doc_type": ...}` (Read it with your `Read` tool) — plus your cluster's `rel_path` list on
 fan-out, and the `origin` from the driver's `begin` JSON (`fe_b` → source tier,
 `fe_b_prime` → derived tier). The budget (`max_count`, `max_bytes`) is NOT your
 concern and is not threaded to you — the `apply-finish` verb reads it from the
@@ -40,7 +40,25 @@ concern and is not threaded to you — the `apply-finish` verb reads it from the
 From the blob's `edits` entries whose `rel_path` is in your cluster, author each page's full
 new content (`op` tells new vs update). Honor the blob's `contradictions`
 (note staleness in the page rather than silently overwriting).
-Do not invent information beyond the proposals. A derived-origin page (origin
+Do not invent information beyond the proposals.
+
+The marks are `[不採用]`, `[置換済み YYYY-MM-DD]`, `[実施 YYYY-MM-DD]` and
+`[確認 YYYY-MM-DD <target>]`. For every proposal, whether or not it carries marks:
+
+- Copy every mark exactly as the proposal has it, at the start of its line, one item per
+  line. Add none, drop none, change none.
+- Put in backticks a mark you mention only as a word, and any bracketed word that starts
+  with one of the four mark words but is not a mark (a button label such as `[確認]`).
+- Use the entry's `title` as the page title, and state in plain prose, once on the page,
+  the `raw/…` source path the proposal names.
+- On `op: update`, keep every marked line of the existing page unchanged: copy the marked
+  lines the proposal carries and keep the ones in the existing wiki page, which you Read
+  (it is a wiki page, not the raw source the quarantine keeps from you). Write a stale
+  statement named in `contradictions` as stale in plain prose. Never mark a stale line
+  `[不採用]` or `[置換済み YYYY-MM-DD]`; `[不採用]` is only for an alternative that was
+  never adopted.
+
+A derived-origin page (origin
 `fe_b_prime`) targets `wiki/derived/...` only. Do NOT touch `index.md` or `log.md` —
 the orchestrator regenerates the index, appends the log, and finalizes the single
 transaction centrally after the fan-out join. <!-- design: D23 -->

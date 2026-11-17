@@ -86,7 +86,7 @@ point at the next step:
 ```
 wiki initialized at <root> (scope: <scope>)
 
-Next: /wiki-view to browse it, /wiki-file to save this conversation, or /wiki-ingest-docs to add a document.
+Next: /wiki-view to browse it, /wiki-file to keep the latest exchange (distilled), or /wiki-ingest-docs to add a document.
 ```
 
 Do not add further commentary.

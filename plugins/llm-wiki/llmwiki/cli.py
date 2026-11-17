@@ -35,12 +35,16 @@ Verbs (bin/llmwiki, dep-free):
     promote-check <root> <rel> -> promote.{derived_to_source_path,detect_contamination} (read-only, no move)
     promote      <root> <rel> -> promote.promote (move; AFTER human approval)
     lint         <root>       -> link_lint.{build_graph,lint} + wiki_index.check_integrity
+                                 + marks.check on every page (report only)
     init         <root>       -> wiki_init.main (argv-CLI, subordinated)
-    ingest-apply <root> <origin>  -> write_tool.WriteSession (STDIN JSON manifest)
-    apply-finish <root> <origin> --manifest <path>... [--title=<t>]
+    ingest-apply <root> <origin>  -> write_tool.WriteSession (STDIN JSON manifest;
+                                 projection origins: marks.check first, a blocking
+                                 violation -> REJECTED mark_format)
+    apply-finish <root> <origin> [--manifest <path>]... [--title=<t>]
                               -> llmwiki.ingest.apply_finish (E3: apply every
                                  cluster manifest in ordinal order then central
-                                 finish; rollback on any REJECTED / F2 mismatch)
+                                 finish; rollback on any REJECTED / F2 mismatch;
+                                 no --manifest only when the plan is empty)
     floor-check               -> transcript_floor.check_decision_claim (STDIN JSON)
     reindex      <root>       -> qmd_search.ensure_collection/update (.qmd/ only; S5)
 
@@ -543,7 +547,9 @@ def _promote(argv: list[str]) -> int:
 def _lint(argv: list[str]) -> int:
     # read-centric but lint lives outside read/; it imports lint + core only
     # (no write/ingest). link_lint findings AND index integrity are both reported.
-    from llmwiki.core import wiki_index
+    from pathlib import Path
+
+    from llmwiki.core import marks, wiki_index
     from llmwiki.lint import link_lint
 
     if not argv:
@@ -557,6 +563,15 @@ def _lint(argv: list[str]) -> int:
     print("integrity-ok:", ir.ok)
     print("index-missing:", ir.missing, "index-stale:", ir.stale)
     print("tier-mismatch:", getattr(ir, "tier_mismatch", []))
+    # Mark format over EVERY page, reported only (document and FE-A pages are not
+    # checked at write time): [(rel_path, line, reason), ...].
+    mark_findings = []
+    for pe in wiki_index.scan_pages(root):
+        text = (Path(root) / pe.rel_path).read_text(encoding="utf-8",
+                                                    errors="replace")
+        mark_findings.extend(
+            (pe.rel_path, v.line, v.reason) for v in marks.check(text))
+    print("mark-format:", mark_findings)
     return 0
 
 
@@ -583,6 +598,7 @@ def _ingest_apply(argv: list[str]) -> int:
     # the orchestrator performs the D23 central commit (spec §verb 契約).
     from pathlib import Path
 
+    from llmwiki.core import marks
     from llmwiki.write import transaction
     from llmwiki.write.write_tool import WriteSession, WriteRejected
 
@@ -625,6 +641,18 @@ def _ingest_apply(argv: list[str]) -> int:
     sess = WriteSession(root, max_count=int(txn["max_count"]),
                         max_bytes=int(txn["max_bytes"]), origin=ws_origin)
     try:
+        # Mark format (projection origins only, before any write): a mark at the
+        # head of a line whose date, target or order cannot be read is rejected,
+        # the same condition `apply-finish` applies. Other violations are `lint`'s.
+        if ws_origin == "derived":
+            for entry in manifest:
+                if not isinstance(entry["content"], str):
+                    continue
+                for v in marks.check(entry["content"]):
+                    if v.blocking:
+                        raise WriteRejected(
+                            f"{entry['rel_path']}:{v.line} {v.reason}",
+                            "mark_format")
         for entry in manifest:
             sess.add(entry["rel_path"], entry["content"])
         written = sess.commit()    # writes page FILES to disk; lock held by orch.

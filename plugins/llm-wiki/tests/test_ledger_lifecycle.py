@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from llmwiki.ingest import apply_finish as af
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import ledger
 from llmwiki.write import transaction as tx
@@ -160,3 +161,22 @@ def test_f3_failed_leading_session_lets_following_session_file_prefix(
         "a leading session that failed leaves its prefix unrecorded, so the "
         "following session still sees it as novel and files it"
     )
+
+
+def test_zero_page_commit_records_the_pending_turns_as_owned(tmp_path):
+    _init_wiki(tmp_path)
+    entries = [
+        ledger.LedgerEntry("h-A", "sidA", "uuidA", "2026-07-02T10:00:00"),
+        ledger.LedgerEntry("h-B", "sidA", "uuidB", "2026-07-02T10:00:01"),
+    ]
+    _begin_with_pending(tmp_path, entries)
+    drv.plan_fanout(str(tmp_path), "[]")
+
+    why = ("a filing that yields no page still commits and records its turns "
+           "as owned, so they are not re-extracted; changing that is a ledger "
+           "design decision, not an extraction side effect")
+    rc = af.run_apply_finish_cli([str(tmp_path), "fe_b"])
+    assert rc == 0, why
+    assert set(ledger.read_ledger(tmp_path)) == {"h-A", "h-B"}, why
+    assert list((tmp_path / "wiki").rglob("*.md")) == [], (
+        "no page was proposed, so none may be written")

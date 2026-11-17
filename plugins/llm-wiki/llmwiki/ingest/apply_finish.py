@@ -25,12 +25,20 @@ module top), so there is no load-time cycle. `cli.py` likewise imports it
 branch-locally.
 
 Contract (spec E3 / F1):
-  synopsis: `apply-finish <root> <origin> --manifest <path>... [--title=<t>]`
+  synopsis: `apply-finish <root> <origin> [--manifest <path>]... [--title=<t>]`
   - `--manifest` order == cluster ordinal; each `<path>` is a JSON file holding a
     manifest `[{rel_path, content}, ...]` (same shape `ingest-apply` reads on STDIN).
+    Zero `--manifest` holds only when the plan is empty (`plan-fanout` gave zero
+    clusters): F2 (i) is then 0 == 0 and the closing finish commits with no page.
+    With planned clusters it is a `manifest_count` REJECT; with no plan at all
+    (`plan-fanout` not run) it is the pre-flight DriverError.
   - F2 pre-apply checks (BEFORE any write): (i) `len(--manifest)` ==
     `len(planned_clusters)`; (ii) each manifest[ordinal]'s rel_path set ⊆
-    `planned_clusters[ordinal]`. A mismatch -> internal finish FAIL (rollback).
+    `planned_clusters[ordinal]`; (iii) for a projection origin (fe_b_prime /
+    fe_pi_log) no manifest `content` has a BLOCKING `marks.check` violation (a mark
+    at the head of a line whose date, target or order cannot be read; gate
+    `mark_format`). A mismatch -> internal finish FAIL (rollback). Other mark
+    violations are left to the `lint` verb; document origins are not checked.
   - all manifests apply OK -> internal finish SUCCESS (central join / index
     regenerate / log append / ledger append / commit).
   - any manifest REJECTED (write_tool gate) -> internal finish FAIL (rollback);
@@ -50,6 +58,7 @@ import json
 import sys
 from pathlib import Path
 
+from llmwiki.core import marks
 from llmwiki.ingest import ingest_driver
 from llmwiki.write import transaction
 from llmwiki.write.write_tool import WriteSession, WriteRejected
@@ -182,6 +191,26 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
                 f"{ordinal}: {sorted(extra)}")
         manifests.append(entries)
 
+    # F2 (iii): a mark at the head of a line whose date, target or order cannot be
+    # read is rejected BEFORE any write (projection origins only — Stage2 writes
+    # marks only from transcripts; a document's brackets are its author's). Nothing
+    # is written and the turns stay unowned, so the same command can be re-run.
+    if _ws_origin(fe_origin) == "derived":
+        blocked = []
+        for entries in manifests:
+            for entry in entries:
+                if not isinstance(entry["content"], str):
+                    continue
+                blocked.extend(
+                    (entry["rel_path"], v)
+                    for v in marks.check(entry["content"]) if v.blocking)
+        if blocked:
+            rel, first = blocked[0]
+            more = f" (+{len(blocked) - 1} more)" if len(blocked) > 1 else ""
+            ingest_driver.finish(str(root), "fail")
+            raise ApplyFinishRejected(
+                "mark_format", f"{rel}:{first.line} {first.reason}{more}")
+
     # Apply every manifest in order via the D19/D20 allowlist gate. Budget comes
     # from the driver-owned sidecar (never LLM-threaded), exactly like
     # `ingest-apply`. Each cluster records a C2 dispatch receipt so the closing
@@ -230,7 +259,7 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
 def run_apply_finish_cli(argv: "list[str]") -> int:
     """CLI adapter shared by `ingest_driver.main` and `cli.py` (verb budget).
 
-    Parses `<root> <origin> --manifest <path>... [--title=<t>]` (both `--flag val`
+    Parses `<root> <origin> [--manifest <path>]... [--title=<t>]` (both `--flag val`
     and `--flag=val` forms; `--manifest` repeats, order preserved = ordinal),
     calls `apply_finish`, and renders the E3/F1 stdout/stderr contract. Returns
     the process exit code. stdio is already reconfigured to UTF-8 by each caller's
@@ -264,8 +293,8 @@ def run_apply_finish_cli(argv: "list[str]") -> int:
         positional.append(a)
         i += 1
 
-    if len(positional) < 2 or not manifests:
-        print("usage: apply-finish <root> <origin> --manifest <path>... "
+    if len(positional) < 2:
+        print("usage: apply-finish <root> <origin> [--manifest <path>]... "
               "[--title=<t>]", file=sys.stderr)
         return EX_USAGE
 

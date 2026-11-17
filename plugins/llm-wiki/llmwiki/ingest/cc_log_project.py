@@ -10,13 +10,16 @@ them) out of the vendored inspect-cc-log DuckDB views, then:
 
   1. selects TEXT blocks only (D5 — tool_use/tool_result are excluded at the
      SQL level, not rendered; thinking is excluded by the same filter, S8-c),
-     surfacing each record's ``isMeta`` flag as a column;
+     surfacing each record's ``isMeta``, ``isSidechain``, ``isCompactSummary``
+     flags and its ``origin.kind`` as columns;
   2. groups the surviving blocks into chronological turns (one turn per
      ``record_uuid``), dropping a record when ``isMeta`` is true AND its text
      matches the ``_META_NOISE_PATTERNS`` denylist (D12 — expanded SKILL
      bodies, retry/continue nudges, local-command wrappers, Stop-hook
      feedback). The flag alone is NOT sufficient: it also marks genuine human
-     steering typed mid-turn (measured), which must survive;
+     steering typed mid-turn (measured), which must survive. A record with
+     ``isCompactSummary`` true (the harness's recap of earlier turns, not
+     something the user said) is always dropped;
   3. strips the stable injected boilerplate markers at the PROJECTION
      normalization stage (F4/U2 — projector side, NOT redaction=D16 which stays
      in frontends.fe_b_prime);
@@ -27,6 +30,12 @@ them) out of the vendored inspect-cc-log DuckDB views, then:
      idempotency);
   6. renders markdown for the SURVIVING novel turns (text block + provenance
      pointer sid/uuid/ts) in the shape frontends.fe_b_prime expects.
+
+Each turn also carries ``exchange_start``: true only for a main-thread, non-meta,
+non-empty user turn the human typed (``origin.kind == "human"``; with no
+``origin``, a text that is not a ``<task-notification>`` or a ``[Request
+interrupted by user`` marker). ``begin --exchanges=<N>`` cuts the turn list at
+the N-th exchange start from the end.
 
 DEDUP UNIT (R2 / F-M1): the dedup + ledger unit is the CC RECORD grain
 (``record_uuid``), NOT a conversation turn. A synthesized "replay" record — one
@@ -66,10 +75,10 @@ Two projection entry points (R1 / F-H1 — Path B scan-collapse, case A):
 
 I/O contract:
     extract_turns_batch(sids) -> {sid: [turn_dict, ...]}     # R1: one scan, all sids
-      turn_dict = {role, uuid, ts, projected_text, hash} — the boilerplate-stripped,
-      hash-carrying turn (hash = ledger.compute_hash(role, projected_text), assigned
-      HERE so batch and begin agree on the F5 hash). No tool fields (D5): the
-      projection is text-only.
+      turn_dict = {role, uuid, ts, projected_text, hash, exchange_start} — the
+      boilerplate-stripped, hash-carrying turn (hash = ledger.compute_hash(role,
+      projected_text), assigned HERE so batch and begin agree on the F5 hash). No
+      tool fields (D5): the projection is text-only.
 
     project_from_turns(wiki_root, sid, turns, *, ledger) -> ProjectionResult
       Consumes the extracted turns (does NOT open DuckDB): within-sid exact dedup
@@ -304,11 +313,31 @@ def strip_boilerplate(text: str) -> str:
 # mis-plans a bare `j->>'k'` inside a conjunction (it tries to cast the whole
 # `j` column to a number -> ConversionException). Measured here, and documented
 # in skills/inspect-cc-log/SKILL.md's "parenthesize ->> in WHERE" gotcha.
-_IS_META_EXPR = """
-  coalesce(record_uuid IN (
-    SELECT j->>'uuid' FROM cc_record
-    WHERE try_cast((j->>'isMeta') AS boolean) AND (j->>'uuid') IS NOT NULL
-  ), false) AS is_meta
+#
+# The same one pass over `cc_record` also yields the record's `isSidechain` and
+# `isCompactSummary` flags and its `origin.kind` (the exchange boundary and the
+# compaction-summary drop need them; they are not cc_views.sql columns either).
+# One GROUP BY row per uuid, so a uuid present in several files (a fork copies its
+# parent's records) cannot duplicate a projected row, and the corpus is scanned
+# once for all four values.
+_RECORD_FLAGS_JOIN = """
+LEFT JOIN (
+  SELECT
+    (j->>'uuid') AS flag_uuid,
+    bool_or(coalesce(try_cast((j->>'isMeta') AS boolean), false)) AS flag_is_meta,
+    bool_or(coalesce(try_cast((j->>'isSidechain') AS boolean), false))
+      AS flag_is_sidechain,
+    bool_or(coalesce(try_cast((j->>'isCompactSummary') AS boolean), false))
+      AS flag_is_compact_summary,
+    max((j->'origin'->>'kind')) AS flag_origin_kind
+  FROM cc_record
+  WHERE (j->>'uuid') IS NOT NULL
+    AND (coalesce(try_cast((j->>'isMeta') AS boolean), false)
+      OR coalesce(try_cast((j->>'isSidechain') AS boolean), false)
+      OR coalesce(try_cast((j->>'isCompactSummary') AS boolean), false)
+      OR (j->'origin'->>'kind') IS NOT NULL)
+  GROUP BY 1
+) AS rec_flags ON rec_flags.flag_uuid = cc_block.record_uuid
 """
 
 # The batch form (R1 / F-H1) selects MANY sids in one scan with `session_id IN
@@ -324,13 +353,17 @@ _PROJECT_COLUMNS = f"""
   block_index,
   block_type,
   text,
-{_IS_META_EXPR}
+  coalesce(rec_flags.flag_is_meta, false) AS is_meta,
+  coalesce(rec_flags.flag_is_sidechain, false) AS is_sidechain,
+  coalesce(rec_flags.flag_is_compact_summary, false) AS is_compact_summary,
+  rec_flags.flag_origin_kind AS origin_kind
 """
 
 _PROJECT_SQL = f"""
 SELECT
 {_PROJECT_COLUMNS}
 FROM cc_block
+{_RECORD_FLAGS_JOIN}
 WHERE session_id = ?
   AND block_type = 'text'
 ORDER BY ts ASC, record_uuid ASC, block_index ASC
@@ -396,10 +429,14 @@ class _Turn:
     """A grouped turn: one record_uuid's text blocks (chronological)."""
     role: str                       # "user" | "assistant"
     uuid: str                       # record_uuid (provenance pointer)
-    ts: str                         # local ts string (provenance pointer)
+    ts: str                         # UTC ts string (provenance pointer; the views cast
+                                    # the log's `...Z` timestamp to TIMESTAMP)
     text_parts: list = field(default_factory=list)      # str
     order: int = 0                  # first-seen order (stable sort key)
     is_meta: bool = False           # D12 signal (harness-injected mid-turn)
+    is_sidechain: bool = False      # subagent record (not the main thread)
+    is_compact_summary: bool = False    # the harness's compaction recap record
+    origin_kind: "str | None" = None    # log `origin.kind` (None when absent)
 
 
 def _group_rows_to_turns(rows: list) -> list[_Turn]:
@@ -414,21 +451,27 @@ def _group_rows_to_turns(rows: list) -> list[_Turn]:
     D12 drop happens HERE, at record grain and only on the AND of the row's
     `is_meta` flag with the `_META_NOISE_PATTERNS` denylist, evaluated on the
     record's FULL joined text (so a multi-block injected record is judged as
-    one unit, matching the R2 dedup grain).
+    one unit, matching the R2 dedup grain). A compaction-summary record
+    (`is_compact_summary`) is dropped unconditionally, also at record grain.
     """
     turns: dict[str, _Turn] = {}
     order = 0
-    for (uuid, _sid, role, ts_str, _bi, _btype, text, is_meta) in rows:
+    for (uuid, _sid, role, ts_str, _bi, _btype, text, is_meta, is_sidechain,
+         is_compact_summary, origin_kind) in rows:
         t = turns.get(uuid)
         if t is None:
             t = _Turn(role=role or "", uuid=uuid or "", ts=ts_str or "",
-                      order=order, is_meta=bool(is_meta))
+                      order=order, is_meta=bool(is_meta),
+                      is_sidechain=bool(is_sidechain),
+                      is_compact_summary=bool(is_compact_summary),
+                      origin_kind=origin_kind or None)
             order += 1
             turns[uuid] = t
         if text and text.strip():
             t.text_parts.append(text)
     kept = [t for t in turns.values()
-            if not (t.is_meta and _is_meta_noise("\n".join(t.text_parts)))]
+            if not t.is_compact_summary
+            and not (t.is_meta and _is_meta_noise("\n".join(t.text_parts)))]
     return sorted(kept, key=lambda x: x.order)
 
 
@@ -459,12 +502,33 @@ def _turn_text_for_hash(turn: _Turn) -> str:
     return strip_boilerplate(joined)
 
 
+_NOT_TYPED_BY_HUMAN = ("<task-notification>", "[Request interrupted by user")
+
+
+def _is_exchange_start(turn: _Turn, projected_text: str) -> bool:
+    """True iff the turn is the human starting an exchange on the main thread.
+
+    Role user, not a subagent record, not a harness-injected (`isMeta`) record,
+    non-empty projected text, and typed by a human: `origin.kind == "human"` when
+    the record has an `origin`; without one, a text that is neither a subagent
+    result notice nor an interrupt marker.
+    """
+    if (turn.role != "user" or turn.is_sidechain or turn.is_meta
+            or not projected_text):
+        return False
+    if turn.origin_kind is not None:
+        return turn.origin_kind == "human"
+    return not projected_text.lstrip().startswith(_NOT_TYPED_BY_HUMAN)
+
+
 def _turn_to_dict(turn: _Turn, *, ledger) -> dict:
     """Serialize a grouped turn to the JSON-safe hand-off dict (R1).
 
     Carries the boilerplate-stripped projected text AND the F5 hash
     (``ledger.compute_hash(role, projected_text)``) so the batch extractor and
     begin agree on the exact dedup/ledger key (the hash is assigned ONCE, here).
+    `exchange_start` is the outcome of the record attributes the dict does not
+    carry (`isSidechain`, `isMeta`, `origin.kind`); it is not part of the hash.
     """
     projected_text = _turn_text_for_hash(turn)
     return {
@@ -473,6 +537,7 @@ def _turn_to_dict(turn: _Turn, *, ledger) -> dict:
         "ts": turn.ts,
         "projected_text": projected_text,
         "hash": ledger.compute_hash(turn.role, projected_text),
+        "exchange_start": _is_exchange_start(turn, projected_text),
     }
 
 
@@ -492,8 +557,9 @@ def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]"
 
     Returns:
         {sid: [turn_dict, ...]} — each turn_dict is the JSON-safe hand-off shape
-        (role, uuid, ts, projected_text, hash). A sid with no rows maps to an
-        empty list (still present in the dict, so the caller sees every sid).
+        (role, uuid, ts, projected_text, hash, exchange_start). A sid with no
+        rows maps to an empty list (still present in the dict, so the caller
+        sees every sid).
     """
     if duckdb is None:  # pragma: no cover
         raise ProjectionError("duckdb not available")
@@ -506,11 +572,11 @@ def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]"
         placeholders = ",".join("?" for _ in sids)
         sql = (
             f"SELECT\n{_PROJECT_COLUMNS}\n"
-            f"FROM cc_block\n"
+            f"FROM cc_block\n{_RECORD_FLAGS_JOIN}\n"
             f"WHERE session_id IN ({placeholders})\n"
             f"  AND block_type = 'text'\n"
             # NOTE: no isMeta predicate here. D12 surfaces the flag as a COLUMN
-            # (`_IS_META_EXPR`, already carried by `_PROJECT_COLUMNS` above) and
+            # (`_RECORD_FLAGS_JOIN`, carried by `_PROJECT_COLUMNS` above) and
             # the drop decision happens in `_group_rows_to_turns`. Splicing that
             # expression into the WHERE position would be a SQL syntax error.
             f"ORDER BY session_id ASC, ts ASC, record_uuid ASC, block_index ASC"
@@ -584,7 +650,7 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
     """Project already-extracted turns to novel-turn markdown (R1 — cheap half).
 
     Does NOT open DuckDB. Consumes the JSON-safe turn dicts from
-    ``extract_turns_batch`` (role, uuid, ts, projected_text, hash),
+    ``extract_turns_batch`` (role, uuid, ts, projected_text, hash, exchange_start),
     then: within-sid exact dedup -> ledger diff (drop already-seen) -> markdown.
     This is the per-sid step run INSIDE begin, so the ledger read-after-write (F3)
     stays sequential across the Path B loop.

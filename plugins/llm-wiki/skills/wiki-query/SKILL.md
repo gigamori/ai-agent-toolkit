@@ -1,6 +1,6 @@
 ---
 name: wiki-query
-description: Answer questions from the active LLM wiki, and ground implementation, investigation and judgment work in it. Use when a wiki is active (a "wiki-active" context is injected, or the CWD has a `.llmwiki` marker) and the user asks about content the wiki may hold, asks to look something up, recall a decision, find a page, or summarize what is known, and before implementation, investigation or judgment work that touches decisions, conventions or specs the wiki may hold. Looks the wiki up with the `search` verb only (a content search that returns the matching lines) and Reads the pages it returns; a Grep on the wiki is blocked. Reads both `wiki/` and `wiki/derived/` and cites every claim by page path. Read-only by default; files an answer only when the user explicitly asks to file/save it.
+description: Answer questions from the active LLM wiki, and ground implementation, investigation and judgment work in it. Use when a wiki is active (a "wiki-active" context is injected, or the CWD has a `.llmwiki` marker) and the user asks about content the wiki may hold, asks to look something up, recall a decision, find a page, or summarize what is known, and before implementation, investigation or judgment work that touches decisions, conventions or specs the wiki may hold. Looks the wiki up with the `search` verb only (a content search that returns the matching lines) and Reads the pages it returns; a Grep on the wiki is blocked. Reads both `wiki/` and `wiki/derived/` and cites every claim by page path. Read-only by default; files an answer only when the user explicitly asks to file/save it, and shows content it had to produce for approval before writing it.
 ---
 
 # wiki-query
@@ -113,6 +113,15 @@ surface tier *from the path* and add no separate tier rule. A claim grounded onl
 in a `wiki/derived/` page is derived synthesis (not yet source-tier); say so by
 its path. Do not present derived content as source-tier fact.
 
+A matched line may start with a mark that says what the line is: `[不採用]` = an
+alternative that was not adopted, listed under the decision it lost to;
+`[置換済み YYYY-MM-DD]` = replaced on that date and no longer current;
+`[実施 YYYY-MM-DD]` = an event in the subject on that date (for a decision, the date it
+was decided, not that it is in effect); `[確認 YYYY-MM-DD <target>]` = a finding verified
+on that date against that target (`版不明` when the source named no version). Read a mark
+as meant: never present a `[不採用]` or `[置換済み …]` line as current fact, and when
+you rely on a dated line, give its date.
+
 ## Step 3 — File the answer on an explicit filing trigger
 
 > **filing-is-explicit-only.** Do NOT write unless filing is explicitly
@@ -138,14 +147,19 @@ the FE-A path … this is mandatory, not optional"), then filing is **mandatory*
   slug, **generate** the page name from the answer content (plan §0 M-e; this part
   is non-deterministic by design, L-a).
 
-### Trigger (2) — natural-language explicit ask → as before (backward compatible)
+### Trigger (2) — natural-language explicit ask
 
 When (and only when) the user explicitly asks in natural language to
-file/save/record this answer (05-plan §2.2), file it. This legacy path is
-unchanged and remains intact; the marker directive is an ADDITIONAL deterministic
-trigger, not a replacement for it.
+file/save/record this answer (05-plan §2.2), file it. The marker directive is an
+ADDITIONAL deterministic trigger, not a replacement for it. Whether you ask first depends
+on where the page content comes from, and never on `write_mode` — this trigger does not
+read it.
 
-**No pre-apply confirmation on this path either — deliberate, not an oversight.** The
+**An answer already shown.** When the content to save is the very answer the user read in an
+earlier turn (the second step of the two-step use: ask for the summary and read it, then ask
+for that answer to be saved), file it as it stands, without asking.
+
+**No pre-apply confirmation for an answer already shown — deliberate, not an oversight.** The
 write-bearing commands (`/wiki-file`, `/wiki-ingest-docs`, `/wiki-ingest-sessions`) DO ask
 before applying when `write_mode=explicit`, because there the user chose to file but never
 saw what pages the LLM would author. Here the situation is different in the one way that
@@ -155,6 +169,27 @@ and that alone does not warrant a gate. Re-asking "shall I save the thing you ju
 to save?" is friction without a decision behind it. Residue is at the same level D9 already
 accepts. The D5 declaration line is still emitted, and the full safety envelope (redaction
 → write-tool location gate → single transaction) is unchanged.
+
+**Content you have to produce.** If the request also asks you to produce the content —
+summarize, combine, rewrite or mark it — show the exact page content and write only after
+explicit approval. The user has not read that content yet, so this is the gate that the
+already-read case does not need.
+
+- Show the page content exactly as it would be written, with the page name and title. Write
+  it in the form the distillation keeps: an approved decision as a `[実施 YYYY-MM-DD]`
+  line, a verified finding as a `[確認 YYYY-MM-DD <target>]` line, an alternative that lost
+  as a `[不採用]` child line under the decision it lost to; nothing about the progress of
+  the work.
+- Ask one question with the choices `Yes, file it` and `No, cancel`. If your environment
+  gives you a tool for asking the user multiple-choice questions, ask with that tool. If it
+  does not, ask in the chat: print the page content, the question and the choices, then end
+  your turn (no transaction is open at this point, so waiting is safe).
+- Proceed only on explicit approval: the user picks `Yes, file it`, or a free-text answer
+  (or, when you asked in the chat, the user's next message) plainly approves. Anything else
+  cancels: `No, cancel`, an answer that does not plainly approve, an answer that adds
+  conditions, the question closed without an answer, or the question tool failing. On a
+  cancel write nothing, and do not re-ask or retry around it.
+- Once approved, write exactly the content you showed, through "Filing execution" below.
 
 ### Filing execution (identical for BOTH triggers; unchanged)
 

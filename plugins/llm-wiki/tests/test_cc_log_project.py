@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unicodedata
 from pathlib import Path
 
@@ -505,3 +506,110 @@ def test_extract_turns_batch_keeps_missing_sid_is_empty_list(tmp_path, monkeypat
     pytest.importorskip("duckdb")
     monkeypatch.setattr(proj.cc_paths, "cc_projects_roots", lambda: [tmp_path])
     assert proj.extract_turns_batch([], ledger=ledger) == {}
+
+
+def _unmet(*checks):
+    return [label for label, holds in checks if not holds]
+
+
+def _cc_record(kind, text, uuid, **extra):
+    content = text if kind == "user" else [{"type": "text", "text": text}]
+    return {"type": kind, "uuid": uuid,
+            "message": {"role": kind, "content": content}, **extra}
+
+
+def _write_cc_session(corpus, sid, records):
+    project_dir = corpus / "c--project"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for n, record in enumerate(records):
+        stamped = {"sessionId": sid,
+                   "timestamp": f"2026-09-28T18:11:{n:02d}.000Z", **record}
+        lines.append(json.dumps(stamped, ensure_ascii=False))
+    (project_dir / f"{sid}.jsonl").write_text("\n".join(lines) + "\n",
+                                              encoding="utf-8")
+
+
+def _point_views_at(monkeypatch, corpus):
+    glob = f"{corpus.as_posix()}/**/*.jsonl"
+
+    def _read(path):
+        return path.read_text(encoding="utf-8").replace(
+            proj.cc_paths.CC_PROJECTS_GLOB_ANCHOR, f"'{glob}'")
+    monkeypatch.setattr(proj.cc_paths, "read_cc_views_sql", _read)
+    monkeypatch.setattr(proj.cc_paths, "cc_projects_roots", lambda: [corpus])
+
+
+@pytest.mark.parametrize("extraction", ["extract_owned", "extract_turns_batch"])
+def test_projection_drops_compaction_summary_records(tmp_path, monkeypatch,
+                                                     extraction):
+    pytest.importorskip("duckdb")
+    corpus = tmp_path / "corpus"
+    sid = "sid-under-test"
+    summary = ("This session is being continued from a previous conversation. "
+               "Summary: the retry limit was raised to three.")
+    _write_cc_session(corpus, sid, [
+        _cc_record("user", "first question", "u1", origin={"kind": "human"}),
+        _cc_record("assistant", "first answer", "a1"),
+        _cc_record("user", summary, "summary", isCompactSummary=True,
+                   isVisibleInTranscriptOnly=True),
+        _cc_record("user", "second question", "u2", origin={"kind": "human"}),
+    ])
+    _point_views_at(monkeypatch, corpus)
+    if extraction == "extract_owned":
+        turns = proj.extract_owned(sid, ledger=ledger)
+    else:
+        turns = proj.extract_turns_batch([sid], ledger=ledger)[sid]
+    wiki_root = tmp_path / "wiki-root"
+    wiki_root.mkdir()
+    res = proj.project_from_turns(wiki_root, sid, turns, ledger=ledger)
+    unmet = _unmet(
+        ("only the three real turns survive extraction",
+         [t["projected_text"] for t in turns]
+         == ["first question", "first answer", "second question"]),
+        ("the summary body is absent from the rendered markdown",
+         "Summary: the retry limit" not in res.markdown),
+        ("the markdown numbers exactly turns 1 to 3",
+         [n for n in (1, 2, 3, 4)
+          if f"## Turn {n} [" in res.markdown] == [1, 2, 3]),
+    )
+    assert not unmet, (
+        "a compaction summary is the harness's recap of earlier turns, not "
+        f"something the user said; unmet: {unmet}")
+
+
+def test_projection_marks_only_main_thread_human_turns_as_exchange_starts(
+        tmp_path, monkeypatch):
+    pytest.importorskip("duckdb")
+    corpus = tmp_path / "corpus"
+    sid = "sid-under-test"
+    _write_cc_session(corpus, sid, [
+        _cc_record("user", "Q1 question", "q1", origin={"kind": "human"}),
+        _cc_record("assistant", "A1 answer", "a1"),
+        _cc_record("user", "subagent instruction", "sub-user", isSidechain=True),
+        _cc_record("assistant", "subagent answer", "sub-assistant",
+                   isSidechain=True),
+        _cc_record("assistant", "A1 continued", "a1b"),
+        _cc_record("user",
+                   "<task-notification>\n<task-id>abc</task-id>\n"
+                   "<result>done</result>\n</task-notification>",
+                   "notice", origin={"kind": "task-notification"}),
+        _cc_record("user", "[Request interrupted by user]", "interrupt"),
+        _cc_record("user", "mode:survey 1の実測だけやれ", "steering",
+                   isMeta=True, origin={"kind": "human"}),
+        _cc_record("user", "peer agent says please check the logs", "peer",
+                   origin={"kind": "peer"}),
+        _cc_record("user", "Q2 plain question", "q2"),
+        _cc_record("assistant", "A2 answer", "a2"),
+    ])
+    _point_views_at(monkeypatch, corpus)
+    turns = proj.extract_turns_batch([sid], ledger=ledger)[sid]
+    assert [t["uuid"] for t in turns] == [
+        "q1", "a1", "sub-user", "sub-assistant", "a1b", "notice", "interrupt",
+        "steering", "peer", "q2", "a2"], (
+        "every record must survive projection, or the exchange check below "
+        "would pass for the wrong reason")
+    starts = [t["uuid"] for t in turns if t["exchange_start"]]
+    assert starts == ["q1", "q2"], (
+        "a subagent result notice or an interrupt marker is not the user "
+        "starting an exchange; a record without origin falls back to its text")

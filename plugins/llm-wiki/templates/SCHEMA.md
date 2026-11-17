@@ -22,9 +22,11 @@ config:
   # qmd_bin: qmd                  # qmd binary resolved via PATH (shutil.which)         (empty -> qmd)
   # qmd_page_threshold: 100       # use qmd only when page count (scan_pages) > this    (empty -> 100)
 
-# doc_type_profiles — 8 types seeded from compact2.md:54-89, plus mandatory `default`.
+# doc_type_profiles — 7 of the 8 types seeded from compact2.md:54-89, plus mandatory `default`.
+# The 8th, `transcript`, is a copy of the distillation rules the plugin owns, not a seed.
 # LLM extraction covers all types for free; type-specific deterministic lint is
-# use-driven and staged (v1 = transcript only). Prune/extend on the wiki side.
+# use-driven and staged (v1 = transcript only). Prune/extend on the wiki side
+# (the `transcript` entry excepted: see section 5).
 # Each profile: { preserve: [...], rules: [...] }.
 doc_type_profiles:
   paper:        # Research / technical paper (compact2.md:55-57)
@@ -39,12 +41,14 @@ doc_type_profiles:
     preserve: [purpose, preconditions, tools, permissions, steps, branches, rollback, validation, safety]
     rules:
       - keep sequence integrity
-  transcript:   # Conversation / meeting transcript (compact2.md:67-71)
-    preserve: [objective, intent changes, decisions, work performed, artifacts, corrections, outstanding items, current state]
+  transcript:   # Conversation transcript. Distilled to its final state by rules the plugin owns (agents/wiki-ingest-extract.md, "Transcript distillation"); they apply whatever this entry says, and this entry mirrors them.
+    preserve: [approved decisions, verified findings, events in the subject, rejected alternatives]
     rules:
-      # v1 lint floor (compact2.md:69-70): blocks LLM-generated claims from being factualized.
-      - record a claim under "decisions" only with an explicit affirmative token from the deciding speaker
-      - treat silence or absence of objection as non-affirmation; keep such claims under "intent changes" or "outstanding items"
+      # decision floor: an unapproved claim never becomes a decision.
+      - record a decision only with an explicit affirmative token from the deciding speaker
+      - keep an alternative that lost to an approved decision only as a [不採用] line under that decision; record no other unapproved claim
+      - record a finding only when the conversation shows it was checked, with the date it was verified and its target
+      - keep events in the subject, including results the session itself produced, with their absolute date; never record the course of the conversation or of the work
       - quote only decision-critical wording
   incident:     # Debug / incident log / postmortem (compact2.md:73-75)
     preserve: [problem, symptoms, impact, investigation, hypotheses, tests, root cause, fixes, verification, remaining risks]
@@ -133,8 +137,8 @@ Pages and sources are tagged on three orthogonal axes. The trust boundary is
 - **derived origin** (derived-side origin, D12) — closed set, three values:
   `conversation` / `cc-log` / `pi-log`.
 - **doc_type** — one of: transcript, article, paper, spec, runbook, incident,
-  policy, guide (unknown -> `default`, D13). Selects the extraction profile and
-  the type-specific lint.
+  policy, guide (unknown -> `default`, D13). Selects the extraction profile (for
+  `transcript`, the plugin's own distillation rules: section 5) and the type-specific lint.
 - **epistemic-status** — per-claim, in the page body, OPTIONAL enrichment (D15).
   The value space is defined by the doc_type profile (no fixed enum). NOT a safety
   mechanism — the trust boundary is location; if epistemic-status is absent, safety
@@ -160,6 +164,9 @@ Each axis resolves independently (code):
 6. `write_mode` controls only whether a confirmation is shown before applying
    (not whether the journal is finalized). `write_mode=implicit` is announced
    loudly at session start (explicit notice that confirmation is skipped).
+   Two confirmations do not depend on `write_mode`: `/wiki-file --whole-session` always
+   shows its page preview before Stage2, and a wiki-query filing whose content had to be
+   produced (Trigger (2)) is shown for approval before it is written.
 
 > wiki-local config is read by the plugin's own script parsing this frontmatter —
 > it does not depend on the CC settings mechanism.
@@ -194,9 +201,61 @@ Examples (front-end dispatch):
 - The ingest core's allowlist write tool REJECTS `SCHEMA.md`, `.llmwiki`, and
   `raw/` as write targets (D19); the LLM cannot mutate this file during ingest.
 - The maintainer (a human) edits it explicitly.
-- Profile pruning/extending is done on the wiki side: start from the 8 seeded types,
+- Profile pruning/extending is done on the wiki side: start from the 7 seeded types (`transcript` aside, see below),
   drop unneeded types, add types as needed. Adding a type without a type-specific
   lint still yields LLM extraction along the profile; deterministic lint follows
   use-driven. Classification matching no type degrades to `default` and emits a
   "profile candidate" to log.md, so the open set stays safe and ingest never breaks.
+- The `transcript` profile cannot be changed per wiki. Transcript distillation follows
+  the plugin's own rules, and rewriting the `transcript` entry does not change it; an
+  older wiki's `transcript` entry is likewise not used.
 - If SCHEMA.md is renamed, update `.llmwiki.schema` to the new path (F-9).
+
+## 6. Item marks (closed set)
+
+A line of a page may start with a mark that says what the line is. The set is closed
+and the same in every wiki; `llmwiki/core/marks.py` holds the one definition:
+
+```
+[不採用]
+[置換済み YYYY-MM-DD]
+[実施 YYYY-MM-DD]
+[確認 YYYY-MM-DD <target>]
+```
+
+- `[不採用]` — an alternative that was not adopted. It goes as a child bullet directly
+  under the `[実施 …]` line of the decision it lost to, and nowhere else.
+- `[置換済み YYYY-MM-DD]` — replaced on that date and no longer current.
+- `[実施 YYYY-MM-DD]` — an event in the subject on that date (a measure carried out, a
+  release, a decision taken). For a decision it is the date it was decided, not a claim
+  that it is in effect.
+- `[確認 YYYY-MM-DD <target>]` — a finding verified on that date against `<target>`: what
+  was checked, plus its version or commit when the source names one. When it names none,
+  write `版不明`.
+
+Format:
+
+- Words and brackets are exactly as above: a single space between the word and the date,
+  between the date and the target, and after the closing bracket. The date is a real
+  calendar day in `YYYY-MM-DD` and not later than the day the line is checked. `<target>` is
+  1 to 80 characters, with no `[`, `]` or line break.
+- A mark sits at the head of the line's content, after any indentation and bullet marker.
+  A line carries at most one leading `[置換済み …]` followed by at most one of the other
+  three. A mark is not placed on a heading or in a table row. Inside backticks or a fenced
+  block a bracketed word is plain text, not a mark.
+- A date taken from a transcript turn is the turn's UTC date.
+
+What the plugin does with them:
+
+- It writes `[不採用]`, `[実施 …]` and `[確認 …]` into new transcript pages. It does not
+  write `[置換済み …]` yet, and it puts no mark on a decision that a newer decision
+  replaces: the page is listed under `contradictions` and the staleness is stated in plain
+  prose.
+- Stage2 writes of a projection origin (`fe_b_prime`, `fe_pi_log`) are rejected, and rolled
+  back, when a mark at the head of a line has a date, target or order that cannot be read
+  (gate `mark_format`). Every other deviation, and every page however it was written, is
+  reported by `lint` as `mark-format:`.
+- Code cannot find a mark that was never written; a missing mark is not a violation.
+- The set cannot be changed per wiki, and the marks are not epistemic-status (section 2):
+  epistemic-status is an optional per-claim label whose values the profile defines, while a
+  mark is a fixed, code-checked prefix.

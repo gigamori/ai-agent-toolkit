@@ -1,6 +1,6 @@
 ---
 name: wiki-file
-description: File the conversation you are having right now into the active wiki, via the same 2-stage extract→apply core as /wiki-ingest-docs. Fixes the source to the RUNNING session id, `--kind=fe_b_prime`, and `--cutoff=last-user` (the invocation itself is an instruction, not payload); free text after the command NARROWS which turns are filed. For a 3rd-party document use `/wiki-ingest-docs`; for OTHER sessions' logs use `/wiki-ingest-sessions`. Explicit write-bearing skill (hook-independent). Usage `/wiki-file [narrowing text]`.
+description: File the latest exchange of the conversation you are having right now into the active wiki — by default the last 1 exchange, `--last=<N>` for the last N, or `--whole-session` for every turn not filed yet, whose proposed pages are shown for your approval before anything is written. What gets written is distilled to its final state (approved decisions, verified findings and dated events, never the progress of the work). Runs the same 2-stage extract→apply core as /wiki-ingest-docs. Fixes the source to the RUNNING session id, `--kind=fe_b_prime`, and `--cutoff=last-user` (the invocation itself is an instruction, not payload); free text after the command NARROWS what is recorded (with `--whole-session`, also which turns are filed). For a 3rd-party document use `/wiki-ingest-docs`; for OTHER sessions' logs use `/wiki-ingest-sessions`. Explicit write-bearing skill (hook-independent). Usage `/wiki-file [--last=<N> | --whole-session] [--root <path>] [narrowing text]`.
 disable-model-invocation: true
 allowed-tools: Bash(uv run --script *), Agent, AskUserQuestion, Write
 ---
@@ -30,8 +30,9 @@ Three things are FIXED and are never taken from `$ARGUMENTS`:
 | `--kind` | `fe_b_prime` | the source is a cc session log; this also means the driver's `.jsonl` auto-kind gate is never reached |
 | `--cutoff` | `last-user` | your own invocation turn is an INSTRUCTION about the wiki, not conversation content (D6) |
 
-`$ARGUMENTS` is therefore NEVER a path and NEVER a flag — it is free text that
-NARROWS which turns are filed (Step 0). Filing is incremental by construction: the
+`$ARGUMENTS` is never a path, and the three values above are never taken from it. It may
+carry `--last=<N>`, `--whole-session` and `--root <path>`; what remains after removing
+them is the narrowing text (Step 0). Filing is incremental by construction: the
 turn ledger drops every turn a prior run already owns, so re-running this command
 files only what is new.
 
@@ -87,7 +88,7 @@ you thread transaction state by hand, STOP and report
 The wiki root is resolved, not assumed to be the CWD. Resolve it via
 `wiki_root_resolver` (scopes: prompt>pj>workspace>cwd>child), honoring an explicit
 `--root <path>` from `$ARGUMENTS` as the top override (Q4) — parse and strip it before
-reading the rest of `$ARGUMENTS` as narrowing text.
+taking the range flag and the narrowing text (Step 0a) from the rest of `$ARGUMENTS`.
 
 Capture the running session's own id as `SID` via the `${CLAUDE_SESSION_ID}`
 skill-template substitution (the harness replaces this placeholder with the literal
@@ -109,16 +110,26 @@ this skill requires an active wiki (pass `--root <path>` or run from a wiki root
 STOP. Before acting, show the user the resolved root and scope (e.g.
 `active wiki: <root> (scope: pj|workspace|cwd|child|prompt)`).
 
-## Step 0a — Narrowing: which of the two flows this run takes
+## Step 0a — Range and narrowing: which of the two flows this run takes
 
-After stripping `--root`, whatever remains in `$ARGUMENTS` is narrowing text.
+After stripping `--root`, take the range flag from `$ARGUMENTS`:
 
-- **Empty (the common case) → FLOW A.** Go straight to Step 1 with no `--turns`.
-  The projector extracts this session itself. No LLM is in the turn-selection path
-  at all.
-- **Non-empty → FLOW B (Step 0b).** The user is scoping which turns to file (e.g.
-  `最後の回答だけ`, `retry-policy の議論だけ`). This needs a turn list you can filter,
-  so extract it with code first and then REMOVE entries.
+- no range flag → `EXCHANGES=1`: the default is the last 1 exchange;
+- `--last=<N>` (N a positive integer) → `EXCHANGES=<N>`;
+- `--whole-session` → `EXCHANGES` stays empty and every turn not filed yet is in range.
+
+If both `--last=<N>` and `--whole-session` are given, stop before `begin` and report that
+they exclude each other. An exchange starts at a human utterance in this conversation and
+runs to just before the next one; the code finds the starts (Step 1), you do not count.
+
+What remains in `$ARGUMENTS` after the flags is the narrowing text.
+
+- **`--whole-session` with narrowing text → FLOW B (Step 0b).** The user is scoping which
+  turns of the whole session to file (e.g. `retry-policy の議論だけ`). This needs a turn
+  list you can filter, so extract it with code first and then REMOVE entries.
+- **Every other case → FLOW A.** Go straight to Step 1 with no `--turns`. Narrowing text, if
+  any, is only CONTEXT for Stage1 (Step 2) and never removes an input turn. The projector
+  extracts this session itself. No LLM is in the turn-selection path at all.
 
 Narrowing NEVER switches pipeline: both flows are FE-B' with the same ledger and the
 same raw-transcript snapshot. A page name the user mentions in the narrowing text is
@@ -168,7 +179,8 @@ it. (It usually looks EMPTY: D7 strips the `/wiki-file` line at extraction, so i
 "tidy" it away.)
 
 Deleting is not destructive: a dropped turn is never filed, so it never enters the
-ledger, and a later `/wiki-file` can still file it.
+ledger, and a later `/wiki-file --whole-session`, or a `--last=<N>` reaching back to it, can
+still file it.
 
 ## Step 1 — `begin`: open the transaction, project, normalize, declare
 
@@ -177,12 +189,15 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
   "$WIKI_ROOT" "$SID" \
   --kind=fe_b_prime \
   --cutoff=last-user \
+  ${EXCHANGES:+--exchanges="$EXCHANGES"} \
   ${TURNS_PATH:+--turns="$TURNS_PATH"} \
   ${WRITE_MODE:+--write_mode="$WRITE_MODE"} \
   ${APPLY_FANOUT_K:+--apply_fanout_k="$APPLY_FANOUT_K"}
 ```
 
-`--turns` is present in FLOW B only. `--cutoff=last-user` is passed in BOTH flows: it
+`--turns` is present in FLOW B only. `--exchanges` is present unless `--whole-session` was
+given: `begin` keeps only the last `EXCHANGES` exchanges, counted after the cutoff and
+before the ledger diff. `--cutoff=last-user` is passed in BOTH flows: it
 drops the last user-role turn and everything after it — chosen by ROLE and ORDER only,
 never by the turn's text, so the invocation turn anchors the cut even when D7 has left
 it empty (Step 0b rule (2)) — which is this very invocation and the narration that
@@ -199,6 +214,9 @@ From the printed JSON capture: `declaration`, `raw_rel_path`, `stage1_blob_path`
 
 Then:
 
+- State the range in one line. By default and with `--last`: `Scope: the last <N> exchange(s) —
+  pass --whole-session to file the whole session.` With `--whole-session`: `Scope: the whole
+  session (turns not filed yet).`
 - Echo every `declaration` line verbatim (D5 — the resolved-value announcement precedes
   all stages). If `write_mode` resolved to `implicit`, announce loudly that per-apply
   confirmation is skipped.
@@ -242,7 +260,12 @@ transcript. Pass `doc_type=transcript` and instruct it to honor the pinned type 
 skip classification (the FE-B' code floor). Pass the user's narrowing text, if any, as
 CONTEXT for what matters in this conversation — it reaches the stages through
 `$ARGUMENTS`, a channel independent of the transcript, which is why Step 1's cutoff
-loses nothing.
+loses nothing. It tells Stage1 what matters; it does not override Stage1's distillation
+rules.
+
+The filing is distilled to its final state: Stage1 records approved decisions, verified
+findings, dated events in the subject and an alternative that lost to an approved decision,
+and never the progress of the work. It may return an empty proposal, which is a valid answer.
 
 **Tier (#2).** `origin` is `fe_b_prime`, so instruct Stage1 to propose every affected
 page's `rel_path` under `wiki/derived/…` (the DERIVED tier). The driver enforces this in
@@ -251,7 +274,7 @@ the Stage2 write gate (D20) admits only that prefix — so proposing the correct
 load-bearing, not cosmetic.
 
 Stage1 returns a single JSON object — `{"touched": [rel_path, …], "edits": [{rel_path,
-op, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3
+op, title, summary, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3
 contract; a prose/Markdown blob makes `plan-fanout` fail `neither a file nor JSON`).
 **Write it once**, exactly as returned, to the absolute `stage1_blob_path` from `begin`'s
 JSON — **use that path verbatim; do not reconstruct a temp path yourself** (#1). Call it
@@ -267,14 +290,51 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest plan-fanout \
 Always call it, even when the touched count is ≤ K (D-COV: a single-cluster run still
 needs its ordinal for the C2 dispatch check). Clustering is code, not LLM (F6). The
 driver persists the plan to the sidecar and prints `{"clusters": [[rel_path, ...], ...],
-"manifest_paths": [<absolute path>, ...]}`, each cluster ≤ K, `manifest_paths[i]`
-aligned to `clusters[i]`. The 0-based index of each cluster is its ordinal; keep the
-workers and manifests in that order.
+"manifest_paths": [<absolute path>, ...], "preview": [{"rel_path", "exists", "title",
+"summary"}, ...]}`, each cluster ≤ K, `manifest_paths[i]` aligned to `clusters[i]`. The
+0-based index of each cluster is its ordinal; keep the workers and manifests in that
+order. `preview` lists, in plan order, the pages that can be written; `exists` is decided
+by the code from the file system (never from Stage1's `op`). Only Step 3a uses it.
+
+**An empty plan.** If `plan-fanout` returns `"clusters": []`, Stage1 proposed no page.
+Dispatch no Stage2 worker (skip Step 4); Steps 3a, 5 and 6 say what follows.
+
+## Step 3a — Whole-session preview, before Stage2 (`--whole-session` only)
+
+On `--whole-session` only, and after `plan-fanout`, show the pages Stage1 proposes and get
+the user's approval before Stage2 runs. The transaction is open while you ask. The
+question does not depend on `write_mode`: `write_mode=implicit` does not skip this preview.
+In exchange, Step 5 is not asked on this run. By default and with `--last` this step is
+skipped and Step 5 stays as it is.
+
+Show one line per element of `preview`: whether the page is NEW or overwrites an existing
+page (`exists`), its `rel_path`, its title and its summary; show `(none)` for an empty
+title or summary. If `preview` is empty, say instead that no page was proposed: if the
+user approves, the turns of this session in range are recorded as filed and are not offered
+to `/wiki-file` again; if the user cancels, nothing is recorded.
+
+Ask one question with the choices `Yes, write these pages` and `No, cancel`. If your
+environment gives you a tool for asking the user multiple-choice questions, ask with that
+tool. If it does not, do NOT ask in the chat — the transaction is open — and take Step 6's
+`finish fail` path, reporting that `--whole-session` needs an interactive session. A run
+that cannot answer (`claude -p` and the like) does the same; for unattended ingestion
+report that `/wiki-ingest-sessions` is the command to use.
+
+- Approved (`Yes, write these pages`, or a free-text answer that plainly approves) → Step 4
+  (skipped when `clusters` is `[]`), then Step 6. Do not ask Step 5.
+- Everything else cancels: `No, cancel`, an answer that does not plainly approve, an answer
+  that adds conditions or corrections ("drop the second page", "change the title"), the
+  question closed without an answer, or the question tool failing. Cancelled → Step 6's
+  `finish fail` path. Nothing is written and no turn is owned. Do NOT re-ask or retry
+  around a cancel.
+- To change what is filed, the user runs the command again with narrowing text
+  (`/wiki-file --whole-session <narrowing text>`); say so in the report. Do not let the
+  user pick or edit pages inside the preview.
 
 ## Step 4 — Stage2 APPLY (workers author manifests; you collect them)
 
 Dispatch with `subagent_type: llm-wiki:wiki-ingest-apply` (the `llm-wiki:` namespace is
-**required**), one per cluster on fan-out, else one. The worker has **no write tool**
+**required**), one per cluster (none when `clusters` is `[]`). The worker has **no write tool**
 (`tools: Read`): it authors each page's content and returns — as its **final response
 text, and nothing else** — a page manifest, a JSON array `[{"rel_path": ...,
 "content": ...}]` (`[]` if there is nothing to write). Its only input is the Stage1
@@ -289,15 +349,24 @@ Collect the ordered list of manifest paths for Step 5. Apply nothing here.
 If a worker errors or fails to return a manifest, this run failed before apply: skip
 `apply-finish` and roll back via `finish fail` (Step 6's failure path).
 
-## Step 5 — Pre-apply confirmation (D5; skip only on `write_mode=implicit`)
+## Step 5 — Pre-apply confirmation (D5; skip only on `write_mode=implicit`, or after Step 3a)
 
-**When `write_mode` resolved to `explicit`** (the template default — so this is the normal
-path, not an edge case), ask before any page is written — one multiple-choice question with
+**On `--whole-session`, skip this step**: Step 3a already took the approval, and a second
+question over the same pages would add no decision.
+
+**Otherwise, when `write_mode` resolved to `explicit`** (the template default — so this is
+the normal path, not an edge case), ask before any page is written — one multiple-choice question with
 the choices `Yes, file it` and `No, cancel`, showing the page list drawn from the Step 4
 manifests. List every `rel_path` you are about to write, and for each say whether it is a
 NEW page or an UPDATE to an existing one. This is the point of the gate: the user asked to
 file, but never chose which pages get created — this is where LLM-authored content becomes
 visible before it lands.
+
+When `clusters` is `[]` there are no manifests, so show no page list. Ask the same question
+and say that no page will be written and that the turns of this range will be recorded as
+filed and not offered again. Add this sentence: "If what you want filed was approved or
+described in an earlier exchange, cancel and run /wiki-file --last=<N> with N reaching that
+exchange." Approved → Step 6 with no manifest. Cancelled → Step 6's `finish fail` path.
 
 If your environment gives you a tool for asking the user multiple-choice questions, ask
 with that tool. If it does not, do NOT ask in the chat — the transaction is open — and take
@@ -314,12 +383,17 @@ answer, or the question tool failing.
   cancel.
 
 **When `write_mode` resolved to `implicit`**, skip the question — you already announced at
-Step 1 that per-apply confirmation is skipped — and go straight to Step 6.
+Step 1 that per-apply confirmation is skipped — and go straight to Step 6. If `clusters`
+is `[]`, add this sentence to your report: "These turns are now recorded as filed and will
+not be offered again, so a decision approved here whose content sits in an earlier exchange
+can no longer be filed with them; next time pass --last=<N> covering both."
 
 Two carve-outs, both deliberate:
 
 - `llm-wiki:` marker-driven operations are exempt from EVERY confirmation path including
-  this one (M-d) — but no marker reaches this skill, so the exemption never fires here.
+  this one (M-d) — but no marker reaches this skill, so the exemption never fires here. The
+  Step 3a preview is not exempted either: `--whole-session` has no `write_mode=implicit`
+  override.
 - **A non-interactive run cannot answer this question.** `claude -p` and any other
   print-mode / automated caller has no way to reply, and the transaction is OPEN with the
   lock held while you wait — stalling here strands it exactly like a missed closing verb.
@@ -337,25 +411,39 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   ${TITLE:+--title="$TITLE"}
 ```
 
-Each `--manifest` is listed in cluster-ordinal order (position == ordinal). Do not pass
-`expected_pages`: `apply-finish` proves every planned cluster ran from `planned_clusters`
+When `clusters` is `[]` the call has no `--manifest`:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
+  "$WIKI_ROOT" fe_b_prime \
+  ${TITLE:+--title="$TITLE"}
+```
+
+Each `--manifest` is listed in cluster-ordinal order (position == ordinal). When `clusters`
+is `[]`, pass no `--manifest` at all: the verb accepts none only for an empty plan and then
+commits with 0 pages, while a call with no manifests against planned clusters is rejected
+(`manifest_count`). Do not pass `expected_pages`: `apply-finish` proves every planned cluster ran from `planned_clusters`
 (C2). The verb reads the plan + budget from the sidecar (you thread no state), verifies
 F2 (manifest count == planned cluster count, each manifest's `rel_path`s ⊆ its planned
-cluster) before any write, stages every manifest through `write_tool.WriteSession` under
+cluster) and that no mark at the head of a page line has a date, target or order that
+cannot be read, before any write, stages every manifest through `write_tool.WriteSession` under
 the held lock, and — on full success — performs the central join (index regenerate, log
 append) and the single `commit`.
 
 - **Success** (exit 0) → stdout
   `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`. Report
   the written pages, plus the `ledger_skipped` count from Step 1 so an incremental run
-  reads as incremental.
+  reads as incremental. With an empty plan the stdout is `{"clusters":[],"committed":true}`;
+  report `0 pages (turns recorded as filed)`.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled back and released the lock —
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 mismatch), or `cross_namespace` / `path` / `protected` /
-  `absolute` / `traversal` (an illegal target — for this origin, anything outside
-  `wiki/derived/`).
+  `cluster_pageset` (an F2 mismatch), `mark_format` (a mark at the head of a page line has a
+  date, target or order that cannot be read: report it, do not work around it and do not
+  retry automatically; no turn is owned, so the same command can be run again), or
+  `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target —
+  for this origin, anything outside `wiki/derived/`).
 
 **Pre-apply failure path — `finish fail`.** When the run failed before `apply-finish` (a
 Stage1/Stage2 error, or a `plan-fanout` budget gate), the transaction is still open:

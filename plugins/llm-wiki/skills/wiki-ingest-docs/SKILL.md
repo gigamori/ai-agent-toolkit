@@ -197,13 +197,16 @@ thread no transaction state across files, and you do not wrap the loop in a sing
 spanning transaction. The loop is N independent driver transactions, one per file (G-c).
 
 Maintain four counters across the loop: `total` (= len(files)), `succeeded`, `failed`,
-`dedup_skipped`.
+`dedup_skipped`. A commit of 0 pages (Stage1 proposed none) counts as `succeeded`; there is
+no new counter, and the file's status says `0 pages (raw kept; re-ingesting identical
+content is a dedup no-op)`.
 
 - A file whose `begin` reports `dedup_noop: true` (it also returns `auto_closed: true`)
   → the driver already closed that file's transaction (rolled back + released the lock);
   report the no-op only, do not call `finish` (there is no sidecar to finish). Count it as
   `dedup_skipped` and continue to the next file (Step 1's dedup branch).
-- A file that completes Steps 1–5 with a committed `apply-finish` → count `succeeded`.
+- A file that completes Steps 1–5 with a committed `apply-finish` → count `succeeded`
+  (a 0-page commit included).
 - **Failure-continue (G-f):** if any step for a file fails, roll back just that file —
   never abort the other files — count it as `failed`, and continue the loop. Route by
   where it failed (Step 5), except that a transaction-residue signal (see the section
@@ -375,7 +378,7 @@ Stage2 write gate (D20) admits only `wiki/derived/` for that origin), so a misma
 what you propose and what the driver resolved is a REJECT, not a silent correction.
 
 Stage1 returns a single JSON object — `{"touched": [rel_path, …], "edits": [{rel_path,
-op, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3 contract; a
+op, title, summary, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3 contract; a
 prose/Markdown blob makes `plan-fanout` fail `neither a file nor JSON`). Capture that JSON
 blob and **Write it once** to the absolute path
 `stage1_blob_path` from `begin`'s JSON (Step 1) — **use it verbatim; do not reconstruct a
@@ -402,7 +405,8 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest plan-fanout \
 touched-page set from the blob's `touched` field; it also still accepts a bare
 `[rel_path, ...]` list or inline JSON). The driver reads K from the sidecar, persists
 the resulting cluster plan to the sidecar as `planned_clusters` (C2 basis), and prints
-`{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...]}`, each
+`{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...], "preview":
+[...]}` (`preview` serves only `/wiki-file --whole-session`; ignore it here), each
 cluster ≤ K (a ≤ K touched set yields a single cluster). `manifest_paths[i]` is the
 code-authored absolute path to save cluster `i`'s manifest to (Step 4) — one per ordinal,
 aligned to `clusters`. Always call it: the 0-based index of each cluster in the returned
@@ -411,12 +415,15 @@ from that same `planned_clusters` (C2 cluster-drop guard), and the order you pas
 manifests to `apply-finish` is the ordinal — so keep the workers and manifests in this
 cluster order.
 
+**An empty plan.** If `plan-fanout` returns `"clusters": []`, Stage1 proposed no page for
+this file. Dispatch no Stage2 worker (skip Step 4) and go to Step 5 with no manifest.
+
 ## Step 4 — Stage2 APPLY (workers author manifests; you collect them per cluster)
 
 Dispatch the `wiki-ingest-apply` subagent via the Agent tool with
 `subagent_type: llm-wiki:wiki-ingest-apply` (the `llm-wiki:` namespace is **required** — a bare
-name can shadow-resolve to an incompatible user-level agent), one per cluster on fan-out,
-else one. The worker has **no write tool** (`tools: Read`): it authors each page's content and
+name can shadow-resolve to an incompatible user-level agent), one per cluster (none when
+`clusters` is `[]`). The worker has **no write tool** (`tools: Read`): it authors each page's content and
 returns — as its **final response text, and nothing else** — a page manifest, a JSON
 array `[{"rel_path": ..., "content": ...}]` (`[]` if there is nothing to write). Its
 only input is the Stage1 proposed-edits blob (or one cluster of it) — **never the
@@ -448,10 +455,13 @@ sweep. If it was cancelled, the loop never started.
 
 When every cluster's worker returned a manifest (Step 4), run the driver's compound
 `apply-finish` verb once for this file, passing one `--manifest` per cluster in ordinal
-order. The verb reads `planned_clusters` + the budget (`max_count`/`max_bytes`) from the
+order. When `clusters` is `[]`, pass no `--manifest` at all: the verb accepts none only for
+an empty plan and then commits with 0 pages, while a call with no manifests against planned
+clusters is rejected (`manifest_count`). The verb reads `planned_clusters` + the budget (`max_count`/`max_bytes`) from the
 `.llmwiki.txn` sidecar (you thread no state), maps the origin (`fe_b` → `"source"`,
 `fe_b_prime` → `"derived"`), verifies F2 (manifest count == planned cluster count, and each
-manifest's `rel_path`s ⊆ its planned cluster) before any write, then stages every manifest
+manifest's `rel_path`s ⊆ its planned cluster) and, for a projection origin, that no mark at the
+head of a line has a date, target or order that cannot be read, before any write, then stages every manifest
 through `write_tool.WriteSession` under the held lock (each write journaled) and — on full
 success — performs the central join (index regenerate, log append with the FE-dispatched
 prefix) and the single `commit`, releasing the lock and deleting the sidecar:
@@ -463,6 +473,14 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   ${TITLE:+--title="$TITLE"}
 ```
 
+When `clusters` is `[]` the call has no `--manifest`:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
+  "$WIKI_ROOT" "$ORIGIN" \
+  ${TITLE:+--title="$TITLE"}
+```
+
 `$ORIGIN` is the `fe_b`/`fe_b_prime` value from `begin`'s JSON; each `--manifest` is a
 Step 4 manifest file, listed in cluster-ordinal order (`--manifest` position == ordinal). Do
 not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
@@ -470,13 +488,18 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
 `finish --title` did.
 
 - **Success** (exit 0) → stdout `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`
-  (the journal was discarded). Report success to the user.
+  (the journal was discarded). Report success to the user. With an empty plan the stdout is
+  `{"clusters":[],"committed":true}`; report `0 pages (raw kept; re-ingesting identical
+  content is a dedup no-op)`.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled this file back (journal replayed:
   created files incl. orphan raw removed, modified files restored) and released the lock — so
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 ordinal/page-set mismatch), or `cross_namespace` / `path` /
+  `cluster_pageset` (an F2 ordinal/page-set mismatch), `mark_format` (a projection-origin page
+  has a mark at the head of a line whose date, target or order cannot be read: report it, do
+  not work around it and do not retry automatically; nothing was recorded, so the same
+  command can be run again), or `cross_namespace` / `path` /
   `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside
   `wiki/derived/` (D20), a target outside `wiki/`, `SCHEMA.md`/`.llmwiki`/`raw/`, or an
   absolute/`..` path).

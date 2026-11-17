@@ -92,6 +92,26 @@ rather than from the comment that carried it.
   mid-turn. A locally handled slash command emits three records of which only the caveat
   one carries the flag. That is why a drop verdict is the conjunction of the flag and a
   content denylist, and never the flag alone. Measured 2026-08-12.
+- A context-compaction summary is written to the session log as a user-role record with
+  `isCompactSummary` true, `isVisibleInTranscriptOnly` true, no `isMeta` key at all, and a
+  plain-string body: the harness's recap of earlier turns. The `isMeta`-plus-denylist rule
+  above therefore never drops it; only its own `isCompactSummary` flag identifies it.
+  Observed 2026-11-17 by reading one session log as JSON, which held one such record. A
+  summary written without that flag (another version or harness) and any other record that
+  carries `isVisibleInTranscriptOnly` are unmeasured.
+- On a main-thread user record, `origin.kind` is `human` for text the person typed and
+  `task-notification` for a subagent's result notice (text starting `<task-notification>`);
+  the interrupt marker `[Request interrupted by user …]` and the prompt of an `sdk-cli` run
+  carry no `origin` at all. Counted 2026-11-17, reading the logs as JSON, over the 60 most
+  recently modified main session files of this repository's Claude Code project (831 files
+  existed; the other 771 were not read; Claude Code 2.1.216 to 2.1.318). Of 1146 main-thread
+  user records with non-empty text and neither `isMeta` nor `isCompactSummary`: 690 of 692
+  records whose text starts with none of `<task-notification>`, `[Request interrupted by user`
+  or a slash command wrapper had `origin.kind` `human` (the other 2 had no `origin`); 318 of 318 starting `<task-notification>` had `task-notification`; 0 of
+  48 starting `[Request interrupted by user` had an `origin`. The remaining 88 are slash
+  command wrappers, which project to empty text. "Typed by a person" is judged from the start
+  of the text only. Interactive 2.1.31x sessions, other projects and older versions are
+  unmeasured.
 - The session store is the live machine's own log corpus. It is not hermetic and it grows
   while a suite runs, so the projector tests stub the extraction seam rather than reading
   it. Observed 2026-07-03.

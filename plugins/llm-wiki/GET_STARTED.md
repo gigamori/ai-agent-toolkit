@@ -29,7 +29,7 @@ Imagine you want Claude to stay up to date on an important customer plan.
 3. Review the proposed page updates and approve them when they look right. Nothing is saved until you do.
 4. Continue your work. Later, ask Claude what the plan says or what was decided.
 5. Claude reads the relevant pages and answers with page-path citations.
-6. If the conversation is worth keeping, run `/wiki-file` — or just say *“file that as a page.”* Claude keeps it as a clearly labelled conclusion until you choose to promote it.
+6. To keep a conclusion that just came up, ask Claude to summarize it, read the answer, then say *“save that as a page.”* To keep the last exchange itself, distilled to its decisions and checked findings, run `/wiki-file`. Claude keeps it as a clearly labelled conclusion until you choose to promote it.
 7. The next time you need the answer, ask again instead of rebuilding the context from old chats.
 
 ## See what Claude knows

@@ -1,6 +1,6 @@
 ---
 name: wiki-ingest-sessions
-description: Ingest EVERY cc-log session of the active wiki's resolved scope (Path B) into the wiki via the same 2-stage extract→apply core as /wiki-ingest-docs. Resolves the session-id SET with the driver's read-only `session-plan` verb (ts-ascending; the set follows `--workspace` / `--pj <name>` / the resolved wiki scope), then ingests each session in its OWN independent transaction (one sid = one begin→finish, `--kind=fe_b_prime`). Explicit write-bearing skill (hook-independent). Usage `/wiki-ingest-sessions [--workspace | --pj <name>] [--root <path>] [doc_type=...] [write_mode=...] [apply_fanout_k=...]`.
+description: Ingest EVERY cc-log session of the active wiki's resolved scope (Path B) into the wiki via the same 2-stage extract→apply core as /wiki-ingest-docs. Resolves the session-id SET with the driver's read-only `session-plan` verb (ts-ascending; the set follows `--workspace` / `--pj <name>` / the resolved wiki scope), then ingests each session in its OWN independent transaction (one sid = one begin→finish, `--kind=fe_b_prime`). Explicit write-bearing skill (hook-independent). Usage `/wiki-ingest-sessions [--workspace | --pj <name>] [--root <path>] [--focus "<subject or kind>" | --no-focus] [doc_type=...] [write_mode=...] [apply_fanout_k=...]`.
 disable-model-invocation: true
 allowed-tools: Bash(uv run --script *), Agent, AskUserQuestion, Write
 ---
@@ -106,6 +106,11 @@ Parse `$ARGUMENTS` into:
   driver's `session-plan` verb owns that resolution (Step 2).
 - `--root <path>` — optional top-override for the wiki root (Q4). It is not a `key=value`
   axis — strip it out first, before the axis parse.
+- `--focus "<subject or kind>"` (or `--focus=<text>`) — optional naming of the save target:
+  a subject (e.g. `retry と backoff`) or a kind (e.g. `決定と仕様だけ`). It reaches Stage1 as
+  CONTEXT only (Step 5); it does not change which turns are processed or recorded as filed.
+- `--no-focus` — the user's explicit instruction to go ahead without naming a target. When
+  both `--focus` and `--no-focus` are given, `--focus` wins. Neither is an axis.
 - axis overrides (`doc_type=...`, `write_mode=...`, `apply_fanout_k=...`) — they apply
   identically to every session in the loop. **`external=` is NOT an axis of this skill.**
   A citation permalink is a property of a 3rd-party document (FE-B); Path B is pinned to
@@ -240,11 +245,42 @@ and stop; nothing was locked or written.
 
 ## Step 3 — Loop per sid (one independent transaction each) + summary
 
-**Before the first `begin`, take the batch-head confirmation (D5).** When `write_mode`
+**Settle the save target first — before the batch-head confirmation and before any lock.**
+What is recorded is distilled to its final state, and which subject or kind to keep is the
+user's conscious choice; this is a choice of what to ingest, not a write confirmation, so it
+does not depend on `write_mode`. Use this warning (`<N>` is `len(sids)`):
+
+```
+No save target named. All <N> sessions will be distilled without a focus: any approved decision or verified finding in them may be filed. Every turn of a processed session is recorded as filed whatever the focus, so running again later with another focus finds nothing new in that session. To limit what is filed, run again with --focus "<subject or kind>"; to go ahead without a target, choose "Proceed without a target".
+```
+
+- **`--focus` given:** show no warning. Print `focus: <text>` and the third sentence of the
+  warning: "Every turn of a processed session is recorded as filed whatever the focus, so
+  running again later with another focus finds nothing new in that session." When `write_mode`
+  resolved to `explicit`, the batch-head question below carries `focus` and that sentence.
+- **`--no-focus` given:** print the first three sentences of the warning and go on without
+  asking (the batch-head question below still follows `write_mode`).
+- **Neither given:** print the warning and ask one question whatever `write_mode` is, with the
+  choices `Proceed without a target` and `Cancel`. When `write_mode` resolved to `explicit`,
+  this one question is also the batch-head confirmation, so show the resolved `scope`, the
+  `pattern` and `len(sids)` with it and do not ask the batch-head question again. If your
+  environment gives you no tool for asking multiple-choice questions, ask in the chat: print
+  the question and the choices, then end your turn. Proceed only on `Proceed without a
+  target`, or a free-text answer that plainly says to go on without a target. Anything else
+  cancels: `Cancel`, an answer that does not plainly approve, an answer that adds conditions,
+  the question closed without an answer, or the question tool failing. On a cancel stop
+  after the Step 2b temp dir is removed with `project-batch-cleanup`.
+
+A non-interactive run that cannot answer the question locks nothing and writes nothing: stop
+and report that it needs `--focus "<subject or kind>"` or `--no-focus`.
+
+**Before the first `begin`, take the batch-head confirmation (D5)** — unless the "Neither
+given" question above already served as it. When `write_mode`
 resolved to `explicit`, this sweep must not ask once per sid — a workspace-scope run can
 resolve dozens, and N prompts would make the gate unusable. Ask ONCE here — one
 multiple-choice question with the choices `Yes, run the sweep` and `No, cancel` — showing
-the resolved `scope`, the `pattern`, and `len(sids)` (the set Step 2 resolved).
+the resolved `scope`, the `pattern`, and `len(sids)` (the set Step 2 resolved), and, when
+`--focus` was given, the `focus` text with the ledger sentence above.
 
 If your environment gives you a tool for asking the user multiple-choice questions, ask
 with that tool. If it does not, ask in the chat: print the question and the choices, then
@@ -300,7 +336,9 @@ Maintain five counters across the loop: `total` (= len(sids)), `succeeded`, `fai
   `dedup_skipped` and continue to the next sid (Step 4's dedup branch).
   (Still add that `begin`'s `ledger_skipped` to `ledger_skipped_turns` — an all-owned
   session is exactly the incremental case F6 must not hide.)
-- A sid that completes Steps 4–8 with a committed `apply-finish` → count `succeeded`.
+- A sid that completes Steps 4–8 with a committed `apply-finish` → count `succeeded`. A
+  commit of 0 pages (Stage1 proposed none) counts as `succeeded` too; no new counter. Its
+  status line says `0 pages (turns recorded as filed)`.
 - **Failure-continue:** if any step for a sid fails, roll back just that sid —
   never abort the other sessions — count it as `failed`, and continue the loop. A
   transaction-residue signal (see the section "Transaction-residue rule — stop and
@@ -319,11 +357,12 @@ After the loop, always report the summary. First the verbatim per-transaction li
 > `N total / M succeeded / K failed / S dedup-skipped`
 
 with `N=total`, `M=succeeded`, `K=failed`, `S=dedup_skipped`. Then, on their own lines,
-the two Path B additions (mandatory — do not omit them; an incremental re-run must not
+the Path B additions (mandatory — do not omit them; an incremental re-run must not
 look silent, RS-d):
 
 > `resolved sessions: <len(sids)> (scope: <scope>)`
 > `ledger-skipped turns: <ledger_skipped_turns>`
+> `focus: <text>` or `focus: none`
 
 This full summary is mandatory even if every session failed, and even if
 `ledger_skipped_turns` is 0 (0 is a real, informative answer — it means nothing was
@@ -445,7 +484,10 @@ Instruct it to Read the raw artifact at `$WIKI_ROOT/<raw_rel_path>` — the
 `raw_rel_path` from `begin`'s JSON (Step 4). `begin` no longer inlines the body
 (E1); the raw was already journaled+written under the transaction,
 and Stage1 holds `tools: Read`, so it reads the untrusted projected transcript from that
-path itself (E2 — no write tool added). Pass the `doc_type` from `begin`'s JSON. Path B
+path itself (E2 — no write tool added). Pass the `doc_type` from `begin`'s JSON. When
+`--focus` was given, pass its text as CONTEXT for what matters; Stage1's distillation rules
+still apply and a focus never overrides them. Stage1 may return an empty proposal, which is a
+valid answer. Path B
 input is always `origin: fe_b_prime`, so `begin` already pinned `doc_type: transcript` (the
 FE-B' code floor). Pass `doc_type=transcript` and instruct the subagent to honor the pinned
 type and skip classification.
@@ -458,7 +500,7 @@ Stage2 write gate (D20) only admits `wiki/derived/` for this origin — a base-t
 path fails. So proposing the correct tier here is load-bearing, not cosmetic.
 
 Stage1 returns a single JSON object — `{"touched": [rel_path, …], "edits": [{rel_path,
-op, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3 contract; a
+op, title, summary, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3 contract; a
 prose/Markdown blob makes `plan-fanout` fail `neither a file nor JSON`). Capture that JSON
 blob and **Write it once** to the absolute path
 `stage1_blob_path` from `begin`'s JSON (Step 4) — **use it verbatim; do not reconstruct a
@@ -487,7 +529,8 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest plan-fanout \
 touched-page set from the blob's `touched` field; it also still accepts a bare
 `[rel_path, ...]` list or inline JSON). The driver reads K from the sidecar, persists
 the resulting cluster plan to the sidecar as `planned_clusters` (C2 basis), and prints
-`{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...]}`, each
+`{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...], "preview":
+[...]}` (`preview` serves only `/wiki-file --whole-session`; ignore it here), each
 cluster ≤ K (a ≤ K touched set yields a single cluster). `manifest_paths[i]` is the
 code-authored absolute path to save cluster `i`'s manifest to (Step 7) — one per ordinal,
 aligned to `clusters`. Always call it: the 0-based index of each cluster in the returned
@@ -496,12 +539,15 @@ from that same `planned_clusters` (C2 cluster-drop guard), and the order you pas
 manifests to `apply-finish` is the ordinal — so keep the workers and manifests in this
 cluster order.
 
+**An empty plan.** If `plan-fanout` returns `"clusters": []`, Stage1 proposed no page for
+this sid. Dispatch no Stage2 worker (skip Step 7) and go to Step 8 with no manifest.
+
 ## Step 7 — Stage2 APPLY (workers author manifests; you collect them per cluster)
 
 Dispatch the `wiki-ingest-apply` subagent via the Agent tool with
 `subagent_type: llm-wiki:wiki-ingest-apply` (the `llm-wiki:` namespace is **required** — a bare
-name can shadow-resolve to an incompatible user-level agent), one per cluster on fan-out,
-else one. The worker has **no write tool** (`tools: Read`): it authors each page's content and
+name can shadow-resolve to an incompatible user-level agent), one per cluster (none when
+`clusters` is `[]`). The worker has **no write tool** (`tools: Read`): it authors each page's content and
 returns — as its **final response text, and nothing else** — a page manifest, a JSON
 array `[{"rel_path": ..., "content": ...}]` (`[]` if there is nothing to write). Its only
 input is the Stage1 proposed-edits blob (or one cluster of it) — **never the raw projected
@@ -534,10 +580,13 @@ it was cancelled, the loop never started.
 
 When every cluster's worker returned a manifest (Step 7), run the driver's compound
 `apply-finish` verb once for this sid, passing one `--manifest` per cluster in ordinal
-order. The verb reads `planned_clusters` + the budget (`max_count`/`max_bytes`) from the
+order. When `clusters` is `[]`, pass no `--manifest` at all: the verb accepts none only for
+an empty plan and then commits with 0 pages, while a call with no manifests against planned
+clusters is rejected (`manifest_count`). The verb reads `planned_clusters` + the budget (`max_count`/`max_bytes`) from the
 `.llmwiki.txn` sidecar (you thread no state), maps the origin (`fe_b_prime` → `"derived"`),
 verifies F2 (manifest count == planned cluster count, and each manifest's `rel_path`s ⊆ its
-planned cluster) before any write, then stages every manifest through
+planned cluster) and that no mark at the head of a page line has a date, target or order that
+cannot be read, before any write, then stages every manifest through
 `write_tool.WriteSession` under the held lock (each write journaled) and — on full success —
 performs the central join (index regenerate, log append with the FE-B' prefix, ledger append
 of the novel turn-content-hash entries last) and the single `commit`, releasing the lock and
@@ -550,6 +599,14 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   ${TITLE:+--title="$TITLE"}
 ```
 
+When `clusters` is `[]` the call has no `--manifest`:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
+  "$WIKI_ROOT" "$ORIGIN" \
+  ${TITLE:+--title="$TITLE"}
+```
+
 `$ORIGIN` is the `fe_b_prime` value from `begin`'s JSON; each `--manifest` is a Step 7
 manifest file, listed in cluster-ordinal order (`--manifest` position == ordinal). Do not
 pass `expected_pages`: `apply-finish` proves every planned cluster ran from
@@ -558,15 +615,18 @@ pass `expected_pages`: `apply-finish` proves every planned cluster ran from
 
 - **Success** (exit 0) → stdout `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`
   (the journal was discarded, and the session's novel turns are now owned in the ledger).
-  Count `succeeded`; report the one status line (pages written).
+  Count `succeeded`; report the one status line (pages written). With an empty plan the
+  stdout is `{"clusters":[],"committed":true}`; report `0 pages (turns recorded as filed)`.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled this sid back (journal replayed:
   created files incl. orphan raw removed, modified files restored, ledger append reverted)
   and released the lock — so do NOT also call `finish`. Count `failed`, report the gate, and
   continue the loop. NEVER bypass or retry around the code gate. Gates: `budget` (count /
   total-size overflow → the human gate), `manifest_count` / `cluster_pageset` (an F2
-  ordinal/page-set mismatch), or `cross_namespace` / `path` / `protected` / `absolute` /
-  `traversal` (an illegal target — a derived-origin edit outside `wiki/derived/` (D20), a
+  ordinal/page-set mismatch), `mark_format` (a mark at the head of a page line has a date,
+  target or order that cannot be read: report it, do not work around it and do not retry
+  automatically; the sid's turns are not owned, so the same command can be run again), or
+  `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside `wiki/derived/` (D20), a
   target outside `wiki/`, `SCHEMA.md`/`.llmwiki`/`raw/`, or an absolute/`..` path).
 
 **Pre-apply failure path — `finish fail`.** When a sid failed before you could run

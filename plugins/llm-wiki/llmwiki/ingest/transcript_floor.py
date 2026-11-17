@@ -13,8 +13,9 @@ speaker is present in that span.
 Floor (compact2.md:69-70 / design R5 / D11):
   - a claim is admissible under "decisions" ONLY with an explicit affirmative
     token from the deciding speaker present in the cited source span;
-  - silence / absence of objection is NON-affirmation -> the caller downgrades
-    the claim to "intent changes" or "outstanding items".
+  - silence / absence of objection is NON-affirmation -> a non-admissible claim
+    is not recorded as a decision; an alternative that lost to an approved
+    decision is kept only as a `[不採用]` line under it.
 
 Conservative posture (R9): this code does NOT decide whether a token is
 *trustworthy* (an adversarial cc-log can fabricate "yes, approved -Alice"). It

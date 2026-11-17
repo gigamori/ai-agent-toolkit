@@ -534,3 +534,181 @@ def test_wiki_view_and_stop_commands_still_pass_the_guard_in_cwd_scope(tmp_path)
     for command in view + stop:
         assert read_guard.check("Bash", {"command": command}, str(root)) is None, (
             f"with the wiki root as the working directory this command must pass: {command!r}")
+
+
+_NO_TARGET_WARNING = (
+    "No save target named. All <N> sessions will be distilled without a focus: "
+    "any approved decision or verified finding in them may be filed. "
+    "Every turn of a processed session is recorded as filed whatever the focus, "
+    "so running again later with another focus finds nothing new in that session. "
+    'To limit what is filed, run again with --focus "<subject or kind>"; '
+    'to go ahead without a target, choose "Proceed without a target".'
+)
+_LEDGER_SENTENCE = (
+    "Every turn of a processed session is recorded as filed whatever the focus, "
+    "so running again later with another focus finds nothing new in that session."
+)
+
+
+def _unmet(*checks):
+    return [label for label, holds in checks if not holds]
+
+
+def _paragraph_containing(body, needle):
+    for paragraph in body.replace("\r\n", "\n").split("\n\n"):
+        if needle in paragraph:
+            return _flat(paragraph)
+    return ""
+
+
+def _heading_section(body, heading_pattern, level):
+    hashes = "#" * level
+    m = re.search(heading_pattern + rf".*?(?=^{hashes} |\Z)", body,
+                  re.DOTALL | re.MULTILINE)
+    return _flat(m.group(0)) if m else ""
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_close_an_empty_plan_without_stage2(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    flat = _flat(body)
+    unmet = _unmet(
+        ('states the empty plan as "clusters": []', '"clusters": []' in flat),
+        ("says to pass no `--manifest`", "no `--manifest`" in flat),
+        ("no longer dispatches one worker with `else one`", "else one" not in flat),
+    )
+    assert not unmet, (
+        f"{skill_dir}: an empty plan must skip Stage2 and call apply-finish with "
+        "no manifest; dispatching one worker anyway turns a valid result into a "
+        f"reject; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_route_a_mark_format_reject(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    paragraph = _paragraph_containing(body, "REJECTED <gate>")
+    assert paragraph, f"{skill_dir}: the paragraph that routes a REJECTED gate is missing"
+    assert "mark_format" in paragraph, (
+        f"{skill_dir}: the REJECTED handling must name the mark_format gate so "
+        "an unreadable mark is reported, not retried around")
+
+
+def test_wiki_file_defaults_to_the_last_exchange_and_offers_the_whole_session():
+    frontmatter, body = _load_skill_md("wiki-file")
+    flat = _flat(body)
+    begin_blocks = [block for skill, block in _bash_blocks()
+                    if skill == "wiki-file" and "ingest begin" in block]
+    description = next((line for line in frontmatter.splitlines()
+                        if line.startswith("description:")), "")
+    unmet = _unmet(
+        ("shows a begin command", bool(begin_blocks)),
+        ("passes --exchanges= to begin",
+         any("--exchanges=" in block for block in begin_blocks)),
+        ("states EXCHANGES=1", "EXCHANGES=1" in flat),
+        ("states --last=<N>", "--last=<N>" in flat),
+        ("states --whole-session", "--whole-session" in flat),
+        ("empty-plan text points to a wider window",
+         "in an earlier exchange, cancel and run /wiki-file --last=<N>" in flat),
+        ("description names --whole-session", "--whole-session" in description),
+        ("description names the default as last 1 exchange",
+         "last 1 exchange" in description),
+    )
+    assert not unmet, (
+        "a one-exchange window often holds the approval but not what was "
+        f"approved, so an empty plan must point to a wider window; unmet: {unmet}")
+
+
+def test_wiki_file_previews_a_whole_session_before_stage2_whatever_write_mode():
+    _, body = _load_skill_md("wiki-file")
+    heading = re.search(r"^## Step 3a.*$", body, re.MULTILINE)
+    section = _heading_section(body, r"^## Step 3a", 2)
+    plan_at = body.find("ingest plan-fanout")
+    stage2_at = body.find("subagent_type: llm-wiki:wiki-ingest-apply")
+    unmet = _unmet(
+        ("has a Step 3a heading", heading is not None),
+        ("the step names the preview", "preview" in section),
+        ("the step offers Yes, write these pages",
+         "Yes, write these pages" in section),
+        ("the step says write_mode does not skip it",
+         "does not skip this preview" in section),
+        ("the step sits after plan-fanout and before the first Stage2 dispatch",
+         heading is not None and 0 <= plan_at < heading.start() < stage2_at),
+    )
+    assert not unmet, (
+        "a whole-session filing shows its proposed pages before Stage2 whatever "
+        f"write_mode says; unmet: {unmet}")
+
+
+def test_wiki_ingest_sessions_warns_before_locking_when_no_save_target_is_named():
+    _, body = _load_skill_md("wiki-ingest-sessions")
+    flat = _flat(body)
+    lines = body.replace("\r\n", "\n").split("\n")
+    begin_at = next((i for i, line in enumerate(lines)
+                     if line.strip().startswith("uv run")
+                     and "ingest begin" in line), len(lines))
+    unmet = _unmet(
+        ("carries the no-save-target warning", _NO_TARGET_WARNING in flat),
+        ("offers --focus", "--focus" in flat),
+        ("offers --no-focus", "--no-focus" in flat),
+        ("offers Proceed without a target", "Proceed without a target" in flat),
+        ("the warning comes before the first begin command takes the lock",
+         _NO_TARGET_WARNING in _flat("\n".join(lines[:begin_at]))),
+        ("the ledger sentence also accompanies the --focus branch",
+         flat.count(_LEDGER_SENTENCE) >= 2),
+    )
+    assert not unmet, (
+        "a focus narrows only what Stage1 records, while every turn of a "
+        "processed session becomes filed, so the user must be told before "
+        f"choosing; unmet: {unmet}")
+
+
+def test_wiki_query_trigger_two_confirms_content_it_has_to_produce():
+    _, body = _load_skill_md("wiki-query")
+    first = _heading_section(body, r"^### Trigger \(1\)", 3)
+    second = _heading_section(body, r"^### Trigger \(2\)", 3)
+    unmet = _unmet(
+        ("keeps the first trigger section", bool(first)),
+        ("keeps the second trigger section", bool(second)),
+        ("the second trigger says write only after explicit approval",
+         "write only after explicit approval" in second),
+        *((f"the second trigger cancels on {phrase!r}", phrase in second)
+          for phrase in _CANCEL_PHRASES),
+        ("the first trigger stays WITHOUT any confirmation",
+         "WITHOUT any confirmation" in first),
+    )
+    assert not unmet, (
+        "a filing whose content had to be produced is shown before it is "
+        f"written, and the marker trigger stays confirmation-free; unmet: {unmet}")
+
+
+def test_wiki_lint_relays_the_mark_format_line():
+    _, body = _load_skill_md("wiki-lint")
+    with open(os.path.join(_PKG_ROOT, "agents", "wiki-lint.md"),
+              encoding="utf-8") as f:
+        agent = f.read()
+    unmet = _unmet(
+        ("the lint skill lists mark-format: among the captured checks",
+         "mark-format:" in _step_one_section(body)),
+        ("the lint agent interprets mark-format:", "mark-format:" in agent),
+    )
+    assert not unmet, (
+        f"the mark-format line must reach the reader of the lint report; unmet: {unmet}")
+
+
+def test_schema_names_both_confirmations_that_write_mode_does_not_switch():
+    with open(os.path.join(_PKG_ROOT, "templates", "SCHEMA.md"),
+              encoding="utf-8") as f:
+        template = f.read()
+    start = template.find("6. `write_mode` controls")
+    paragraph = _flat(template[start:].split("\n\n", 1)[0]) if start >= 0 else ""
+    unmet = _unmet(
+        ("keeps the write_mode confirmation item", start >= 0),
+        *((f"the item says {needle!r}", needle in paragraph)
+          for needle in ("Two confirmations do not depend on",
+                         "/wiki-file --whole-session",
+                         "always shows its page preview before Stage2",
+                         "Trigger (2)")),
+    )
+    assert not unmet, (
+        "write_mode alone does not decide every confirmation, and the schema "
+        f"must name the two it does not switch; unmet: {unmet}")
