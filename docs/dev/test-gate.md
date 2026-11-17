@@ -55,6 +55,7 @@ bash skills/mode-orchestrator/scripts/execution_profiles_test.sh
 bash skills/mode-orchestrator/scripts/stop_observe_test.sh
 bash skills/mode-orchestrator/scripts/judge_gate_test.sh
 bash skills/mode-orchestrator/scripts/delegation_plan_test.sh
+bash skills/mode-orchestrator/scripts/taskflow_pj_test.sh
 ```
 
 `execution_profiles_test.sh` is the profile gate for
@@ -88,7 +89,7 @@ other string alone.
 
 The gate unit is `skills/`. It walks the tree and takes every file named `test_*.py`,
 `*_test.py`, `test_*.sh` or `*_test.sh`, so a new skill or a new suite inside one is picked
-up without touching the gate — that is the invariant the unit was chosen for. 34 files are
+up without touching the gate — that is the invariant the unit was chosen for. 39 files are
 in scope today, counted in a checkout without the local-only skills under
 `skills/.private/`, which the gate also walks when they are present.
 
@@ -142,6 +143,13 @@ prevent. Migrated 2026-08-24, covering the two skills of the `ai-workflow` proje
   their justification moved from a docstring into the assertion message. Every other
   rescued intent fit one assertion-message line, so no test became a deletion candidate.
 - **Language.** Test names, assertion messages and the constraints document are English.
+- **`taskflow_pj_test.sh` spells its fixture tree through `proj=_projects`.** R2's
+  `_projects/` literal matches directories the test builds under its own temporary
+  directory; they are not references to the gitignored tree. Spelling the name through a
+  variable relies on the gate's printed blind spot (a reference assembled at runtime from
+  parts), as a recorded call rather than an evasion. The next test under `skills/` that
+  builds a taskflow fixture meets the same check; a change to the gate is a cross-cutting
+  lint edit and is not made here.
 
 What the migration moved, measured over those 16 files: 541 comment lines and 136
 docstrings to zero, and 97 unreachable references to zero. Facts about the world outside

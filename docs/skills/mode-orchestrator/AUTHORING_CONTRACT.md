@@ -16,6 +16,7 @@ Because both facets live in one skill and Pi loads it via a symlink into `~/.pi/
 - A change scoped to one harness reference (e.g. a Claude Code watchdog fix) needs no edit to the other — but state that scoping decision, don't leave it implicit.
 - Re-run `scripts/watchdog_test.sh`, `scripts/deny_scan_test.sh`, `scripts/pi_reply_test.sh` and `scripts/delegation_plan_test.sh` after touching any of those scripts; all four are self-contained (they build their own fake session logs, ledgers and records, or read committed fixtures) so this costs nothing to skip accidentally — don't. `pi_reply_test.sh` additionally guards a Pi-side contract: its `fixtures/*.jsonl` are carved from a real `pi -p --mode json` stream, so if a pi version bump changes that stream's shape, re-carve the fixtures from a fresh capture rather than editing them to match the extractor.
 - Re-run `scripts/delegation_plan_test.sh` after changing `scripts/delegation_plan.js` or `references/delegation-contract.md`. It validates the v2 ledger structures, source priority, approval bindings, launch agreement and the audit rules through positive fixtures and one-edge mutation controls. It proves data integrity only; host evidence and approval authenticity stay outside any mechanical gate here.
+- Re-run `scripts/taskflow_pj_test.sh` after changing `scripts/taskflow_pj.js`, or the command line or output fields that `references/taskflow-pj.md` documents for it. It builds its project tree in a temporary directory and pins the root walk, the name class (including the reserved `none`), the `index.md` check, the output lines and the exit codes. It does not carry the three mutation controls run when the script was written; they were applied by hand. It cannot see whether the orchestrator calls the script and obeys its exit, nor whether the walk still matches taskflow's own root rule — that rule lives in another plugin, and the families registry's taskflow section tracks it (see "Taskflow project context" below).
 - Run `scripts/execution_profiles_test.sh` after changing it or `references/execution-profiles.md`. It validates the profile's **shape**, not its content — bound models are freely editable — via one-edge mutation controls on: the title line, blank-line positions, the exact header, the exact divider, exactly three effort rows in order `basic`/`pro`/`ultra`, exactly four columns, each CC/Pi model cell being a single bare token (no comma, no whitespace), the absence of a `provider`/`vendor`/`thinking`/`candidate` field, and the no-fallback rule being present and terminal. **Abandoned, not replaced**: a CC/Pi cell swap and a wrong-but-well-formed model name in a cell are both unpinnable now that cell values are freely bound; no mechanical successor exists, and that class is covered by review only.
 - Re-run `scripts/stop_observe_test.sh` and `scripts/judge_gate_test.sh` after touching `stop_observe.js`, `judge_gate.js` or a helper they load (`gate_util.js`, `proc_identity.js`, `cc_transcripts.js`). Both build their own fake session logs and records; `stop_observe_test.sh` also starts real processes on Windows and kills them on exit, and reports how many cases it skipped elsewhere. Neither can show how soon Claude Code stops writing a transcript after `TaskStop`: that stays unverified until a real run measures it.
 - For adaptive routing changes to the v1 (`adaptive-effort-v1`) path, run the external evidence checker's `--self-test` from its evidence tree before accepting E2E evidence. The checker (`model_audit.py`) lives in an untracked evidence tree outside this repository; tracked files carry no machine path, so its location is recorded in the maintainers' project notes. Its registered real-child artifacts and one-edge mutations cover adaptive/legacy selection, profile capture, planned/actual override separation, keyed command/raw/session/child correlation, dynamic lineage, and provider identity; its amendment checks exist in code but no registered fixture exercises them. Measured 2026-11-05: self-test 22/22. The tracked runtime does not load this checker; do not replace the registry with a temporary script.
@@ -35,8 +36,8 @@ A fresh `pi -p --mode json` capture is a recording of a real session on a real m
 ## Test knowledge gate
 
 `scripts/watchdog_test.sh`, `scripts/deny_scan_test.sh`, `scripts/pi_reply_test.sh`,
-`scripts/stop_observe_test.sh`, `scripts/judge_gate_test.sh` and
-`scripts/delegation_plan_test.sh` carry no comments — they are read by agents that hold only this checkout, and prose no run ever
+`scripts/stop_observe_test.sh`, `scripts/judge_gate_test.sh`,
+`scripts/delegation_plan_test.sh` and `scripts/taskflow_pj_test.sh` carry no comments — they are read by agents that hold only this checkout, and prose no run ever
 prints reads to them as fact. The two rules, the directive allowlist and the migration
 record live in [`docs/dev/test-gate.md`](../../dev/test-gate.md); do not restate them here.
 
@@ -52,8 +53,8 @@ What an editor of this skill has to do:
 - What a case asserts belongs in the name it is registered under (`expect "…"`,
   `check "…"`), which the run prints; the watchdog suite's threshold cases are the worked
   example.
-- `deny_scan.sh`, `watchdog.sh`, `pi_reply.js`, `stop_observe.js`, `judge_gate.js` and the
-  helpers they load are runtime scripts, not test files, and the gate does not read them.
+- `deny_scan.sh`, `watchdog.sh`, `pi_reply.js`, `stop_observe.js`, `judge_gate.js`,
+  `taskflow_pj.js` and the helpers they load are runtime scripts, not test files, and the gate does not read them.
 
 ## Relationship to xml-wf
 
@@ -109,6 +110,28 @@ When editing the tier vocabulary, the approved-candidates-per-layer lists, or th
 ## Mode prompt fragments
 
 `modes/` is a snapshot of the `role-mode` plugin's canonical mode bodies (`plugins/role-mode/prompts/modes/`), synced manually and currently text-identical to canonical (EOL differs only). Its propagation obligations, sync procedure, and drift detection are owned by the `generate-sibling-handoff` skill's registry (`references/families.md`, `role-mode` family) — see that registry before touching `modes/`, and do not duplicate its content here.
+
+## Taskflow project context (optional; a taskflow consumer)
+
+`references/taskflow-pj.md` and `scripts/taskflow_pj.js` (`taskflow_pj_test.sh`) hold everything this skill knows about taskflow. `SKILL.md` names taskflow only through those two file names, and reads the reference only when the invoking turn's `[Progress Session]` header has a non-empty `current_project=`, a step carries `(pj: NAME)` with a name other than `none`, or the invocation names a project for a step. Keep it that way: a taskflow rule written into `SKILL.md` reaches every run, with or without a project.
+
+What this skill depends on in taskflow (no test here fails when any of it changes):
+
+- the root rule of `plugins/taskflow/hooks/touched_capture.py::_find_state_root` (the nearest directory, `<ws>` or an ancestor, holding a `_projects/_state` directory), which `taskflow_pj.js` reimplements without the hooks' fallback to the cwd;
+- the `current_project=` field of the `[Progress Session]` header that `session_init.py` prints, which the orchestrator reads as the session project (empty means none);
+- taskflow's `pj:` name class `[\w-]+` and the meaning of `pj:none`, which give the resolver its name class and make `none` reserved;
+- the layout `_projects/<name>/index.md` and `rules.md`;
+- taskflow's instructions to pass project tags and rule text on to subagents (`plugins/taskflow/prompts/project_routing.md`, "Propagation to child sessions" and "Subagent propagation"), which the closed-list sentence of `SKILL.md` "Injection assembly" outranks on a turn of this skill.
+
+The `generate-sibling-handoff` registry (`references/families.md`, **taskflow** family, mode-orchestrator row) owns the trigger and the follow for a change to any of these. Consult it before landing a taskflow change, and do not duplicate its content here.
+
+Why each condition the feature adds is kept (see "Prompt conditions are a cost"):
+
+- **The project block.** Observed failure: children did not receive the project's rules. A `pj:` tag in a child prompt starts no hook in the child. On Claude Code, 2801 subagent transcripts had 0 `UserPromptSubmit` injections, including the 317 whose first message carried a `pj:` tag in its first 500 characters. On Pi, the 545 of 766 children of this skill that carried one had 0 `taskflow-context` messages, because a child gets the `child-ledger` extension set. Measured 2026-11-16 from session logs; counts recorded in the maintainers' project notes.
+- **The sentence that the assembled prompt carries the "Injection assembly" list and nothing else** (naming project tags and project rules). Observed failure: in those 766 Pi children, 545 carried a propagated `pj:` tag in their first 500 characters although the assembly list is fixed. taskflow's own prompt asks for tags and rule text to be passed to subagents; on a turn of this skill, this sentence outranks that instruction.
+- **The block's limit on writes under `_projects/<name>/`.** No observed failure. It is kept for two reasons that a call's result cannot replace. First, a `rules.md` may tell its reader to update the project's records. Second, a child's tool-time hooks fire on Claude Code (measured 2026-11-16), which the design reads as the child's writes entering the parent session's taskflow ledger. That attribution stays unverified until a run measures it.
+- **The block's statement that nothing in those files authorizes an irreversible or outward-facing effect.** No observed failure. The every-turn irreversible-effect clause lets "a rule in force" permit such an effect, and without this line a `rules.md` instruction such as "push after each commit" reads as one.
+- **Recording a mid-run change of the session project** (the orchestrator's own duty, not the child prompt). No observed failure, and the trigger is inference: a reply quoted back into the parent session can carry a bare `pj:` tag, which taskflow acts on there. The plan stays fixed, so the change goes into the run index prose and the final summary instead of passing unseen.
 
 ## Measuring a prompt change on the Pi facet — a git worktree is not the lever
 

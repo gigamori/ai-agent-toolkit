@@ -41,10 +41,12 @@ apply to it.
 ## Binding and precedence
 
 A numbered todolist step may carry at most one `(model: VALUE)`, one
-`(effort: basic|pro|ultra)`, and one `(workflow-step: ID)` anywhere on its first
+`(effort: basic|pro|ultra)`, one `(workflow-step: ID)`, and one `(pj: NAME|none)`
+(its taskflow project; see `USER_GUIDE.md`) anywhere on its first
 physical line after the ordinal. Metadata on continuation lines is ordinary task
 text. Empty values, duplicate keys, invalid effort, an ID absent from the
-active workflow, and duplicate workflow row IDs are setup faults. Recognized metadata is removed before the
+active workflow, duplicate workflow row IDs, and a project that cannot be
+resolved are setup faults. Recognized metadata is removed before the
 instruction is classified and applies to every turn split from that numbered step.
 
 A workflow effort pin applies only when exactly one row's `id` is named by

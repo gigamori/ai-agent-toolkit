@@ -313,8 +313,10 @@ still runs (its judge, its re-run), and stop with `needs-human`.
 ## Out-of-scope note
 
 The delegation-plan validator `scripts/delegation_plan.js`
-(`delegation_plan_test.sh`) is the one further helper the skill carries; it
-checks the v2 ledger, a planned call and the audit trail on data only. The
+(`delegation_plan_test.sh`) and, for a run with a project, the project
+resolver `scripts/taskflow_pj.js` (`taskflow_pj_test.sh`,
+`references/taskflow-pj.md`) are the further helpers the skill carries; the
+validator checks the v2 ledger, a planned call and the audit trail on data only. The
 rest of this note covers the P2/denial/restart helpers, each with its test:
 `scripts/watchdog.sh` (`watchdog_test.sh`), `scripts/deny_scan.sh`
 (`deny_scan_test.sh`), and the

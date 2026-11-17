@@ -63,8 +63,10 @@ orchestrator はどのターンを委譲する前にも、その経路が利用�
 
 番号付き todolist の各ステップには、ordinal の後の最初の物理行のどこかに
 `(model: VALUE)` を最大1つ、`(effort: basic|pro|ultra)` を最大1つ、
-`(workflow-step: ID)` を最大1つ置ける。継続行は task text である。空の値、
-重複キー、不正な effort、active workflow に無い ID、または active workflow 内の重複 ID は、承認または delegation の前に
+`(workflow-step: ID)` を最大1つ、`(pj: NAME|none)` を最大1つ（後述の
+「taskflow プロジェクト対応（任意）」を参照）置ける。継続行は task text である。空の値、
+重複キー、不正な effort、active workflow に無い ID、active workflow 内の重複 ID、
+または解決できない project は、承認または delegation の前に
 run を `blocked` にする。認識された metadata は残りの instruction を分類する前に除去し、
 そのステップから分割された全ターンへコピーする。分割した責務ごとに異なる明示値が必要なら、
 番号付きステップを分ける。
@@ -98,6 +100,29 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 plan はターンごとの確認なしで走る。実行時に自然言語・略称・別名・接頭辞・系列から
 新たに解決した model は、適用範囲と解決先の明示的承認を常に必要とする — headless なら
 run は開始前に停止し、解決内容を見せる。
+
+## taskflow プロジェクト対応（任意）
+
+taskflow plugin を使っている場合、各ターンに taskflow プロジェクトの rules を守らせられる。project を持つターンのプロンプトには block が1つ付き、subagent に `_projects/<name>/index.md` と `_projects/<name>/rules.md` を絶対パスで示す（project に `rules.md` が無ければ `index.md` だけ）。block は subagent に、その rules に従うこと、衝突する箇所ではこのプロンプトの mode ルールと返答契約が優先することを伝える。あわせて、これらのファイルのどの記述も不可逆・外向きの作用を許可しないこと、`_projects/<name>/` の下にはステップが求めるものしか書かないこと（tasks・progress・notes は orchestration を動かすセッションが持つ）も伝える。project-notes は渡さない。セッションもどのステップも project を名指ししない run は、以前とまったく同じに動く。
+
+ターンの project は、次のうち最初に当てはまるもの:
+
+1. 起動時にそのステップについて指示した内容。
+2. ステップの最初の物理行に、他の metadata と並べて書いた `(pj: NAME)` または `(pj: none)`。`none` は、セッションに project があってもそのステップには project を適用しない指定。
+3. セッションの project: スキルを起動したターンの `[Progress Session]` ヘッダにある `current_project=`。それより前のターンのヘッダは数えない。
+4. どれにも当てはまらなければ project なし。
+
+run が挿入するターン（debug・re-execute・decision）は、起点ターンの project を引き継ぐ。各ターンの project は plan を作るときに確定する。plan はターンごとに project とその出所（`invocation`・`step`・`session`・`default`）を示し、run index には JSONL block の上に `taskflow-pj:` で始まる散文行が入る。run の途中でセッションの project が変わっても plan は変わらない。run はその変化を index と最後のまとめに記す。ターンの project を変えたいときは plan の変更（amendment）を依頼する。
+
+project は名前だけで指定する。使える文字は文字・数字・`_`・`-` で、taskflow の `pj:` と同じ。パスや別の workspace の project は受け付けない。project は、セッションを起動したディレクトリから求めた taskflow の root（そのディレクトリ自身か祖先のうち、`_projects/_state` を持つ最も近いもの）の下にある必要がある。
+
+taskflow も起動時のプロンプトを読むので、そこでの書き方には注意が要る:
+
+- 素の `pj:none` を書くと、taskflow がセッションの project を外す。run にはセッションの project が無くなり、project を名指ししたステップだけが project を持つ。
+- 素の `pj:foo` を書くと、taskflow がセッションを `foo` に切り替える。自分の値を持たないターンはすべて `foo` になる。
+- セッションに触れずに1つのステップへ project を指定するには、`(pj: foo)` か、バッククォートで囲んだ `` `pj:foo` `` と書く。taskflow はどちらも無視する。
+
+project を解決できないとき — セッションのディレクトリかその祖先に taskflow の root が無い、名前に他の文字が入っている、`_projects/<name>/index.md` が無い — は、plan 承認の前に理由を示して run を `blocked` で止める。あなたが名指しした project でも、セッション由来の project でも同じで、project なしで続けることはしない。空の、または重複した `(pj: …)` は他の metadata と同じく block する。解決には `node` で `scripts/taskflow_pj.js` を実行する。
 
 ## Failure リカバリループ
 

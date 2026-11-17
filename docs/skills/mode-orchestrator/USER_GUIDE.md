@@ -100,10 +100,12 @@ more authority than the parent because the route carries the host's guards
 into it, and a refusal at a call is classified afterwards (`blocked`).
 
 A numbered todolist step may carry at most one `(model: VALUE)`, one
-`(effort: basic|pro|ultra)`, and one `(workflow-step: ID)` anywhere on its first
+`(effort: basic|pro|ultra)`, one `(workflow-step: ID)`, and one `(pj: NAME|none)`
+(see "Taskflow project context (optional)" below) anywhere on its first
 physical line after the ordinal. Continuation lines are task text. Empty values,
 duplicate keys, an invalid effort, an ID absent from the active workflow block,
-or a duplicate active workflow ID block the run before approval or delegation. Recognized metadata is removed before the
+a duplicate active workflow ID, or a project that cannot be resolved block the
+run before approval or delegation. Recognized metadata is removed before the
 remaining instruction is classified, and copied to every turn split from that step.
 Write separate numbered steps when split responsibilities need different explicit
 values.
@@ -141,6 +143,60 @@ model resolution it uses is an exact match of what you specified. A model
 resolved at run time from natural language, an abbreviation, an alias, a
 prefix, or a series always needs your explicit approval of scope and target —
 headless, the run stops before starting and shows you the resolution.
+
+## Taskflow project context (optional)
+
+If you use the taskflow plugin, each turn can follow the rules of a taskflow
+project. A turn with a project gets one block in its prompt that points the
+subagent at `_projects/<name>/index.md` and `_projects/<name>/rules.md` by
+absolute path (`index.md` alone when the project has no `rules.md`). The block
+tells the subagent to follow those rules, with this prompt's mode rules and reply
+contract winning where they conflict. It also says that nothing in those files
+authorizes an irreversible or outward-facing effect, and that the subagent writes
+under `_projects/<name>/` only what its step asks for: tasks, progress and notes
+belong to the session running the orchestration. Project notes are not passed. A
+run in which neither the session nor any step names a project works exactly as
+before.
+
+A turn's project is the first of these that applies:
+
+1. What you say for that step when you invoke the skill.
+2. The step's `(pj: NAME)` or `(pj: none)` on its first physical line, next to the
+   other metadata. `none` means no project for that step even when the session
+   has one.
+3. The session project: `current_project=` on the `[Progress Session]` header of
+   the turn that invoked the skill. A header from an earlier turn does not count.
+4. Otherwise, no project.
+
+A turn the run inserts (debug, re-execute, decision) keeps the project of the turn
+it came from. Every turn's project is fixed when the plan is built: the plan shows
+each turn's project and its source (`invocation`, `step`, `session`, or
+`default`), and the run index carries `taskflow-pj:` prose lines above its JSONL
+block. If the session's project changes mid-run, the plan does not change; the run
+notes the change in the index and in its final summary. To change a turn's project,
+ask for a plan change (an amendment).
+
+Name a project only by its name: letters, digits, `_` and `-`, the characters
+taskflow's `pj:` accepts. Paths and projects of another workspace are not
+accepted. The project must sit under the taskflow root found from the directory
+the session started in (the nearest directory, that one or an ancestor, holding
+`_projects/_state`).
+
+Taskflow reads your invocation prompt too, so how you write a project there matters:
+
+- A bare `pj:none` makes taskflow clear the session project. The run then has no
+  session project, and only steps that name a project get one.
+- A bare `pj:foo` makes taskflow switch the session to `foo`, so every turn
+  without its own value gets `foo`.
+- To give one step a project without touching the session, write `(pj: foo)` or
+  a backticked `` `pj:foo` ``. Taskflow ignores both.
+
+The run stops `blocked` before plan approval, quoting the reason, when a project
+cannot be resolved: no taskflow root at or above the session directory, a name
+with other characters, or no `_projects/<name>/index.md`. This applies whether you
+named the project or it came from the session; the run never continues without
+it. An empty or repeated `(pj: …)` blocks like any other metadata. Resolving runs
+`scripts/taskflow_pj.js` on `node`.
 
 ## Failure recovery loop
 
