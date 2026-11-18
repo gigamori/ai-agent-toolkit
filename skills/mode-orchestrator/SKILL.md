@@ -5,6 +5,8 @@ description: "Read a document that holds a todolist (a list of instructions) plu
 
 # Mode Orchestrator
 
+When the turn that invoked this skill carries a `[Progress Session]` header with a non-empty `current_project=`, or a step or the invocation names a project, read `references/taskflow-pj.md` first.
+
 ## Overview
 
 Takes a document that contains a todolist (a list of instructions) and related context. For each step it generates a role-mode-tagged prompt (picks the mode, optionally a role) and runs it as a separate, isolated turn — delegated per the harness's own method (see Step -1). One mode — and at most one role — per turn; modes and roles are never mixed within a single turn. Only autonomous modes are executed; interactive modes are surfaced as suggestions, not run.
@@ -91,8 +93,6 @@ The mode rules are bundled in this skill's `modes/` directory: `_meta.md` (role-
 ## Metadata, splitting, and model decision
 
 For each numbered todolist step, parse at most one `(model: VALUE)`, `(effort: VALUE)`, `(workflow-step: ID)`, and `(pj: NAME|none)` anywhere on its first physical line after the ordinal. Continuation lines are task text. Empty values, duplicate keys, an effort outside `basic|pro|ultra`, a `model:` value drawn from `basic|pro|ultra`, an unknown workflow id, a duplicate active workflow id, or a project `references/taskflow-pj.md` cannot resolve are `blocked` before plan approval. A blocked tier-shaped `model:` value names `(effort: VALUE)` as the intended key. Remove metadata before classification.
-
-**Project context is optional.** Before building the turn plan, read `references/taskflow-pj.md` and follow it when the turn that invoked this skill carries a `[Progress Session]` header with a non-empty `current_project=`, when a step carries `(pj: NAME)` with a name other than `none`, or when the invocation names a project for a step. Otherwise no turn has a project, and that file is not read.
 
 Split the remaining instruction first, on changes to mode, role, authority, deliverable, or an explicitly different model requirement—not files/tool calls. One metadata-bearing step may create several turns; its explicit model, effort, or workflow binding applies to every one. Separate numbered steps are required for different explicit values.
 

@@ -143,10 +143,11 @@ prevent. Migrated 2026-08-24, covering the two skills of the `ai-workflow` proje
   their justification moved from a docstring into the assertion message. Every other
   rescued intent fit one assertion-message line, so no test became a deletion candidate.
 - **Language.** Test names, assertion messages and the constraints document are English.
-- **`taskflow_pj_test.sh` spells its fixture tree through `proj=_projects`.** R2's
-  `_projects/` literal matches directories the test builds under its own temporary
-  directory; they are not references to the gitignored tree. Spelling the name through a
-  variable relies on the gate's printed blind spot (a reference assembled at runtime from
+- **`taskflow_pj_test.sh` spells its fixture trees through `proj=_projects` and
+  `runs_rel=tmp/runs`.** R2's `_projects/` and `tmp/runs/` literals match directories
+  the test builds under its own temporary directory; they are not references to the
+  gitignored trees. Spelling the names through variables relies on the gate's printed
+  blind spot (a reference assembled at runtime from
   parts), as a recorded call rather than an evasion. The next test under `skills/` that
   builds a taskflow fixture meets the same check; a change to the gate is a cross-cutting
   lint edit and is not made here.

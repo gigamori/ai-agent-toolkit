@@ -198,6 +198,51 @@ named the project or it came from the session; the run never continues without
 it. An empty or repeated `(pj: …)` blocks like any other metadata. Resolving runs
 `scripts/taskflow_pj.js` on `node`.
 
+A project's rules reach each turn's work, its deliverable included, through the
+block. They do not reach the records the run itself writes in its run directory
+(`index.md`, the evidence files, the file in which it transcribes your answer to
+a decision request): a rule that asks for something to be added to what you
+write — a line, a word, a header, a key — is not applied to them, they keep the
+skill's own format, and the run asks for no exemption. A rule that limits what
+may be written still holds; if it forbids something a record must contain, the
+run stops `needs-human` and names the rule and the record.
+
+### Running the session's task without a document
+
+When you invoke the skill with no input document and no todolist in the
+invocation, and the invoking turn's `[Progress Session]` header has a non-empty
+`current_project=`, the run takes its todolist from the `## Next Steps` section
+of the task this session is working on. Flags and free text are not a document;
+free text can still narrow the items. Without that header, such an invocation is
+rejected at the Step 0 gate as before.
+
+- **Which task.** Among the task files in the project's three status folders,
+  the one whose `@log` holds the newest line tagged with this session's id
+  (`[s:<sid>]`, the `sid=` of the header). Times are compared as instants, so
+  lines written with different offsets compare correctly. The run never picks a
+  task by looking at `1_in_progress` alone.
+- **When it stops.** No task file has such a line (a task you have only just
+  started may not have one yet); two task files share the newest time (two tasks
+  updated in the same round get the same time); the newest one is not in
+  `1_in_progress` — a newer link in `0_todo` or `2_done` is never passed over for
+  an older task in progress; or the task file the run chose has no
+  `## Next Steps` section. The run quotes the reason. A section with no list
+  item is rejected as at the Step 0 gate.
+- **The steps.** Each top-level list item of the section is one step, with its
+  indented lines. The task file is the run's input document, and every turn gets
+  its path; the step metadata rules apply unchanged. The run directory's slug is
+  the task file's name without its leading date.
+- **Already run.** The plan shows the task file and the time of its newest link.
+  If a run index already records the same task file with the same Next Steps
+  (same sha256), the plan says so and names that run. Under `--auto` the run
+  stops there instead, as `needs-human`, since nobody would see the warning;
+  otherwise `--auto` works as usual. A run records this (a `taskflow-task:` prose
+  line above its JSONL block) only once its plan is approved, so a run you
+  stopped at the presented plan does not count, and neither does a run you
+  started by passing the task file as a document.
+- The run never writes to the task file. Finding the task runs
+  `scripts/taskflow_pj.js --next-steps` on `node`.
+
 ## Failure recovery loop
 
 When an `execute` turn runs a planned check (e.g. a test) that fails and the
