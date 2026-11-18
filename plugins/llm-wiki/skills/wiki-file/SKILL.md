@@ -1,6 +1,6 @@
 ---
 name: wiki-file
-description: File the latest exchange of the conversation you are having right now into the active wiki — by default the last 1 exchange, `--last=<N>` for the last N, or `--whole-session` for every turn not filed yet, whose proposed pages are shown for your approval before anything is written. What gets written is distilled to its final state (approved decisions, verified findings and dated events, never the progress of the work). Runs the same 2-stage extract→apply core as /wiki-ingest-docs. Fixes the source to the RUNNING session id, `--kind=fe_b_prime`, and `--cutoff=last-user` (the invocation itself is an instruction, not payload); free text after the command NARROWS what is recorded (with `--whole-session`, also which turns are filed). For a 3rd-party document use `/wiki-ingest-docs`; for OTHER sessions' logs use `/wiki-ingest-sessions`. Explicit write-bearing skill (hook-independent). Usage `/wiki-file [--last=<N> | --whole-session] [--root <path>] [narrowing text]`.
+description: File the latest exchange of the conversation you are having right now into the active wiki — by default the last 1 exchange, `--last=<N>` for the last N, or `--whole-session` for every turn not filed yet, whose proposed pages are shown for your approval before anything is written. What gets written is articles about the subjects the conversation dealt with (approved decisions, checked findings and dated events; what is left to do or still open is not written). Runs the same 2-stage extract→apply core as /wiki-ingest-docs. Fixes the source to the RUNNING session id, `--kind=fe_b_prime`, and `--cutoff=last-user` (the invocation itself is an instruction, not payload); free text after the command NARROWS what is recorded (with `--whole-session`, also which turns are filed). For a 3rd-party document use `/wiki-ingest-docs`; for OTHER sessions' logs use `/wiki-ingest-sessions`. Explicit write-bearing skill (hook-independent). Usage `/wiki-file [--last=<N> | --whole-session] [--root <path>] [narrowing text]`.
 disable-model-invocation: true
 allowed-tools: Bash(uv run --script *), Agent, AskUserQuestion, Write
 ---
@@ -209,6 +209,8 @@ anything after the cutoff that is still worth keeping.
 Do NOT pass `--doc_type`: the FE-B' code floor pins `doc_type: transcript`.
 
 From the printed JSON capture: `declaration`, `raw_rel_path`, `stage1_blob_path`,
+`catalog_path` (the absolute path of the list of the pages that already exist and that
+Stage1 can update; `begin` writes it next to the Stage1 blob),
 `origin` (always `fe_b_prime` here), `doc_type` (always `transcript`), `max_count`,
 `max_bytes`, `apply_fanout_k`, `dedup_noop`, `ledger_skipped`, `redaction_flags`.
 
@@ -257,21 +259,21 @@ has **no write tool** (`tools: Read`).
 
 Instruct it to Read the raw artifact at `$WIKI_ROOT/<raw_rel_path>` — the projected
 transcript. Pass `doc_type=transcript` and instruct it to honor the pinned type and
-skip classification (the FE-B' code floor). Pass the user's narrowing text, if any, as
+skip classification (the FE-B' code floor). Pass `catalog_path` from `begin`'s JSON too.
+Pass the user's narrowing text, if any, as
 CONTEXT for what matters in this conversation — it reaches the stages through
 `$ARGUMENTS`, a channel independent of the transcript, which is why Step 1's cutoff
 loses nothing. It tells Stage1 what matters; it does not override Stage1's distillation
 rules.
-
-The filing is distilled to its final state: Stage1 records approved decisions, verified
-findings, dated events in the subject and an alternative that lost to an approved decision,
-and never the progress of the work. It may return an empty proposal, which is a valid answer.
 
 **Tier (#2).** `origin` is `fe_b_prime`, so instruct Stage1 to propose every affected
 page's `rel_path` under `wiki/derived/…` (the DERIVED tier). The driver enforces this in
 code — `plan-fanout` rejects a proposal whose touched pages leave `wiki/derived/`, and
 the Stage2 write gate (D20) admits only that prefix — so proposing the correct tier is
 load-bearing, not cosmetic.
+
+End the instruction to Stage1 with this sentence: "Before returning, reread each proposed
+line as a reader who has not seen this conversation."
 
 Stage1 returns a single JSON object — `{"touched": [rel_path, …], "edits": [{rel_path,
 op, title, summary, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3
@@ -439,8 +441,8 @@ append) and the single `commit`.
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled back and released the lock —
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 mismatch), `mark_format` (a mark at the head of a page line has a
-  date, target or order that cannot be read: report it, do not work around it and do not
+  `cluster_pageset` (an F2 mismatch), `history_dropped` (a page update drops a line that starts
+  with a date from the existing page: report it, do not work around it and do not
   retry automatically; no turn is owned, so the same command can be run again), or
   `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target —
   for this origin, anything outside `wiki/derived/`).

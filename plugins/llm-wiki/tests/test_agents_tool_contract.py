@@ -53,7 +53,6 @@ _FLOOR_SURFACES = (
     ("agents", "wiki-lint.md"),
     ("llmwiki", "ingest", "transcript_floor.py"),
 )
-_CLOSED_MARK_WORDS = ("不採用", "置換済み", "実施", "確認")
 
 
 def _read(*parts):
@@ -86,22 +85,192 @@ def _transcript_profile(template):
     return lines[start], preserve
 
 
-def test_transcript_distillation_is_plugin_owned_and_names_the_facets_it_replaces():
-    entry, preserve = _transcript_profile(_read("templates", "SCHEMA.md"))
-    _, body = _load_agent_md("wiki-ingest-extract.md")
+_TRANSCRIPT_HEADING = r"^## Transcript: write the wiki's articles \(plugin-owned\)"
+_ABOLISHED_MARK_WORDS = ("[不採用]", "[置換済み", "[実施", "[確認")
+_OLD_RULE_PHRASES = ("nothing else", "one item per line", "Never record",
+                     "Record four kinds", "Decide every item by one question",
+                     "Search results on the docs site", "Rank by page views")
+_STAGE1_SECTION_PHRASES = (
+    ("it replaces the wiki entry with its facet list",
+     "It replaces the wiki SCHEMA.md `transcript` entry, including its facet list "
+     "and its rule for unapproved claims."),
+    ("the editor frame", "You are the editor of this wiki."),
+    ("the reader who has not read the conversation",
+     "someone who has not read the conversation"),
+    ("every line stays true when read later",
+     "still true when someone reads it later"),
+    ("every line reads correctly on its own", "reads correctly on its own"),
+    ("a statement of now carries the date it rests on",
+     "in the present tense with the date it rests on"),
+    ("an event is a dated bullet line in the past tense",
+     "`- YYYY-MM-DD: `, in the past tense"),
+    ("an alternative not adopted is said to be so",
+     "An alternative that was considered and not adopted is said to be so"),
+    ("what stops being true goes to the task tracker",
+     "belongs in the project's task tracker"),
+    ("dates come from the turn heading",
+     "`## Turn n [YYYY-MM-DD hh:mm:ss]` (UTC)"),
+    ("the fixed conditions are introduced",
+     "These hold whatever the content seems to call for:"),
+    ("approval needs an explicit affirmative",
+     "A proposal is a decision only when the deciding speaker approved it with an "
+     "explicit affirmative."),
+    ("silence is not approval",
+     "Silence or the absence of objection is not approval."),
+    ("no page about the conversation itself",
+     "Make no page about the conversation itself"),
+    ("the source path is stated on every page",
+     "State the `raw_rel_path` of the source in plain prose on every page you "
+     "write or update."),
+    ("links go only to the catalog or touched",
+     "Link `[[page-name]]` only to a page in the catalog or in this proposal's "
+     "`touched`."),
+    ("a narrowing sentence limits what is written",
+     "write only what concerns it"),
+    ("an empty proposal is allowed once",
+     "return `\"touched\": []` and `\"edits\": []`"),
+)
+
+
+def test_template_transcript_entry_mirrors_the_stage1_section_and_the_schema_has_no_marks():
+    template = _read("templates", "SCHEMA.md")
+    entry, preserve = _transcript_profile(template)
     unmet = _unmet(
         *((f"the template preserve list drops `{facet}`", facet not in preserve)
           for facet in _REPLACED_FACETS),
-        ("Stage1 says its rules replace the wiki entry",
-         "These rules replace the wiki SCHEMA.md" in _flat(body)),
-        *((f"Stage1 names `{facet}` in backticks", f"`{facet}`" in body)
-          for facet in (*_REPLACED_FACETS, "artifacts", "corrections")),
-        ("the template entry points at the Stage1 rules",
+        ("the template entry names the Stage1 file",
          "agents/wiki-ingest-extract.md" in entry),
+        ("the template entry names the Stage1 section by its heading",
+         "Transcript: write the wiki's articles" in entry),
+        ("the template entry says it mirrors that section", "mirrors" in entry),
+        ("the template has no item-marks section",
+         not re.search(r"^## \d+\. Item marks", template, re.MULTILINE)),
+        *((f"the template names no abolished mark word {word}", word not in template)
+          for word in _ABOLISHED_MARK_WORDS),
     )
     assert not unmet, (
-        "an older wiki SCHEMA.md still lists these facets, so Stage1 must name "
-        f"each one as not applied; unmet: {unmet}")
+        "an older wiki SCHEMA.md still lists the replaced facets, so the template "
+        "entry must follow the Stage1 section and the closed mark set must be "
+        f"gone; unmet: {unmet}")
+
+
+def test_stage1_transcript_section_writes_articles_for_a_reader_and_keeps_four_fixed_conditions():
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    section = _section(body, _TRANSCRIPT_HEADING)
+    unmet = _unmet(
+        ("the article section exists", bool(section)),
+        ("the old section heading is gone", "Transcript distillation" not in body),
+        *((f"the section has: {label}", phrase in section)
+          for label, phrase in _STAGE1_SECTION_PHRASES),
+        *((f"the section no longer says {phrase!r}", phrase not in section)
+          for phrase in _OLD_RULE_PHRASES),
+        *((f"Stage1 names no abolished mark word {word}", word not in body)
+          for word in _ABOLISHED_MARK_WORDS),
+    )
+    assert not unmet, (
+        "the section conditions the model as the editor of articles for a reader "
+        "and keeps only the four conditions that must win over the content; a "
+        f"closed item list or a mark word drags the old frame back; unmet: {unmet}")
+
+
+def test_stage1_input_lists_catalog_path_and_names_the_section_that_replaces_the_wiki_entry():
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    inputs = _section(body, r"^## Input")
+    unmet = _unmet(
+        ("the Input list exists", bool(inputs)),
+        ("Input lists catalog_path", "`catalog_path`" in inputs),
+        ("Input names the replacing section by its new heading",
+         'section "Transcript: write the wiki\'s articles"' in inputs),
+    )
+    assert not unmet, (
+        "Stage1 reads the existing pages from catalog_path and must find the "
+        f"section that replaces the wiki's transcript entry; unmet: {unmet}")
+
+
+def test_stage1_step_two_opens_with_the_existing_article_paragraph_for_every_doc_type():
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    step_two = _section(body, r"^## Step 2")
+    opening = "The wiki may already have an article on a subject."
+    unmet = _unmet(
+        ("Step 2 exists", bool(step_two)),
+        ("the paragraph opens Step 2 ahead of the profile instruction",
+         0 <= step_two.find(opening) < step_two.find("Apply the matched profile's")),
+        ("it names the catalog at catalog_path",
+         "The catalog at `catalog_path` lists the pages you can write" in step_two),
+        ("it proposes an update instead of a new page",
+         "propose `op: update` for it instead of a new page" in step_two),
+        ("it keeps every existing dated line",
+         "keep every existing dated line as it is" in step_two),
+        ("it defines a dated line",
+         "a dated line is a bullet line that starts with `YYYY-MM-DD`" in step_two),
+        ("the later date is the current statement",
+         "the statement with the later date is the current one" in step_two),
+        ("an undecidable date keeps both and names the disagreement",
+         "keep both and name the disagreement in `contradictions`" in step_two),
+        ("a new page only for a subject that has none",
+         "Propose a new page only for a subject that has none" in step_two),
+        ("transcript hands over to the section above",
+         'the section "Transcript: write the wiki\'s articles" above replaces'
+         in step_two),
+        ("Step 2 no longer carries the lint floor list",
+         "lint floor" not in step_two),
+        ("Step 2 no longer carries the decision-critical wording rule",
+         "decision-critical" not in step_two),
+    )
+    assert not unmet, (
+        "an existing article is edited, not duplicated, whatever the doc type, "
+        f"and the dated lines it holds are never dropped; unmet: {unmet}")
+
+
+def test_stage1_step_three_ends_with_the_review_sentence_before_the_return_line():
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    flat = _flat(body)
+    review = ("Before you return: read each line of each proposal as someone who "
+              "has not read the source and does not know when the line was written. "
+              "Fix any line that would mislead them, and add anything they would "
+              "need that the source settles but no proposal holds.")
+    seam_at = flat.find("Quarantine seam")
+    review_at = flat.find(review)
+    return_at = flat.find("Do not write anything.")
+    unmet = _unmet(
+        ("the review sentence is present once", flat.count(review) == 1),
+        ("it comes after the quarantine seam note", 0 <= seam_at < review_at),
+        ("it comes before the return line", 0 <= review_at < return_at),
+        ("the return line ends the definition",
+         flat.endswith("(bare, `json.loads`-able) to the orchestrator.")),
+    )
+    assert not unmet, (
+        "the review is the last act before the model returns, so it sits at the "
+        f"end of Step 3; unmet: {unmet}")
+
+
+def test_stage2_copies_dated_lines_exactly_and_names_the_apply_finish_rejection():
+    _, body = _load_agent_md("wiki-ingest-apply.md")
+    flat = _flat(body)
+    unmet = _unmet(
+        ("it copies a dated line exactly as it is",
+         "copy a line that starts with a date (`- YYYY-MM-DD: `) exactly as it is"
+         in flat),
+        ("it uses the entry title and summary",
+         "Use the entry's `title` as the page title and its `summary` as the first "
+         "paragraph" in flat),
+        ("it states the raw source path once in plain prose",
+         "state in plain prose, once on the page, the `raw/\u2026` source path the "
+         "proposal names" in flat),
+        ("on update every dated line of the existing page stays unchanged",
+         "every line in it that starts with a date stays in the new page unchanged"
+         in flat),
+        ("it says apply-finish rejects a page that drops one",
+         "`apply-finish` rejects a page that drops one" in flat),
+        ("it still honors the contradictions",
+         "Honor the blob's `contradictions`" in flat),
+        ("Stage2 no longer lists the marks", "The marks are" not in flat),
+        *((f"Stage2 names no abolished mark word {word}", word not in body)
+          for word in _ABOLISHED_MARK_WORDS),
+    )
+    assert not unmet, (
+        "a dated line the proposal or the existing page holds must reach the new "
+        f"page unchanged, or the write gate rejects it; unmet: {unmet}")
 
 
 def test_floor_surfaces_no_longer_demote_to_outstanding_items():
@@ -110,8 +279,8 @@ def test_floor_surfaces_no_longer_demote_to_outstanding_items():
     unmet = _unmet(
         *((f"{name} no longer demotes to outstanding items",
            not demotion.search(text)) for name, text in texts.items()),
-        *((f"{name} names the rejected-alternative mark", "[不採用]" in text)
-          for name, text in texts.items()),
+        *((f"{name} names no abolished mark word {word}", word not in text)
+          for name, text in texts.items() for word in _ABOLISHED_MARK_WORDS),
         ("the lint agent sends the reader to the raw transcript",
          "check the approval in the raw transcript"
          in _flat(texts["agents/wiki-lint.md"])),
@@ -136,50 +305,8 @@ def test_stage1_contract_sets_no_page_quota_and_carries_preview_fields():
          '"touched": []' in body),
         ("the output example carries title and summary",
          any('"title"' in b and '"summary"' in b for b in blocks)),
+        ("touched does not tell the model to pad", "do not pad" not in touched),
     )
     assert not unmet, (
         "a page-count target is read as a quota and pads a short input, and the "
         f"preview needs a title and summary per page; unmet: {unmet}")
-
-
-def test_template_schema_and_both_stage_agents_carry_exactly_the_closed_mark_set():
-    import llmwiki.core.marks as marks
-
-    template = _read("templates", "SCHEMA.md")
-    section = re.search(r"^## 6\. Item marks \(closed set\)\n(.*?)(?=^## |\Z)",
-                        template, re.DOTALL | re.MULTILINE)
-    assert section, "the template must carry the closed mark set section"
-    fence = re.search(r"```[^\n]*\n(.*?)\n```", section.group(1), re.DOTALL)
-    assert fence, "the mark set section must show the set in a fence"
-    assert fence.group(1).split("\n") == list(marks.TOKENS), (
-        "the template and the checker must spell the same four marks")
-    for name in ("wiki-ingest-extract.md", "wiki-ingest-apply.md"):
-        _, body = _load_agent_md(name)
-        absent = [w for w in _CLOSED_MARK_WORDS if w not in body]
-        assert not absent, f"{name} must name every mark in the set; missing {absent}"
-    assert all(token in marks.READER_LINE for token in marks.TOKENS), (
-        "the reader line must explain every mark in the set")
-
-
-def test_both_stage_agents_keep_existing_marks_and_never_mark_a_superseded_decision_rejected():
-    _, extract = _load_agent_md("wiki-ingest-extract.md")
-    _, apply = _load_agent_md("wiki-ingest-apply.md")
-    distillation = _section(extract, r"^## Transcript distillation")
-    authoring = _section(apply, r"^## Step 1")
-    unmet = _unmet(
-        ("Stage1 has a distillation section", bool(distillation)),
-        ("Stage1 says Never mark a stale line",
-         "Never mark a stale line" in distillation),
-        ("Stage1 says to copy marked lines unchanged on op: update",
-         "op: update" in distillation and "unchanged" in distillation),
-        ("Stage1 limits the rejected mark to what was never adopted",
-         "never adopted" in distillation),
-        ("Stage2 says Never mark a stale line",
-         "Never mark a stale line" in authoring),
-        ("Stage2 says to keep marked lines unchanged on op: update",
-         "op: update" in authoring and "unchanged" in authoring),
-    )
-    assert not unmet, (
-        "a decision replaced by a newer one is not a rejected alternative; "
-        "marking it so is the misreading the marks exist to prevent; "
-        f"unmet: {unmet}")

@@ -16,11 +16,9 @@ discovery line (W-f):
 
     active wiki: <root> (scope: pj|workspace|cwd|child)
 
-so the active wiki is visible every turn (in VSCode the CWD is invisible). After
-the reading guidance it injects ONE `[wiki-marks]` line (`marks.READER_LINE`, the
-same module that checks the format) saying how to read a page line that starts
-with one of the closed set of marks; the guidance tells a subagent's delegator to
-pass that line along with the search command, since a subagent gets no injection.
+so the active wiki is visible every turn (in VSCode the CWD is invisible). The
+guidance tells a subagent's delegator to pass the search command along, since a
+subagent gets no injection.
 When `resolve()` returns None (no wiki in any scope), exits 0 with no output
 (dormant) — baseline behavior is preserved.
 
@@ -78,7 +76,6 @@ if _PLUGIN_ROOT not in sys.path:
 
 from llmwiki.core import (  # noqa: E402  multi-scope resolve(cwd=...) (plan §2-C)
     marker,
-    marks,
     wiki_root_resolver,
     wiki_toggle,
 )
@@ -188,13 +185,8 @@ def main() -> None:
         "(the path is relative to the wiki root), the matched terms, and the matching "
         "lines. A Grep, grep, rg, findstr or Select-String on the wiki is blocked; do "
         "not search the wiki any other way. A subagent does not receive this context: "
-        "when you delegate work that needs the wiki, pass the search command and the "
-        "[wiki-marks] line to the subagent."
-        # How to read a marked page line: the one-line explanation, kept in
-        # `marks.py` next to the format check so the set and its explanation
-        # cannot drift. It continues the reading guidance above and precedes the
-        # display directive below.
-        "\n" + marks.READER_LINE +
+        "when you delegate work that needs the wiki, pass the search command to the "
+        "subagent."
         # [wiki:on] leading-line directive (Phase 1 P3), mirrors `[pj:...]`.
         "\n[wiki:on] Emit `[wiki:on]` in your response leading lines "
         "(mirrors `[pj:...]`)."

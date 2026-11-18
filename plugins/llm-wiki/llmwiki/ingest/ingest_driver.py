@@ -33,9 +33,9 @@ budget, opening no transaction):
        the two roll back together; the raw's own bytes are never touched, so the
        D18 content-hash is unaffected) + write the sidecar
     -> print JSON {declaration[], raw_rel_path, declaration_hash,
-       stage1_blob_path, origin, doc_type, max_count, max_bytes, apply_fanout_k,
-       dedup_noop, redaction_flags[], ledger_skipped, cutoff_dropped,
-       exchanges_dropped}
+       stage1_blob_path, catalog_path, origin, doc_type, max_count, max_bytes,
+       apply_fanout_k, dedup_noop, redaction_flags[], ledger_skipped,
+       cutoff_dropped, exchanges_dropped}
        (E1/D-1: `raw_rel_path`=
        `fe.rel_path` + code-side `declaration_hash` REPLACE the old inline
        `redacted_body`). `stage1_blob_path` (#1 follow-up) is the ABSOLUTE path the
@@ -44,6 +44,14 @@ budget, opening no transaction):
        given (Path B's per-batch mkdtemp), else a fresh per-run
        `llmwiki-stage1-*` temp dir this begin creates (see `_STAGE1_DIR_PREFIX`
        for the cross-run collision that keying on the source stem alone caused).
+    `catalog_path` is the ABSOLUTE path of `catalog-<stem>.md` in that same
+    directory: the pages that already exist in the layer this origin writes
+    (`catalog.entries`: projection origins -> `wiki/derived/`, fe_b -> `wiki/`
+    outside `wiki/derived/`), one bullet each with its title and summary under a
+    line naming the wiki root the paths are relative to, read inside the lock. Stage1 Reads it so that a source that adds to a subject the
+    wiki already covers becomes an update. A dedup no-op writes no file (no
+    stage runs) and still names the path. Failing to write the file closes the
+    transaction like any other failure after the lock.
     If dedup_noop, the raw already existed so it was NOT written and NO sidecar
     was written; begin auto-closes the transaction itself (rollback +
     release_lock, C1) and returns `auto_closed: true`, so the caller only reports
@@ -289,6 +297,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from llmwiki.core import marker
+from llmwiki.core import catalog
 from llmwiki.core import config_resolver
 from llmwiki.core import content_hash
 from llmwiki.write import transaction
@@ -943,6 +952,19 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
                     proj.novel_entries if origin in _PROJECTOR_BY_ORIGIN else []
                 ),
             })
+
+        # 7a) The catalog text: the existing pages of the layer this origin
+        #     writes (the same `_PROJECTOR_BY_ORIGIN` membership that decides the
+        #     WriteSession "derived" tier, D20, and `plan_fanout`'s tier check).
+        #     Read HERE, inside the lock, so a concurrent ingest cannot add a page
+        #     between this listing and the transaction; a read failure takes the
+        #     rollback below. Only a live transaction needs it (no stage runs on a
+        #     dedup no-op). The file is written at 7d, once its directory exists.
+        catalog_text = None
+        if not fe.exists:
+            catalog_tier = "derived" if origin in _PROJECTOR_BY_ORIGIN else "source"
+            catalog_text = catalog.render(
+                catalog.entries(root, catalog_tier), catalog_tier, root)
     except Exception:
         # Any failure after locking: replay the journal (removes the just-written
         # raw, if any) and release the lock so begin does not strand the wiki. The
@@ -985,6 +1007,29 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         _prune_stale_batch_dirs()
         stage1_dir = Path(tempfile.mkdtemp(prefix=_STAGE1_DIR_PREFIX))
 
+    # 7d) Where the Stage1 blob and the catalog go: one directory for both (the
+    #     DIRECTORY carries run-uniqueness, see the stage1_blob_path note below).
+    #     The catalog file is written only for a live transaction. A failure here
+    #     leaves the lock held and a sidecar behind, so close the transaction the
+    #     way the except above does and remove the temp dir this begin made (a
+    #     begin that raises leaves no residue, see 7c). The text goes out as
+    #     bytes so a Windows write keeps its LF line ends.
+    blob_dir = (Path(out_dir) if out_dir
+                else (stage1_dir if stage1_dir is not None
+                      else Path(tempfile.gettempdir())))
+    catalog_file = blob_dir / f"catalog-{Path(source).stem}.md"
+    if catalog_text is not None:
+        try:
+            catalog_file.parent.mkdir(parents=True, exist_ok=True)
+            catalog_file.write_bytes(catalog_text.encode("utf-8"))
+        except Exception:
+            if stage1_dir is not None:
+                shutil.rmtree(stage1_dir, ignore_errors=True)
+            transaction.rollback(root, cp)
+            transaction.release_lock(handle)
+            _delete_sidecar(root)
+            raise
+
     # 8) print the JSON contract (plan §3).
     out = {
         "declaration": declaration,
@@ -1018,11 +1063,12 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         # `plan-fanout` derives each manifest path from THIS path's parent, so the
         # manifests inherit the same uniqueness with no separate keying.
         "stage1_blob_path": str(
-            (Path(out_dir) if out_dir
-             else (stage1_dir if stage1_dir is not None
-                   else Path(tempfile.gettempdir())))
-            / f"stage1-{Path(source).stem}.json"
+            blob_dir / f"stage1-{Path(source).stem}.json"
         ),
+        # The absolute path of the existing-page list Stage1 Reads (written at
+        # 7d, beside the blob; not written on a dedup no-op, which still names it
+        # so the key is on every begin's stdout).
+        "catalog_path": str(catalog_file),
         "origin": origin,
         "doc_type": resolved_doc_type,
         "max_count": max_count,

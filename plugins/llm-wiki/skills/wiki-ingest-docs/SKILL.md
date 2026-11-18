@@ -319,7 +319,9 @@ per-file declaration-echo mitigation below), `raw_rel_path` (E1/E2 — the wiki-
 of the raw artifact `begin` wrote; `begin` no longer inlines the body, so Stage1 Reads the
 raw from this path in Step 2), `stage1_blob_path` (#1 — the absolute path to Write the
 Stage1 blob to in Step 2; code-authored under the system temp dir, so use it verbatim and
-never reconstruct a temp path yourself), `origin` (always `fe_b` here — this command
+never reconstruct a temp path yourself), `catalog_path` (the absolute path of the list of
+the pages that already exist and that Stage1 can update; `begin` writes it next to the
+Stage1 blob), `origin` (always `fe_b` here — this command
 never passes `--kind`, D11), `doc_type`,
 `max_count`, `max_bytes`, `apply_fanout_k`, `dedup_noop`, `redaction_flags`.
 
@@ -367,7 +369,8 @@ it reads the untrusted raw body from that path itself (E2 — no write tool adde
 The raw at `raw_rel_path` is the redacted source body; pass the `doc_type` hint and let the
 subagent classify `doc_type` (unmatched → `default`). This command always resolves
 `origin: fe_b` (it never passes `--kind`, D11), so there is no transcript branch to take
-here — `/wiki-file` and `/wiki-ingest-sessions` own that one.
+here — `/wiki-file` and `/wiki-ingest-sessions` own that one. Pass `catalog_path` from
+`begin`'s JSON too.
 
 **Tier (#2 — symmetric with the Stage2 worker in Step 4).** The output tier is a
 deterministic function of `origin`, which is `fe_b` here: instruct Stage1 to propose every
@@ -496,8 +499,8 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   created files incl. orphan raw removed, modified files restored) and released the lock — so
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 ordinal/page-set mismatch), `mark_format` (a projection-origin page
-  has a mark at the head of a line whose date, target or order cannot be read: report it, do
+  `cluster_pageset` (an F2 ordinal/page-set mismatch), `history_dropped` (a page update drops a
+  line that starts with a date from the existing page: report it, do
   not work around it and do not retry automatically; nothing was recorded, so the same
   command can be run again), or `cross_namespace` / `path` /
   `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside

@@ -185,8 +185,8 @@ transaction, so one bad session never sinks the others), and prints a
 `succeeded / failed / skipped` summary plus how many sessions it resolved and how many
 turns it skipped, and the focus you used (`focus: none` when there was none).
 
-What gets written is distilled to its final state (see *File this conversation* below), so
-you choose what to keep: `--focus "<subject or kind>"` names a subject (`retry and backoff`)
+What gets written is what the conversation settled, not the conversation itself (see
+*File this conversation* below), so you choose what to keep: `--focus "<subject or kind>"` names a subject (`retry and backoff`)
 or a kind (`decisions and specs only`); `--no-focus` says to go ahead without naming one.
 With neither, you get a warning before anything is locked and one question — `Proceed
 without a target` or `Cancel` — whatever `write_mode` is. A run that can't answer (`claude -p`)
@@ -242,8 +242,8 @@ steps:
 
 If one request asks for both (*"summarize it and save it"*), Claude shows you the exact page
 content first and writes only after you approve — whatever `write_mode` says. Asking for the
-marks in step 1 (*"with the date and target of each"*) makes the saved page carry them (see
-*Reading the marks* below).
+date and target in step 1 (*"with the date and target of each"*) makes the saved page carry them (see
+*Reading dates on a page* below).
 
 The conversation you just had also has its own command, which keeps the **latest exchange**
 by default:
@@ -260,18 +260,30 @@ conversation you're in. It stops just before your `/wiki-file` line, because tha
 an instruction to the wiki rather than part of the conversation. An **exchange** starts with
 a message you typed and runs to just before your next one; a subagent's instruction or result
 notice, or an interrupt marker, never starts one, so a conversation that delegated work still
-files your question. Unlike the two-step save, `/wiki-file` distils the exchange again, so the
+files your question. Unlike the two-step save, `/wiki-file` writes the exchange up again, so the
 page can differ from the wording you read.
 
-**What gets kept.** `/wiki-file` does not store the conversation. It distils it to its final
-state: decisions you approved, findings that were checked (with the date and what they were
-checked against), events in your subject with their date, and an alternative only as a
-rejected note under the decision it lost to. What was tried, compared, redone or left to do is
-not kept, and no page is made of the chat itself. A decision is kept only when your approval
+**What gets kept.** `/wiki-file` does not store the conversation. It writes what the
+conversation settled, as articles about its subjects: how things stand now (each statement
+with the date it rests on), decisions you approved, findings that were checked (with the date
+and what they were checked against), events in your subject as lines that start with their
+date, and an alternative that was considered and not adopted, said so next to the decision
+with the reason. What is left to do, still open or failing right now is not written (it
+belongs in your task tracker), and no page is made of the chat itself. How the conversation
+got there stays in the session log; it comes onto a page only where a reader of the subject
+would otherwise have to rediscover it. A decision is kept only when your approval
 and what was approved are both in range: if the approval comes in a later exchange than the
 proposal, use `--last=<N>` so the range reaches back to it. A summary you asked for is not an
 approval, so a decision inside it may not be recorded as a decision — use the two-step save
 for that.
+
+**Pages that already exist.** If your wiki already has an article on a subject, `/wiki-file`
+(like `/wiki-ingest-docs` and `/wiki-ingest-sessions`) updates it instead of starting a
+second page: its present-tense statements are rewritten to say how things stand now, what
+happened is added as new lines that start with a date, and no line that already starts with
+a date is removed. When the conversation and the page disagree, the later date wins and the
+older statement stays as a dated line saying what was in place until then; when the dates
+cannot tell, both are kept and the disagreement is noted.
 
 **The whole session shows the pages first.** `--whole-session` always shows the proposed
 pages (path, new or overwrite, title, one-line summary) before anything is written — whatever
@@ -299,17 +311,16 @@ Text after the flags tells Claude what matters; it cannot override what is kept.
 they say: Claude may only drop whole turns, and the engine verifies this by re-checking each
 remaining turn's fingerprint, so a filed turn is always the real one.
 
-**Reading the marks.** A line of a filed page may start with a mark: `[実施 2026-04-01]` is an
-event or decision on that date (for a decision, when it was decided, not a claim that it is in
-effect); `[確認 2026-04-03 billing-service v2.3.0]` is a finding checked on that date against
-that target (`版不明` when no version was named); `[不採用]` is an alternative that was not
-adopted, listed under the decision it lost to; `[置換済み 2026-05-01]` is replaced on that
-date. This version never writes `[置換済み …]` itself, and a decision replaced by a newer one
-is shown by the page's note rather than by a mark. Dates taken from a transcript are UTC, so
-a turn between 00:00 and 09:00 in Japan carries the previous day. An unreadable mark at the
-head of a line stops a `/wiki-file` or `/wiki-ingest-sessions` write (nothing is written;
-run the same command again); anything else is listed by `/wiki-lint`, and a mark nobody wrote
-cannot be detected.
+**Reading dates on a page.** A line that starts with a date (`- 2026-04-01: …`) is something
+that happened in your subject on that day. A date in parentheses, such as `(decided
+2026-08-04)` or `(checked 2026-07-29 against duckdb 1.5.5)`, is the day a statement was
+decided or checked; when the conversation named no version, the page says the version is
+unknown. Dates taken from a transcript are UTC, so a turn between 00:00 and 09:00 in Japan
+carries the previous day. An ingest (`/wiki-file`, `/wiki-ingest-docs`, `/wiki-ingest-sessions`)
+that would remove a dated line from a page that already exists is refused (nothing is
+written; run the same command again — see `REJECTED history_dropped` in §7). A page saved
+from a query answer (the two-step save above) is written by the `file` verb, does not go
+through that check and is not refused, and `/wiki-lint` does not check dated lines.
 
 ### Keep it healthy — `/wiki-lint`
 
@@ -320,8 +331,7 @@ cannot be detected.
 Read-only. It checks the wiki's links and catalog for problems and hands you a
 prioritized list of "next questions" worth resolving. It never edits anything. It also
 flags transcript claims that don't carry a clear yes/no signal — currently English-only
-(see §7 if you work in Japanese transcripts) — and lists every page line whose mark is
-unreadable, misplaced, not in the set or dated in the future (`mark-format:`).
+(see §7 if you work in Japanese transcripts).
 
 ### Browse it — `/wiki-view`
 
@@ -517,18 +527,20 @@ did not stop — it filed an empty import instead — so a wiki used before then
 source file containing nothing but a transcript heading.)
 
 **An import finished but wrote no pages.**
-When nothing in the range qualifies as an approved decision, a checked finding or a dated
-event, the import commits with 0 pages and records the turns as filed, so they are not offered
+When the range settled nothing a later reader would need (an approved decision, a checked
+finding, an event in the subject), the import commits with 0 pages and records the turns as filed, so they are not offered
 again. A document import keeps its `raw/` copy, and re-importing identical content is a
 duplicate no-op — a document that was wrongly judged empty cannot be re-imported unless its
 content changes. For a session import, the turns are recorded as filed, so a later run does not
 return to them.
 
-**It stopped with `REJECTED mark_format`.**
-A page the model wrote had a mark at the head of a line whose date, target or order could not
-be read (for example `[実施 2026/04/01]`). Nothing was written and no turn was recorded; run
-the same command again. If you write about the marks themselves, put them in backticks and a
-bracketed word such as a button label `[確認]` as well.
+**It stopped with `REJECTED history_dropped`.**
+A page update the model wrote would have removed a line that starts with a date (such as
+`- 2026-04-01: …`) from the page that already exists; the message names that page and the
+line of the existing page. Nothing was written and no turn was recorded; run the same command
+again. The check compares only lines that start with a date and ignores differences in
+spacing, so a dated line that is reworded counts as removed: if that line itself needs
+correcting, edit the page by hand.
 
 **`/wiki-file` only saved the last exchange.**
 That is the default range. Pass `--last=<N>` for the last N exchanges, or `--whole-session` for
@@ -600,7 +612,7 @@ direction (over-flagging, never silently accepting a claim that wasn't actually 
 A filed page does not quote the approval of a decision, so a flag on an English-language
 page does not show the decision was unapproved either: check the approval in the raw
 transcript the page names (`raw/derived/…`) before relying on the flag. A claim that was
-never approved appears on a page only as a `[不採用]` line under the decision it lost to.
+never approved is not written as a decision.
 
 ---
 

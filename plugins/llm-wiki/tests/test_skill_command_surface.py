@@ -583,16 +583,6 @@ def test_write_skills_close_an_empty_plan_without_stage2(skill_dir):
         f"reject; unmet: {unmet}")
 
 
-@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
-def test_write_skills_route_a_mark_format_reject(skill_dir):
-    _, body = _load_skill_md(skill_dir)
-    paragraph = _paragraph_containing(body, "REJECTED <gate>")
-    assert paragraph, f"{skill_dir}: the paragraph that routes a REJECTED gate is missing"
-    assert "mark_format" in paragraph, (
-        f"{skill_dir}: the REJECTED handling must name the mark_format gate so "
-        "an unreadable mark is reported, not retried around")
-
-
 def test_wiki_file_defaults_to_the_last_exchange_and_offers_the_whole_session():
     frontmatter, body = _load_skill_md("wiki-file")
     flat = _flat(body)
@@ -681,20 +671,6 @@ def test_wiki_query_trigger_two_confirms_content_it_has_to_produce():
         f"written, and the marker trigger stays confirmation-free; unmet: {unmet}")
 
 
-def test_wiki_lint_relays_the_mark_format_line():
-    _, body = _load_skill_md("wiki-lint")
-    with open(os.path.join(_PKG_ROOT, "agents", "wiki-lint.md"),
-              encoding="utf-8") as f:
-        agent = f.read()
-    unmet = _unmet(
-        ("the lint skill lists mark-format: among the captured checks",
-         "mark-format:" in _step_one_section(body)),
-        ("the lint agent interprets mark-format:", "mark-format:" in agent),
-    )
-    assert not unmet, (
-        f"the mark-format line must reach the reader of the lint report; unmet: {unmet}")
-
-
 def test_schema_names_both_confirmations_that_write_mode_does_not_switch():
     with open(os.path.join(_PKG_ROOT, "templates", "SCHEMA.md"),
               encoding="utf-8") as f:
@@ -712,3 +688,103 @@ def test_schema_names_both_confirmations_that_write_mode_does_not_switch():
     assert not unmet, (
         "write_mode alone does not decide every confirmation, and the schema "
         f"must name the two it does not switch; unmet: {unmet}")
+
+
+_REREAD_SENTENCE = ("Before returning, reread each proposed line as a reader who has "
+                    "not seen this conversation.")
+_ALL_SKILLS = sorted(os.path.basename(os.path.dirname(p)) for p in
+                     glob.glob(os.path.join(_SKILLS_DIR, "*", "SKILL.md")))
+_ABOLISHED_MARK_WORDS = ("[不採用]", "[置換済み", "[実施", "[確認",
+                         "mark_format", "mark-format", "wiki-marks")
+
+
+def _stage1_section(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    m = re.search(r"^## Step \d+ \u2014 Stage1 EXTRACT.*?(?=^## |\Z)", body,
+                  re.DOTALL | re.MULTILINE)
+    assert m, f"{skill_dir}: no Stage1 step heading"
+    return _flat(body[:m.start()]), _flat(m.group(0))
+
+
+@pytest.mark.parametrize("skill_dir,has_reread", [
+    ("wiki-file", True), ("wiki-ingest-sessions", True), ("wiki-ingest-docs", False),
+])
+def test_write_skills_pass_the_catalog_to_stage1_without_inviting_an_empty_proposal(
+        skill_dir, has_reread):
+    frontmatter, body = _load_skill_md(skill_dir)
+    whole = _flat(frontmatter + "\n" + body)
+    before, stage1 = _stage1_section(skill_dir)
+    unmet = _unmet(
+        ("the begin output list names catalog_path before the Stage1 step",
+         "`catalog_path`" in before),
+        ("the Stage1 instruction passes catalog_path", "`catalog_path`" in stage1),
+        ("no empty-proposal permission is restated",
+         "empty proposal" not in _flat(body)),
+        ("the Stage1 instruction carries the reread sentence exactly when the "
+         "source is a conversation", (_REREAD_SENTENCE in stage1) == has_reread),
+        ("the agent's own review sentence is not copied into the skill",
+         "Before you return: read each line" not in _flat(body)),
+        ("the progress-of-work sentence is gone, frontmatter included",
+         "never the progress of the work" not in whole),
+        ("the final-state wording is gone, frontmatter included",
+         "distilled to its final state" not in whole),
+    )
+    assert not unmet, (
+        "Stage1 reads the existing pages from catalog_path, the review sentence "
+        "lives once in the agent and once, reshaped, in the conversation skills, "
+        f"and an empty proposal is allowed only by the agent; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_list_history_dropped_and_not_mark_format_among_the_reject_gates(
+        skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    gates = _paragraph_containing(body, "Gates: `budget`")
+    unmet = _unmet(
+        ("the REJECT gate list exists", bool(gates)),
+        ("it names the history_dropped gate", "`history_dropped`" in gates),
+        ("it does not name mark_format", "mark_format" not in gates),
+        ("it says to report it, not work around it and not retry automatically",
+         "report it, do not work around it and do not retry automatically" in gates),
+        ("it says the same command can be run again",
+         "the same command can be run again" in gates),
+    )
+    assert not unmet, (
+        "apply-finish rejects a page that drops a dated line, and the skill must "
+        f"route that gate rather than treat it as unlisted; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", _ALL_SKILLS)
+def test_no_skill_names_an_item_mark_or_the_mark_format_check(skill_dir):
+    path = os.path.join(_SKILLS_DIR, skill_dir, "SKILL.md")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    present = [word for word in _ABOLISHED_MARK_WORDS if word in text]
+    assert not present, (
+        f"{skill_dir}: item marks and the mark_format gate no longer exist, so the "
+        f"skill must not name them; found: {present}")
+
+
+def test_wiki_query_reads_dated_lines_and_files_a_produced_page_in_the_article_form():
+    _, body = _load_skill_md("wiki-query")
+    step_two = _heading_section(body, r"^## Step 2", 2)
+    second = _heading_section(body, r"^### Trigger \(2\)", 3)
+    unmet = _unmet(
+        ("Step 2 exists", bool(step_two)),
+        ("Trigger (2) exists", bool(second)),
+        ("Step 2 explains a line that starts with a date",
+         "starts with a date" in step_two),
+        ("Step 2 says to show the date when relying on a dated statement",
+         "show its date" in step_two),
+        ("Step 2 keeps a not-adopted alternative out of the decisions",
+         "not adopted" in step_two),
+        ("Trigger (2) shows the page as a present-tense statement with its date",
+         "present tense with the date it rests on" in second),
+        ("Trigger (2) writes an event as a line that starts with its date",
+         "starts with its date" in second),
+        ("Trigger (2) says an alternative was not adopted",
+         "not adopted" in second),
+    )
+    assert not unmet, (
+        "a reader of a dated line must know what the date means, and a page "
+        f"produced for filing takes the form the Stage1 section writes; unmet: {unmet}")

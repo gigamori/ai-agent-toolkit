@@ -34,11 +34,10 @@ Contract (spec E3 / F1):
     (`plan-fanout` not run) it is the pre-flight DriverError.
   - F2 pre-apply checks (BEFORE any write): (i) `len(--manifest)` ==
     `len(planned_clusters)`; (ii) each manifest[ordinal]'s rel_path set ⊆
-    `planned_clusters[ordinal]`; (iii) for a projection origin (fe_b_prime /
-    fe_pi_log) no manifest `content` has a BLOCKING `marks.check` violation (a mark
-    at the head of a line whose date, target or order cannot be read; gate
-    `mark_format`). A mismatch -> internal finish FAIL (rollback). Other mark
-    violations are left to the `lint` verb; document origins are not checked.
+    `planned_clusters[ordinal]`; (iii) for EVERY origin, no existing page a
+    manifest overwrites loses a line that starts with a date
+    (`history.first_violation`; gate `history_dropped`). A mismatch -> internal
+    finish FAIL (rollback).
   - all manifests apply OK -> internal finish SUCCESS (central join / index
     regenerate / log append / ledger append / commit).
   - any manifest REJECTED (write_tool gate) -> internal finish FAIL (rollback);
@@ -58,7 +57,7 @@ import json
 import sys
 from pathlib import Path
 
-from llmwiki.core import marks
+from llmwiki.core import history
 from llmwiki.ingest import ingest_driver
 from llmwiki.write import transaction
 from llmwiki.write.write_tool import WriteSession, WriteRejected
@@ -191,25 +190,16 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
                 f"{ordinal}: {sorted(extra)}")
         manifests.append(entries)
 
-    # F2 (iii): a mark at the head of a line whose date, target or order cannot be
-    # read is rejected BEFORE any write (projection origins only — Stage2 writes
-    # marks only from transcripts; a document's brackets are its author's). Nothing
-    # is written and the turns stay unowned, so the same command can be re-run.
-    if _ws_origin(fe_origin) == "derived":
-        blocked = []
-        for entries in manifests:
-            for entry in entries:
-                if not isinstance(entry["content"], str):
-                    continue
-                blocked.extend(
-                    (entry["rel_path"], v)
-                    for v in marks.check(entry["content"]) if v.blocking)
-        if blocked:
-            rel, first = blocked[0]
-            more = f" (+{len(blocked) - 1} more)" if len(blocked) > 1 else ""
-            ingest_driver.finish(str(root), "fail")
-            raise ApplyFinishRejected(
-                "mark_format", f"{rel}:{first.line} {first.reason}{more}")
+    # F2 (iii): a line that starts with a date, in a page this apply overwrites, must
+    # be in the new text. Every origin, documents included: the line is the page's
+    # record, whoever wrote the source. Checked BEFORE any write; nothing is written
+    # and the turns stay unowned, so the same command can be re-run.
+    lost = history.first_violation(
+        root, [(e["rel_path"], e["content"]) for entries in manifests
+               for e in entries])
+    if lost is not None:
+        ingest_driver.finish(str(root), "fail")
+        raise ApplyFinishRejected("history_dropped", lost)
 
     # Apply every manifest in order via the D19/D20 allowlist gate. Budget comes
     # from the driver-owned sidecar (never LLM-threaded), exactly like

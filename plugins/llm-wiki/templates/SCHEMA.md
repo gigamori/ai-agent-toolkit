@@ -41,15 +41,17 @@ doc_type_profiles:
     preserve: [purpose, preconditions, tools, permissions, steps, branches, rollback, validation, safety]
     rules:
       - keep sequence integrity
-  transcript:   # Conversation transcript. Distilled to its final state by rules the plugin owns (agents/wiki-ingest-extract.md, "Transcript distillation"); they apply whatever this entry says, and this entry mirrors them.
-    preserve: [approved decisions, verified findings, events in the subject, rejected alternatives]
+  transcript:   # Conversation transcript. Written as the wiki's articles by rules the plugin owns (agents/wiki-ingest-extract.md, "Transcript: write the wiki's articles"); they apply whatever this entry says, and this entry mirrors them.
+    preserve: [what is in place now and why, what was found out and how it was checked, what happened in the subject and when, alternatives not adopted and the reason]
     rules:
       # decision floor: an unapproved claim never becomes a decision.
       - record a decision only with an explicit affirmative token from the deciding speaker
-      - keep an alternative that lost to an approved decision only as a [不採用] line under that decision; record no other unapproved claim
-      - record a finding only when the conversation shows it was checked, with the date it was verified and its target
-      - keep events in the subject, including results the session itself produced, with their absolute date; never record the course of the conversation or of the work
-      - quote only decision-critical wording
+      - write every line so that it is still true when read later without knowing when it was written
+      - state how things are now in the present tense with the date it rests on, and name what was checked with its version when the conversation gives one
+      - write what happened in the subject as a bullet line that starts with its date in the form YYYY-MM-DD, in the past tense
+      - say that an alternative was not adopted in its own line next to the decision, with the reason
+      - leave out what will stop being true as the work moves on (what is next, what is still open, what is failing right now); make no page about the conversation itself
+      - state the raw source path in plain prose on every page; link only to a page in the catalog or in the same proposal
   incident:     # Debug / incident log / postmortem (compact2.md:73-75)
     preserve: [problem, symptoms, impact, investigation, hypotheses, tests, root cause, fixes, verification, remaining risks]
     rules:
@@ -210,52 +212,3 @@ Examples (front-end dispatch):
   the plugin's own rules, and rewriting the `transcript` entry does not change it; an
   older wiki's `transcript` entry is likewise not used.
 - If SCHEMA.md is renamed, update `.llmwiki.schema` to the new path (F-9).
-
-## 6. Item marks (closed set)
-
-A line of a page may start with a mark that says what the line is. The set is closed
-and the same in every wiki; `llmwiki/core/marks.py` holds the one definition:
-
-```
-[不採用]
-[置換済み YYYY-MM-DD]
-[実施 YYYY-MM-DD]
-[確認 YYYY-MM-DD <target>]
-```
-
-- `[不採用]` — an alternative that was not adopted. It goes as a child bullet directly
-  under the `[実施 …]` line of the decision it lost to, and nowhere else.
-- `[置換済み YYYY-MM-DD]` — replaced on that date and no longer current.
-- `[実施 YYYY-MM-DD]` — an event in the subject on that date (a measure carried out, a
-  release, a decision taken). For a decision it is the date it was decided, not a claim
-  that it is in effect.
-- `[確認 YYYY-MM-DD <target>]` — a finding verified on that date against `<target>`: what
-  was checked, plus its version or commit when the source names one. When it names none,
-  write `版不明`.
-
-Format:
-
-- Words and brackets are exactly as above: a single space between the word and the date,
-  between the date and the target, and after the closing bracket. The date is a real
-  calendar day in `YYYY-MM-DD` and not later than the day the line is checked. `<target>` is
-  1 to 80 characters, with no `[`, `]` or line break.
-- A mark sits at the head of the line's content, after any indentation and bullet marker.
-  A line carries at most one leading `[置換済み …]` followed by at most one of the other
-  three. A mark is not placed on a heading or in a table row. Inside backticks or a fenced
-  block a bracketed word is plain text, not a mark.
-- A date taken from a transcript turn is the turn's UTC date.
-
-What the plugin does with them:
-
-- It writes `[不採用]`, `[実施 …]` and `[確認 …]` into new transcript pages. It does not
-  write `[置換済み …]` yet, and it puts no mark on a decision that a newer decision
-  replaces: the page is listed under `contradictions` and the staleness is stated in plain
-  prose.
-- Stage2 writes of a projection origin (`fe_b_prime`, `fe_pi_log`) are rejected, and rolled
-  back, when a mark at the head of a line has a date, target or order that cannot be read
-  (gate `mark_format`). Every other deviation, and every page however it was written, is
-  reported by `lint` as `mark-format:`.
-- Code cannot find a mark that was never written; a missing mark is not a violation.
-- The set cannot be changed per wiki, and the marks are not epistemic-status (section 2):
-  epistemic-status is an optional per-claim label whose values the profile defines, while a
-  mark is a fixed, code-checked prefix.

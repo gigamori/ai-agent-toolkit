@@ -53,8 +53,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki lint "$WIKI_ROOT"
 ```
 
 Capture the verb's stdout **verbatim** as `$LINT_OUTPUT` (`missing-crossrefs:`,
-`orphans:`, `integrity-ok:`, `index-missing:` / `index-stale:`, `tier-mismatch:`,
-`mark-format:`).
+`orphans:`, `integrity-ok:`, `index-missing:` / `index-stale:`, `tier-mismatch:`).
 
 ## Step 2 — Dispatch the read-only lint subagent
 

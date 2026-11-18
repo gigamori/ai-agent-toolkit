@@ -246,8 +246,9 @@ and stop; nothing was locked or written.
 ## Step 3 — Loop per sid (one independent transaction each) + summary
 
 **Settle the save target first — before the batch-head confirmation and before any lock.**
-What is recorded is distilled to its final state, and which subject or kind to keep is the
-user's conscious choice; this is a choice of what to ingest, not a write confirmation, so it
+What is recorded is articles about the subjects the conversations dealt with (approved
+decisions, checked findings and dated events; what is left to do or still open is not
+written), and which subject or kind to keep is the user's conscious choice; this is a choice of what to ingest, not a write confirmation, so it
 does not depend on `write_mode`. Use this warning (`<N>` is `len(sids)`):
 
 ```
@@ -430,7 +431,9 @@ short hash used for the per-sid declaration-echo mitigation below), `raw_rel_pat
 the wiki-relative path of the raw artifact `begin` wrote; `begin` no longer inlines the
 body, so Stage1 Reads the raw from this path in Step 5), `stage1_blob_path` (#1 — the
 absolute path to Write the Stage1 blob to in Step 5; code-authored under `$OUT_DIR`, so use
-it verbatim and never reconstruct a temp path yourself), `origin` (always `fe_b_prime`
+it verbatim and never reconstruct a temp path yourself), `catalog_path` (the absolute path
+of the list of the pages that already exist and that Stage1 can update; `begin` writes it
+next to the Stage1 blob, and Step 5 passes it to Stage1), `origin` (always `fe_b_prime`
 here), `doc_type` (`transcript`), `max_count`,
 `max_bytes`, `apply_fanout_k`, `dedup_noop`, `redaction_flags`, and `ledger_skipped` (the count of
 turns this session dropped because a prior ingest already owns them — add it to the loop's
@@ -484,10 +487,10 @@ Instruct it to Read the raw artifact at `$WIKI_ROOT/<raw_rel_path>` — the
 `raw_rel_path` from `begin`'s JSON (Step 4). `begin` no longer inlines the body
 (E1); the raw was already journaled+written under the transaction,
 and Stage1 holds `tools: Read`, so it reads the untrusted projected transcript from that
-path itself (E2 — no write tool added). Pass the `doc_type` from `begin`'s JSON. When
+path itself (E2 — no write tool added). Pass the `doc_type` from `begin`'s JSON, and
+`catalog_path` from the same JSON. When
 `--focus` was given, pass its text as CONTEXT for what matters; Stage1's distillation rules
-still apply and a focus never overrides them. Stage1 may return an empty proposal, which is a
-valid answer. Path B
+still apply and a focus never overrides them. Path B
 input is always `origin: fe_b_prime`, so `begin` already pinned `doc_type: transcript` (the
 FE-B' code floor). Pass `doc_type=transcript` and instruct the subagent to honor the pinned
 type and skip classification.
@@ -498,6 +501,9 @@ page's `rel_path` under `wiki/derived/…`. The driver enforces this in code: `p
 (Step 6) rejects a proposal whose touched pages are not under `wiki/derived/`, and the
 Stage2 write gate (D20) only admits `wiki/derived/` for this origin — a base-tier `wiki/…`
 path fails. So proposing the correct tier here is load-bearing, not cosmetic.
+
+End the instruction to Stage1 with this sentence: "Before returning, reread each proposed
+line as a reader who has not seen this conversation."
 
 Stage1 returns a single JSON object — `{"touched": [rel_path, …], "edits": [{rel_path,
 op, title, summary, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3 contract; a
@@ -623,8 +629,8 @@ pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   and released the lock — so do NOT also call `finish`. Count `failed`, report the gate, and
   continue the loop. NEVER bypass or retry around the code gate. Gates: `budget` (count /
   total-size overflow → the human gate), `manifest_count` / `cluster_pageset` (an F2
-  ordinal/page-set mismatch), `mark_format` (a mark at the head of a page line has a date,
-  target or order that cannot be read: report it, do not work around it and do not retry
+  ordinal/page-set mismatch), `history_dropped` (a page update drops a line that starts with
+  a date from the existing page: report it, do not work around it and do not retry
   automatically; the sid's turns are not owned, so the same command can be run again), or
   `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside `wiki/derived/` (D20), a
   target outside `wiki/`, `SCHEMA.md`/`.llmwiki`/`raw/`, or an absolute/`..` path).

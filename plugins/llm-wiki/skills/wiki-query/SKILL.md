@@ -113,14 +113,10 @@ surface tier *from the path* and add no separate tier rule. A claim grounded onl
 in a `wiki/derived/` page is derived synthesis (not yet source-tier); say so by
 its path. Do not present derived content as source-tier fact.
 
-A matched line may start with a mark that says what the line is: `[不採用]` = an
-alternative that was not adopted, listed under the decision it lost to;
-`[置換済み YYYY-MM-DD]` = replaced on that date and no longer current;
-`[実施 YYYY-MM-DD]` = an event in the subject on that date (for a decision, the date it
-was decided, not that it is in effect); `[確認 YYYY-MM-DD <target>]` = a finding verified
-on that date against that target (`版不明` when the source named no version). Read a mark
-as meant: never present a `[不採用]` or `[置換済み …]` line as current fact, and when
-you rely on a dated line, give its date.
+A matched line that starts with a date records something that happened on that day, and a
+date in parentheses is the day the statement was decided or checked. When you rely on a
+dated statement, show its date. A line that says an alternative was not adopted is never
+the decision that was taken: do not present it as one.
 
 ## Step 3 — File the answer on an explicit filing trigger
 
@@ -176,10 +172,11 @@ explicit approval. The user has not read that content yet, so this is the gate t
 already-read case does not need.
 
 - Show the page content exactly as it would be written, with the page name and title. Write
-  it in the form the distillation keeps: an approved decision as a `[実施 YYYY-MM-DD]`
-  line, a verified finding as a `[確認 YYYY-MM-DD <target>]` line, an alternative that lost
-  as a `[不採用]` child line under the decision it lost to; nothing about the progress of
-  the work.
+  it so that it is still true when read later: a statement of how things are now in the
+  present tense with the date it rests on, something that happened as a line that starts
+  with its date (`- YYYY-MM-DD: `), an alternative that was not adopted said to be so next
+  to the decision with the reason; leave out what will stop being true as the work moves on
+  (what is next, what is still open).
 - Ask one question with the choices `Yes, file it` and `No, cancel`. If your environment
   gives you a tool for asking the user multiple-choice questions, ask with that tool. If it
   does not, ask in the chat: print the page content, the question and the choices, then end

@@ -55,7 +55,7 @@ wiki はプレーンなディレクトリであり、エンジンは git を一�
 wiki はプラグインの `templates/` から初期化される：
 
 - `.llmwiki` — wiki **marker**（D8）：`{ version, schema: SCHEMA.md }`。その存在がディレクトリを wiki root として標識する。検出専用で config は持たない。
-- `SCHEMA.md` — wiki **契約**：規約 prose ＋ `config` と `doc_type_profiles` を持つ YAML frontmatter（seed された 7 つの doc type と `transcript`、加えて必須の `default`）と、閉じた item mark の集合（§6）。`transcript` 項目はプラグイン自身が持つ蒸留規則の写しなので、wiki 側で書き換えても何も変わらない。
+- `SCHEMA.md` — wiki **契約**：規約 prose ＋ `config` と `doc_type_profiles` を持つ YAML frontmatter（seed された 7 つの doc type と `transcript`、加えて必須の `default`）。`transcript` 項目はプラグイン自身が持つ transcript 記事の書き方の規則の写しなので、wiki 側で書き換えても何も変わらない。
 - `index.md` — content-oriented なカタログ seed。
 - `log.md` — append-only ログ seed。grep 解析可能な `## [YYYY-MM-DD] <op>|<provenance-or-origin> | <Title>` prefix 規約。
 - `raw/` — 不変・redaction 済みのソースアーティファクト（id は content-hash。LLM は読むのみ）。redaction は Windows drive-letter パス・UNC パス・POSIX system/home root・`~/...` などローカルパスのパターンと secret 様トークンをマスクする。URL（`https://...`）やパスを伴わない裸の `~` はマスクされない。
@@ -69,7 +69,7 @@ wiki はプラグインの `templates/` から初期化される：
 
 典型的なセッション：
 
-1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、item mark を説明する 1 行の `[wiki-marks]`（「Item marks」参照）、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。**pj** scope で解決した場合は wiki↔taskflow の棲み分けガイド（恒久・横断知識 → wiki／タスク遂行文脈・進捗 → taskflow）と filing 提案規範も加わる。何も解決しなければ何も注入されない（下の「Read-path guard」は解決に依存しない）。
+1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。**pj** scope で解決した場合は wiki↔taskflow の棲み分けガイド（恒久・横断知識 → wiki／タスク遂行文脈・進捗 → taskflow）と filing 提案規範も加わる。何も解決しなければ何も注入されない（下の「Read-path guard」は解決に依存しない）。
 
    **セッション単位でトグル — `wiki:on` / `wiki:off`。** wiki が解決されている限り既定は on。プロンプトの任意の位置に `wiki:off` を含めると、現在のセッションだけ静かにできる：hook は `wiki-active` / filing の注入を抑止し、最小限の `[wiki:off]` 通知のみを注入する（Claude は返答の冒頭に `[wiki:off]` を出し、wiki に触れない）。`wiki:on` で戻す。状態は解決した wiki root 直下の per-session marker（`.llmwiki.toggle.d/<session_id>.off`、存在 = off）なので、**セッション内では sticky**、**新しいセッションは on** で始まる。プラグインに恒久的な off の設定は無い：`SCHEMA.md` の `activation_scope` キーは INERT で、hook を止めない。wiki が一切解決されない場合、`wiki:on|off` は無視される（何も注入しない — pj 未割当と同型）。
 
@@ -106,7 +106,7 @@ wiki はプラグインの `templates/` から初期化される：
    /wiki-file --whole-session retry-policy の議論だけ  # セッション全体のうち、あるトピックだけ
    ```
 
-   `/wiki-file` はセッション ID もパスも要らない：source を実行中セッションに固定し、FE-B' パイプラインを pin し、自分の起動ターンの手前で投影を打ち切る（コマンドは指示であって会話内容ではない）。範囲を決めるのは自由文ではなくフラグ：既定は直近の 1 往復、`--last=<N>` で直近 N 往復、`--whole-session` でまだ filing していない全ターン。往復は、この会話であなた自身が発言したところから始まり、サブエージェントの結果通知や中断マーカーでは始まらない。コマンド後の自由文は *何を記録するか* を絞り、`--whole-session` のときに限って *どのターンを* filing するかも絞る。パイプラインは切り替えない。書かれるのは最終状態へ蒸留したもの：承認された決定、確かめた知見、対象領域の日付つきの出来事は残り、作業の進め方（試したこと、比べたこと、やり直したこと、次の作業）は残らない。決定が残るのは、承認と承認された中身の両方が範囲の中にあるときだけ：承認が中身より後の往復にあるなら、`--last=<N>` でそこまで遡る。`--whole-session` は、`write_mode` によらず、何かを書く前に提案されたページ（パス、新規か上書きか、題、要旨）を見せる。範囲内に残すものが無ければ、filing は 0 ページで commit し、そのターンを filing 済みとして記録する。再実行は差分のみ：turn ledger が前回 filing 済みのターンを落とす。
+   `/wiki-file` はセッション ID もパスも要らない：source を実行中セッションに固定し、FE-B' パイプラインを pin し、自分の起動ターンの手前で投影を打ち切る（コマンドは指示であって会話内容ではない）。範囲を決めるのは自由文ではなくフラグ：既定は直近の 1 往復、`--last=<N>` で直近 N 往復、`--whole-session` でまだ filing していない全ターン。往復は、この会話であなた自身が発言したところから始まり、サブエージェントの結果通知や中断マーカーでは始まらない。コマンド後の自由文は *何を記録するか* を絞り、`--whole-session` のときに限って *どのターンを* filing するかも絞る。パイプラインは切り替えない。書かれるのは、会話が扱った主題についての記事であって会話そのものではない：承認された決定、確かめた知見、対象領域の日付つきの出来事は残り、残りの作業や未解決の事項は残らず、会話の進み方は `raw/` とセッションログに残る（「記事、日付つきの行、更新」参照）。wiki にその主題の記事が既にあれば、2 つ目のページは作らず更新する。決定が残るのは、承認と承認された中身の両方が範囲の中にあるときだけ：承認が中身より後の往復にあるなら、`--last=<N>` でそこまで遡る。`--whole-session` は、`write_mode` によらず、何かを書く前に提案されたページ（パス、新規か上書きか、題、要旨）を見せる。範囲内に残すものが無ければ、filing は 0 ページで commit し、そのターンを filing 済みとして記録する。再実行は差分のみ：turn ledger が前回 filing 済みのターンを落とす。
 
    読んだ回答をそのまま残すには 2 段の手順を使う：まとめを頼む — 例：*「この調査を、決定と確かめた知見に分け、それぞれ確かめた日付と対象を付けてまとめて」* — 、返った回答を読んでから、*「それをページとして保存して」* と頼む。読んだ回答がそのまま `wiki/derived/` 配下に着地する。1 回の依頼で両方頼む（*「まとめて保存して」*）と、先に中身を見せ、あなたが承認してからだけ書く。
 
@@ -138,7 +138,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root
 
 ### scope 検出
 
-有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、item mark を説明する 1 行の `[wiki-marks]`（「Item marks」参照）、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外では、この hook はプロンプトに何も足さない）。注入されるコンテキストが、解決した wiki 用の正確な `search` コマンドを示し、query はそれで行われる。書込を伴う操作は明示的コマンドで、hook には依存しない。もう 1 つの hook、`PreToolUse` のガードが、wiki の中身への Grep と Bash / PowerShell の文字列検索を拒否する（「Read-path guard」参照）。ガードは wiki が解決することに依存しない。プラグインを有効にしたすべてのセッションで、Grep・Bash・PowerShell の呼び出しのたびに起動し、その呼び出しが `.llmwiki` マーカーのある wiki の中身を検索するのでない限り何も出さない。
+有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外では、この hook はプロンプトに何も足さない）。注入されるコンテキストが、解決した wiki 用の正確な `search` コマンドを示し、query はそれで行われる。書込を伴う操作は明示的コマンドで、hook には依存しない。もう 1 つの hook、`PreToolUse` のガードが、wiki の中身への Grep と Bash / PowerShell の文字列検索を拒否する（「Read-path guard」参照）。ガードは wiki が解決することに依存しない。プラグインを有効にしたすべてのセッションで、Grep・Bash・PowerShell の呼び出しのたびに起動し、その呼び出しが `.llmwiki` マーカーのある wiki の中身を検索するのでない限り何も出さない。
 
 hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wiki:off` マーカーが per-session フラグを設定する（解決した wiki root 直下に `.llmwiki.lock` / `.cc-turn-ledger.jsonl` と並べて `.llmwiki.toggle.d/<session_id>.off`、存在 = off として保持。`llmwiki/core/wiki_toggle.py` が管理し、best-effort で放置セッションを mtime prune する）。off の間は `wiki-active` / filing ブロック全体を抑止し、最小限の `[wiki:off]` 通知のみ注入する。トグルは wiki が解決された時のみ効き（それ以外は何も注入しない）、セッション sticky で既定 on（新しいセッションは on で始まる）。トグルディレクトリは ingest から強制除外される（self-ingestion guard の `.llmwiki.toggle.d`）。`.llmwiki.txn.d` と同様。
 
@@ -156,8 +156,8 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 3 つとも多段 orchestration（`begin` → Stage 1 subagent → Stage 2 subagent → `apply-finish`）なので、**能力の高いモデル**で実行すること：軽量/最小モデルは Stage 2 apply dispatch を取りこぼしたり 最後の `apply-finish` を省いたりしがちで、トランザクションが **open** のまま残る（`.llmwiki.lock` / `.llmwiki.txn` が残存しページ未生成 — スキルは止まって報告し、他の ingest が動いていないことを確かめたうえで operator が `abort` verb で解消する。上記「回復（recovery）」節参照）。
 
-- **Stage 1（extract）** — `wiki-ingest-extract` subagent が redaction 済み・untrusted の raw ソースを**構造的に書込ツールなし**で読み、提案編集のみを出力する。
-- **Stage 2（apply）** — `wiki-ingest-apply` subagent が**構造的に書込ツールなし**でページ更新を執筆し、page manifest として返す。orchestrator がそれらの manifest を allowlist write ツール（`llmwiki/write/write_tool.py`）に複合 `apply-finish` verb 経由で通す。同ツールは書込先を `wiki/`・`wiki/derived/` に限定し、`SCHEMA.md` / `.llmwiki` / `raw/` / 絶対パス / traversal を拒否し、budget でゲートする。touch ページが `apply_fanout_k` を超えると Stage 2 は per-cluster の apply worker に fan-out する。その後 `apply-finish` が各 cluster の manifest を適用し、index / log / commit を join 後に中央集約する。提案された touch ページ集合の総数はまず `max_count` でゲートされる：これを超える ingest は fan-out せず human gate へエスカレートするため、per-worker の書込 budget が cluster 数だけ暗黙に乗算されることはない。fan-out 時、各 cluster の worker はコード算出の絶対 manifest パス（`plan-fanout` が返す `manifest_paths`）も受け取るため、temp ファイルパスを自分で再構成する必要がない。
+- **Stage 1（extract）** — `wiki-ingest-extract` subagent が redaction 済み・untrusted の raw ソースを**構造的に書込ツールなし**で読み、提案編集のみを出力する。`begin` が書いた既存ページの一覧（`catalog_path`）も読み、ソースが記事のある主題に何かを足すときは、新しいページではなくそのページの更新を提案する（「記事、日付つきの行、更新」参照）。
+- **Stage 2（apply）** — `wiki-ingest-apply` subagent が**構造的に書込ツールなし**でページ更新を執筆し、page manifest として返す。orchestrator がそれらの manifest を allowlist write ツール（`llmwiki/write/write_tool.py`）に複合 `apply-finish` verb 経由で通す。同ツールは書込先を `wiki/`・`wiki/derived/` に限定し、`SCHEMA.md` / `.llmwiki` / `raw/` / 絶対パス / traversal を拒否し、置き換えるページの日付で始まる行を落とす更新を拒否し（`history_dropped`）、budget でゲートする。touch ページが `apply_fanout_k` を超えると Stage 2 は per-cluster の apply worker に fan-out する。その後 `apply-finish` が各 cluster の manifest を適用し、index / log / commit を join 後に中央集約する。提案された touch ページ集合の総数はまず `max_count` でゲートされる：これを超える ingest は fan-out せず human gate へエスカレートするため、per-worker の書込 budget が cluster 数だけ暗黙に乗算されることはない。fan-out 時、各 cluster の worker はコード算出の絶対 manifest パス（`plan-fanout` が返す `manifest_paths`）も受け取るため、temp ファイルパスを自分で再構成する必要がない。
 
 `begin` は `.jsonl` ソースに対し fail-closed：`--kind` が省略または `auto` で、ソースパスが `.jsonl` で終わる場合、`begin` はそれを（lock も書込も一切行わず）ingest 拒否する — session log を暗黙に plain text 扱いしない。このゲートは docs 掃引自身を守る：テキスト系 allowlist は `.jsonl` を含んだままなので `/wiki-ingest-docs ./docs/` はツリー内のセッションログを列挙しうる。拒否されたファイルはサマリで `failed` と数えられ実行は続行する。よって `/wiki-ingest-docs` は `--kind` を一切渡さない（明示 `--kind=fe_b` は `auto` と同じ origin に解決されるため、機能上の利得はゼロでゲート無効化の効果しかない）。`/wiki-file` と `/wiki-ingest-sessions` は固定の `--kind=fe_b_prime` を渡す。本物の `.jsonl` DATA ファイルを ingest したい operator は、直接 CLI 呼び出しで `--kind=fe_b` を手で渡す。
 
@@ -167,7 +167,7 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 **範囲。** 既定は直近の 1 往復；`--last=<N>` で直近 N 往復；`--whole-session` でまだ filing していない全ターン（2 つのフラグは排他）。往復は、この会話であなた自身が発言したところから、次の発言の直前まで。始まりはコードが見つける（`begin --exchanges=<N>`。cutoff の後、ledger 差分の前に適用）：サブエージェントへの指示、その結果通知、中断マーカーは往復の始まりに数えない。委譲を使った会話でもあなたの質問が窓から落ちない。既定の窓では、決定が記録されるのは承認と承認された中身の両方が窓の中にあるときだけ。広げるべきときは下の 0 ページの項が `--last=<N>` を示す。
 
-**絞り込みの自由文。** フラグの後の自由文は何が大事かを Stage 1 に伝える。パイプラインは切り替えず、蒸留規則を覆さない。`--whole-session` のときだけ、削除専用のターン絞り込みも駆動する（`/wiki-file --whole-session retry-policy の議論だけ`）：driver が渡された各ターンの content hash を再計算し、削除ではなく編集された entry があれば ingest を拒否するため、モデルはこの経路でターンを書き換え・要約・捏造できない。絞り落としたターンは filing されないので ledger にも入らず、後日の `/wiki-file --whole-session`、またはそこまで届く `--last=<N>` で改めて filing できる。
+**絞り込みの自由文。** フラグの後の自由文は何が大事かを Stage 1 に伝える。パイプラインは切り替えず、プラグインの transcript 規則を覆さない。`--whole-session` のときだけ、削除専用のターン絞り込みも駆動する（`/wiki-file --whole-session retry-policy の議論だけ`）：driver が渡された各ターンの content hash を再計算し、削除ではなく編集された entry があれば ingest を拒否するため、モデルはこの経路でターンを書き換え・要約・捏造できない。絞り落としたターンは filing されないので ledger にも入らず、後日の `/wiki-file --whole-session`、またはそこまで届く `--last=<N>` で改めて filing できる。
 
 **全体モードのプレビュー。** `--whole-session` では、Stage 1 の後・Stage 2 の前に、提案されたページ（パス、新規か既存ページの上書きか、題、要旨）を見せ、`Yes, write these pages` とあなたが承認したときだけ書く。それ以外の答え — `No, cancel`、修正、条件 — はすべてキャンセルで、何も書かれず、ターンも記録されない。filing する内容を変えたいときは、絞り込みの自由文を付けてコマンドを実行し直す。`write_mode=implicit` でもこのプレビューは飛ばせず、答えられない実行（`claude -p`）はここで止まる。無人の ingest には `/wiki-ingest-sessions` を使う。代わりに、通常の適用前の確認は 2 回目を問わない。
 
@@ -175,7 +175,7 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 再実行は incremental：turn ledger が前回所有済みのターンを落とし、ledger-skipped 数が報告されるため、incremental な再実行が無音の no-op になることはない。
 
-cc-log（FE-B'）入力は `doc_type=transcript` に pin され、プラグインが持つ規則（`agents/wiki-ingest-extract.md` の節 *Transcript distillation*）で最終状態へ蒸留される。この規則は wiki 自身の `transcript` 項目の内容にかかわらず効く。decision には決める側の話者の明示的な affirmative token が要る（`llmwiki/ingest/transcript_floor.py`、`llmwiki floor-check` として起動。沈黙は非承認）。token の無い claim は decision ではない — 承認された決定に負けた案はその決定の下の `[不採用]` 行として残し、それ以外の未承認の claim は記録しない。知見は、確かめたことが会話に現れているときだけ、日付と対象を付けて残す。作業の進め方は記録せず、会話そのもののページも作らない。
+cc-log（FE-B'）入力は `doc_type=transcript` に pin され、プラグインが持つ規則（`agents/wiki-ingest-extract.md` の節 *Transcript: write the wiki's articles*）で wiki の記事として書かれる。この規則は wiki 自身の `transcript` 項目の内容にかかわらず効く（「記事、日付つきの行、更新」参照）。decision には決める側の話者の明示的な affirmative token が要る（`llmwiki/ingest/transcript_floor.py`、`llmwiki floor-check` として起動。沈黙は非承認）。token の無い claim は decision として書かれず、検討して採用しなかった案は、決定のそばに、採らなかったことと理由を書く。今の状態の記述は、根拠の日付と、何を確かめたか（会話が版かコミットを示していればそれも）を付けて書く。残りの作業や未解決の事項は書かず、会話そのもののページも作らない。
 
 FE-B' の抽出は **fork 対応**：単一ファイル読み取りではなく、セッション（`session_id`）を — その agent/fork 子（親の `session_id` を持つ）を含めて — vendored DuckDB views（`llmwiki/ingest/cc_views.sql`。`inspect-cc-log` skill の `views.sql` を byte 単位で vendor したコピーで、sync され contract test で drift ガードされる）から projector `llmwiki/ingest/cc_log_project.py` で投影する。注入された boilerplate を除去し、圧縮要約 record（harness が作る過去ターンの要約。`isCompactSummary` が付く）を落とし、turn は content hash `md5(nfc_normalize(role) ‖ 0x1F ‖ nfc_normalize(text))` で **exact かつ長さ非依存**に dedup する（thinking ブロックは SQL レベルで除外）。wiki-local な **turn ledger**（`.cc-turn-ledger.jsonl`、`llmwiki/ingest/ledger.py` が書く）が各 owned turn の hash を初回 ingest で記録するため、同じセッションの再取り込み — またはセッション間で共有される prefix — でも各 turn は **1 回だけ** file される（first-ingested-owns、path 跨ぎ・再実行跨ぎで冪等）。ledger 差分はトランザクション内で journal され、さらに diff 自体が**トランザクションロック内**で走る：`begin` は turn 抽出をロック前（read-only）に行うが、seen-set の読み取りと owned turn の drop は `.llmwiki.lock` 保持後にのみ行うため、並行 ingest の `finish` が diff とロックの間に append で割り込めない（重複 file・first-owner 競合なし）。失敗したセッションは何も所有せず、次のセッションが共有 prefix を file し直す（欠落なし）。dedup/ledger の単位は **CC record**（`record_uuid`）であって会話 turn ではない：合成された replay record（1 record に複数の `USER:`/`ASSISTANT:` ブロックを埋め込んだもの）は 1 単位として扱い、会話粒度への分解は non-goal。
 
@@ -183,13 +183,13 @@ FE-B' の抽出は **fork 対応**：単一ファイル読み取りではなく�
 
 Path B は**解決されたセッション集合の全 cc-log セッション**を 1 コマンドで ingest する。セッション集合は次の優先順で解決する — 明示 `--workspace`（workspace 全体の `_projects/_state/*.json` を project filter なしで union）；なければ明示 `--pj <name>`（`_projects/_state/*.json` を `project == <name>` で filter）；なければ no-args で解決済み wiki scope（`resolve-root` の `WIKI_SCOPE`）に追従する：scope `workspace` は同じ workspace 全体 union、scope `pj`/`prompt` はこのセッション自身の taskflow-applied project（`_projects/_state/<sid>.json`）を解決し、未解決なら `--pj <name>` を促して fail-closed、scope `cwd`（不変・legacy/standalone）— および CWD 近傍の wiki である scope `child` — は実行中セッションの CC プロジェクトディレクトリ（ground-truth：現在のセッションの `<sid>.jsonl` を含むディレクトリ）を解決する。その後 session id をセッション開始タイムスタンプの昇順に並べ、既存の per-transaction ingest サイクルを **1 セッション 1 トランザクション**でループする（failure-continue、glob ループと同じ `N total / M succeeded / K failed / S dedup-skipped` サマリ。ロック保持やその他のトランザクション残骸は 1 セッションの失敗ではなく、実行全体を止める — 「回復（recovery）」参照）。dedup は ledger 駆動なので、プロジェクトの成長に伴う再実行は **incremental**：既に所有された turn は skip され、サマリは解決したセッション数と **ledger-skipped turn 数**も報告するため、incremental な再実行が無音の no-op になることはない。0 件マッチ / セッション集合解決不能は明示的エラー（fail-closed）。
 
-**保存対象。** 記録されるのは最終状態へ蒸留したものなので、何を残すかは利用者が選ぶ。`--focus "<subject or kind>"` は主題（`retry と backoff`）または種類（`決定と仕様だけ`）を名指しし、Stage 1 への文脈として届く。`--no-focus` は名指しせずに進めるという指示。どちらも無いと、lock する前に警告を示し、`write_mode` によらず 1 問（`Proceed without a target` / `Cancel`）を問う。答えられない非対話の実行は止まり、`--focus` か `--no-focus` を求める。focus が絞るのは Stage 1 が記録するものだけ：処理したセッションのターンはすべて focus にかかわらず filing 済みとして記録されるので、後で別の focus で取り込み直してもそのセッションに新しいものは無い（残したターンだけを filing する `/wiki-file --whole-session` の絞り込みとは違う）。Stage 1 がページを 1 つも提案しないセッションは 0 ページで commit し、`succeeded` と数えられ、そのターンは filing 済みとして記録される。サマリの最後に `focus: <text>` または `focus: none` が付く。
+**保存対象。** 記録されるのは、会話が主題について確定したことであって会話そのものではないので、何を残すかは利用者が選ぶ。`--focus "<subject or kind>"` は主題（`retry と backoff`）または種類（`決定と仕様だけ`）を名指しし、Stage 1 への文脈として届く。`--no-focus` は名指しせずに進めるという指示。どちらも無いと、lock する前に警告を示し、`write_mode` によらず 1 問（`Proceed without a target` / `Cancel`）を問う。答えられない非対話の実行は止まり、`--focus` か `--no-focus` を求める。focus が絞るのは Stage 1 が記録するものだけ：処理したセッションのターンはすべて focus にかかわらず filing 済みとして記録されるので、後で別の focus で取り込み直してもそのセッションに新しいものは無い（残したターンだけを filing する `/wiki-file --whole-session` の絞り込みとは違う）。Stage 1 がページを 1 つも提案しないセッションは 0 ページで commit し、`succeeded` と数えられ、そのターンは filing 済みとして記録される。サマリの最後に `focus: <text>` または `focus: none` が付く。
 
 `--pj <name>` スコープ（および no-args の `pj`/`prompt` 解決）は **taskflow が登録したセッションのみ**（`_projects/_state/*.json` の `project == <name>`）を対象にし、CC ディレクトリ全体ではない：`_state` ファイルの無いセッションは `--pj` 集合に入らない。`--workspace`（および workspace-scoped wiki での no-args）はこれを project 制限なしの全登録セッションに拡げる — あくまで taskflow が登録した範囲であり、CC ディレクトリ全体ではない。standalone/legacy リポジトリの全 CC セッションを対象にするには、cwd-scoped wiki で両フラグを省く（ドライバが CC ディレクトリを ground truth として解決する）。CC セッションログ corpus 全体（`~/.claude/projects`、および `$CLAUDE_CONFIG_DIR` 設定時はその `projects/` も）をセッションごとに再スキャンする（N セッション → N スキャン）のを避けるため、read-only の `project-batch` verb がループ前に全セッションの turn を **1 回**のスキャンで抽出する（per-session の turn ファイルを temp dir に書き、ループが cleanup する）。各 `begin` は `--turns` で抽出済み turn を受け取り、安価な per-session の dedup + ledger 差分のみを実行するので、ledger の read-after-write が逐次に保たれる。
 
 ### Query — `search` verb と `wiki-query` skill
 
-wiki が active で**かつ off にトグルされていない**時（`wiki:off` はそのセッションの注入を抑止する）、注入されるコンテキストが解決した wiki 用の正確なコマンド `llmwiki search <root> --q "<distinctive words>"` を Claude に渡す。`search` はページ本文の中身検索で、一致したページを関連度の高い順に返す（既定は上位 10 件、`--k N` で変更）。各ページに一致行とその節見出しが付く。Claude は関係しそうなページを `wiki/` と `wiki/derived/` の**両方**から読み、すべての claim をページパスで citation する。パスが trust tier を表す（`wiki/` = source、`wiki/derived/` = derived）。`wiki-query` skill はその結果の引き方・読み方を書いた文書で、description でも起動する。wiki への Grep は下の「Read-path guard」で拒否される。wiki を自分で grep したいときは、自分の端末で実行する。ページの行は item mark（`[不採用]`、`[置換済み …]`、`[実施 …]`、`[確認 …]`）で始まりうる。query skill は mark を意味どおりに読み、日付つきの行に頼るときはその日付を示す（「Item marks」参照）。既定で read-only。明示的な自然言語の依頼（LLM 判断）がある時のみ回答を wiki へ filing する — 意図の判断を一切挟まず意図的に filing したい場合は `/wiki-file` を使う。読んだ回答をそのまま残す正式な使い方は 2 段の手順：まとめを頼んで読み、その後 *「それをページとして保存して」* と頼む。既に読んだ回答は問いなしで filing される。依頼 1 回で内容の作成も求める（*「まとめて保存して」*）と、ページの内容をそのまま見せ、`write_mode` によらず、あなたが承認してからだけ書く。どちらの経路でも redaction → write-tool ゲート → 単一トランザクションの包絡は同じ。
+wiki が active で**かつ off にトグルされていない**時（`wiki:off` はそのセッションの注入を抑止する）、注入されるコンテキストが解決した wiki 用の正確なコマンド `llmwiki search <root> --q "<distinctive words>"` を Claude に渡す。`search` はページ本文の中身検索で、一致したページを関連度の高い順に返す（既定は上位 10 件、`--k N` で変更）。各ページに一致行とその節見出しが付く。Claude は関係しそうなページを `wiki/` と `wiki/derived/` の**両方**から読み、すべての claim をページパスで citation する。パスが trust tier を表す（`wiki/` = source、`wiki/derived/` = derived）。`wiki-query` skill はその結果の引き方・読み方を書いた文書で、description でも起動する。wiki への Grep は下の「Read-path guard」で拒否される。wiki を自分で grep したいときは、自分の端末で実行する。ページの行は日付で始まりうる（その日に対象領域で起きたこと）。記述は括弧つきの日付（決めた日か確かめた日）を持ちうる。query skill は、日付つきの記述に頼るときはその日付を示し、採用されなかった案と書かれた行を、採った決定として示さない（「記事、日付つきの行、更新」参照）。既定で read-only。明示的な自然言語の依頼（LLM 判断）がある時のみ回答を wiki へ filing する — 意図の判断を一切挟まず意図的に filing したい場合は `/wiki-file` を使う。読んだ回答をそのまま残す正式な使い方は 2 段の手順：まとめを頼んで読み、その後 *「それをページとして保存して」* と頼む。既に読んだ回答は問いなしで filing される。依頼 1 回で内容の作成も求める（*「まとめて保存して」*）と、ページの内容をそのまま見せ、`write_mode` によらず、あなたが承認してからだけ書く。どちらの経路でも redaction → write-tool ゲート → 単一トランザクションの包絡は同じ。
 
 ### Read-path guard
 
@@ -243,28 +243,26 @@ dispatch し、qmd の上位 k の ranked 結果を同じ出力の形（各ペ�
 
 ### Lint — `/wiki-lint`
 
-read-only。決定的な link / index グラフ検査（`llmwiki/lint/link_lint.py`、`llmwiki/core/wiki_index.py`、`llmwiki lint` として起動）に加え transcript 限定の型別 lint（v1）を実行し、優先順位付きの「next questions」リストを報告する。書込は一切しない。`lint` verb の最後の出力行 `mark-format:` は、item mark が読めない・置き場所がよくない・集合に無い・日付が未来であるページ行を全ページ分列挙する（「Item marks」参照）。
+read-only。決定的な link / index グラフ検査（`llmwiki/lint/link_lint.py`、`llmwiki/core/wiki_index.py`、`llmwiki lint` として起動）に加え transcript 限定の型別 lint（v1）を実行し、優先順位付きの「next questions」リストを報告する。書込は一切しない。
 
-蒸留されたページは decision の承認を引用しない。よって `FLOOR-VIOLATION` だけでは decision が未承認だったとは言えない：フラグを頼る前に、ページが指す raw の transcript（`raw/derived/…`）で承認を確かめる。
+transcript から書かれたページは decision の承認を引用しない。よって `FLOOR-VIOLATION` だけでは decision が未承認だったとは言えない：フラグを頼る前に、ページが指す raw の transcript（`raw/derived/…`）で承認を確かめる。
 
 transcript decision floor の affirmative-token 判定（`AFFIRMATIVE_TOKENS`、`transcript_floor.py`）は**英語専用**。日本語の transcript では、現状すべての `decisions` 候補がこのチェックに失敗し `FLOOR-VIOLATION` を発火する — floor は日本語コンテンツに対して事実上 inert であり、代わりに手動判断が必要になる。これは既知・受容済みの制限（日本語の肯定/否定は主に postfix であり、同じ token 方式では確実に検出できない）であり、不具合ではない。fail する方向は保守的（over-flag であり、false-admit ではない）に保たれる。
 
-### Item marks
+### 記事、日付つきの行、更新
 
-ページの行は、プラグインが定める（`llmwiki/core/marks.py`、wiki の `SCHEMA.md` §6 にも列挙）閉じた集合の mark を行頭に置ける：
+transcript から作られるページ（`/wiki-file`、`/wiki-ingest-sessions`、pi-log）は、会話が扱った主題についての記事で、その会話を読んでいない読み手のために書かれる。規則はプラグイン自身のもの（`agents/wiki-ingest-extract.md` の節 *Transcript: write the wiki's articles*）で、各行は、いつ書かれたかを知らない人が後で読んでも正しいことを狙う：
 
-| Mark | 意味 |
-|---|---|
-| `[不採用]` | 採用されなかった案。負けた相手の決定の `[実施 …]` 行の直下の子項目 |
-| `[置換済み YYYY-MM-DD]` | その日に置き換えられ、もう現行ではない |
-| `[実施 YYYY-MM-DD]` | 対象領域の出来事とその日付。決定なら決めた日であり、適用済みという意味ではない |
-| `[確認 YYYY-MM-DD <target>]` | その日にその対象で確かめた知見（版かコミット。ソースに無ければ `版不明`） |
+- 今の状態の記述は現在形で、それが拠る日付を付ける — `(decided 2026-08-04)`、`(checked 2026-07-29 against duckdb 1.5.5)`。何を確かめたかと、会話が示していればその版かコミットも書く。示していなければ、版が分からないとページに書く。
+- 対象領域で起きたこと（リリース、マージ、実施した対策、下した決定）は、日付で始まる箇条の行 `- YYYY-MM-DD: …` として過去形で書く。日付は、会話が述べていればそれ、無ければそのターンの見出しの日付（UTC）から取る：日本時間の 0 時〜9 時のターンは前日の日付になる。「昨日」を日付に直すことはしない。
+- 検討して採用しなかった案は、決定のそばの独立した行に、採らなかったことと理由を書く。
+- 作業が進むと正しくなくなること（次にやること、未解決のこと、今失敗していること）は書かない。プロジェクトのタスクに置く。会話の進み方は `raw/` とセッションログに残り、ページに入るのは、その主題の読み手が後で自力で見つけ直さなければならなくなる場合だけ。
 
-mark は行の内容の先頭（インデントと箇条の後）に置き、日付は実在の日で未来ではない。1 行に置けるのは、先頭の `[置換済み …]` が最大 1 つと、その後の他の 3 つのうち最大 1 つ。transcript の日付はそのターンの UTC の日付なので、日本時間の 0 時〜9 時のターンは前日の日付になる。hook が毎ターン 1 行の `[wiki-marks]` 説明を注入するので、モデルは mark を意味どおりに読む。
+**更新は記事の編集。** `begin` は、その origin が書ける層に既にあるページの一覧を書く — projection origin（`/wiki-file`、`/wiki-ingest-sessions`、pi-log）なら `wiki/derived/`、`/wiki-ingest-docs` なら `wiki/derived/` 以外の `wiki/`。1 ページ 1 行（パス、題、最初の段落の先頭）で、そのファイルのパスを `catalog_path` として出力する。書込みを伴う 3 つのコマンドはすべてこれを Stage 1 に渡す。ソースが、記事のある主題に何かを足すとき、Stage 1 は新しいページではなくそのページの更新を提案する：現在形の記述は今の姿に書き換え、起きたことは日付で始まる新しい行として足し、既存の日付で始まる行はすべて残す。ソースとページが食い違うときは、日付の新しい方が今の姿で、古い方は「それまで何だったか」を述べる日付つきの行として残る。日付で決まらないとき（同じ日の 2 つの記述など）は両方を残し、食い違いを `contradictions` に挙げる。まとめ取り込み（`/wiki-ingest-sessions`）はセッションを開始時刻順に 1 本ずつ別のトランザクションで処理する。セッションは時間が重なりうるので、その順序はメッセージの順序ではなく、どちらの記述が新しいかは記述の日付で決める。
 
-- **何を検査するか。** projection origin（`/wiki-file`、`/wiki-ingest-sessions`、pi-log）の Stage 2 の書込では、行頭の mark の日付・対象・順序が読めないものを拒否し（`REJECTED mark_format`）、ingest は何も書かずに rollback する。同じコマンドを実行し直す。それ以外の違反 — 行の途中の mark、集合に無い角括弧の語、見出し・表の行、未来の日付、`[実施 …]` の下に無い `[不採用]` 行 — と、どう書かれたかにかかわらず全ページ（文書と `file` の filing は書込では検査しない）は、`lint` が `mark-format:` として報告する。mark の付け忘れはチェッカーには分からない。
-- **プラグインが書くもの。** 新しい transcript ページは `[不採用]`、`[実施 …]`、`[確認 …]` を持つ。`[置換済み …]` は書かず、新しい決定に置き換えられた決定にも mark は付けない：そのページを `contradictions` に挙げ、古さは地の文で述べる。
-- **既存の wiki。** mark の集合と transcript の蒸留規則はプラグインと一緒に届くので、既存の wiki も変更なしでそれに従う。`SCHEMA.md` は書き換えられない。揃えたい管理者は `templates/SCHEMA.md` から新しい `transcript` 項目と §6 を写せる（任意 — 古い項目は使われない）。
+- **何を検査するか。** Stage 2 のすべての書込み — origin によらず、文書の取り込みを含む `apply-finish` と `ingest-apply` verb — で、置き換えるページの日付で始まる行を落とす更新は、何かを書く前に拒否される：`REJECTED history_dropped <page>:<line> …`。ingest は rollback し、どのターンも所有されないので、同じコマンドを実行し直せる。日付で始まる行とは、`YYYY-MM-DD` で始まる箇条（`-`、`*`、`+`）の行で、空白の違いは無視し、frontmatter とフェンスで囲まれたコードは数えない。`file` verb が書くページ（query の回答の filing）は Stage 2 を通らず、検査されない。
+- **何を検査しないか。** 上の書き方の規則はモデルへの指示で、書込み時にコードが強制するのはこの検査だけ。しかも守るのは日付で始まる行だけ：段落中の事実、表の行、見出しが更新で落ちても検出されず、日付で始まる行を言い換えた更新は落としたと判定されるので、日付つきの行の訂正はページを手で直す。更新が正しいページを選んだか、2 つの記述のうち新しい方を選んだかも検査しない。`lint` は日付で始まる行を検査しない（前のページ内容が要る）。
+- **既存の wiki。** 規則はプラグインと一緒に届くので、既存の wiki も変更なしでそれに従う。`SCHEMA.md` は書き換えられない。揃えたい管理者は `templates/SCHEMA.md` から新しい `transcript` 項目を写せる（任意 — 古い項目は使われない）。
 
 ### Promote — `/wiki-promote <wiki/derived/X.md>`
 
@@ -310,7 +308,7 @@ plugins/llm-wiki/
   .claude-plugin/plugin.json   # manifest: name / description / version / author.name
   hooks/
     hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py; PreToolUse (Grep|Bash|PowerShell) -> wiki_read_guard.py
-    wiki_marker_inject.py      # active wiki を解決 -> "wiki-active" ＋ "active wiki:" 行 ＋ "[wiki-marks]" 行 ＋ search コマンドを注入。dormant 時は silent
+    wiki_marker_inject.py      # active wiki を解決 -> "wiki-active" ＋ "active wiki:" 行 ＋ search コマンドを注入。dormant 時は silent
     wiki_read_guard.py         # wiki の中身への Grep / grep / rg / findstr / Select-String を拒否し search コマンドを示す。fail-open
   agents/
     wiki-ingest-extract.md     # Stage1 extract（tools: Read。書込ツールなし）
@@ -331,7 +329,7 @@ plugins/llm-wiki/
     __init__.py                # version ＋ 公開 re-export
     cli.py                     # verb dispatch（branch-local lazy import で read-only profile を強制）
     core/                      # 単一権威・dep-free
-      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py read_guard.py marks.py   # wiki_toggle: per-session wiki:on|off 状態；read_guard: wiki の中身への Grep / Bash / PowerShell 検索を判定；marks: 閉じた item mark 集合とその書式検査
+      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py read_guard.py catalog.py history.py   # wiki_toggle: per-session wiki:on|off 状態；read_guard: wiki の中身への Grep / Bash / PowerShell 検索を判定；catalog: begin が Stage 1 向けに書く既存ページの一覧；history: 更新が通る日付つきの行の検査
     write/                     # allowlist write ゲート ＋ promote
       write_tool.py transaction.py promote.py
     ingest/                    # duckdb

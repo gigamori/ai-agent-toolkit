@@ -200,47 +200,26 @@ def test_inert_config_keys_do_not_change_hook_output(tmp_path, scope, prompt):
     )
 
 
-_READER_LINE = (
-    "[wiki-marks] A line in a wiki page may start with a mark from a fixed set: "
-    "[不採用] = an alternative that was not adopted, listed under the decision "
-    "it lost to; [置換済み YYYY-MM-DD] = replaced on that date and no longer "
-    "current; [実施 YYYY-MM-DD] = an event in the subject on that date (a measure "
-    "carried out, a release, a decision taken \u2014 for a decision, the date it "
-    "was decided, not that it is in effect); [確認 YYYY-MM-DD <target>] = a "
-    "finding verified on that date against that target (a version or commit, or "
-    "版不明 when the source names none). Never present a [不採用] or [置換済み] line "
-    "as current, and give the date when you rely on a dated line."
-)
-
-
 def _unmet(*checks):
     return [label for label, holds in checks if not holds]
 
 
-def test_injection_explains_the_closed_mark_set_in_one_line(tmp_path):
+def test_injection_carries_no_mark_line_and_the_subagent_sentence_hands_over_the_search_command(
+        tmp_path):
     _make_wiki(tmp_path)
     ctx = _ctx(_run(tmp_path, session_id="sid-a"))
-    off_ctx = _ctx(_run(tmp_path, prompt="wiki:off", session_id="sid-a"))
-    lines = ctx.split("\n")
-    on_index = next((i for i, line in enumerate(lines)
-                     if line.startswith("[wiki:on]")), None)
-    marks_index = lines.index(_READER_LINE) if _READER_LINE in lines else None
     parts = ctx.split("A subagent does not receive this context", 1)
     subagent_sentence = parts[1].split("\n", 1)[0] if len(parts) == 2 else ""
     unmet = _unmet(
-        ("the explanation is carried as exactly one line",
-         lines.count(_READER_LINE) == 1),
-        ("the explanation comes before the display directive",
-         marks_index is not None and on_index is not None
-         and marks_index < on_index),
-        ("the subagent sentence hands over the [wiki-marks] line",
-         "[wiki-marks] line" in subagent_sentence),
-        ("nothing is explained while the wiki is switched off",
-         "[wiki-marks]" not in off_ctx),
+        ("the injection has no [wiki-marks] line", "[wiki-marks]" not in ctx),
+        ("the injection still carries the subagent sentence",
+         bool(subagent_sentence)),
+        ("the subagent sentence hands over the search command",
+         "search command" in subagent_sentence),
     )
     assert not unmet, (
-        "the injection must explain the closed mark set in one line that "
-        f"continues the reading guidance; unmet: {unmet}")
+        "item marks are abolished, so the injection must not explain them and the "
+        f"delegation sentence must name only the search command; unmet: {unmet}")
 
 
 def test_pj_split_guide_names_verified_findings_as_what_to_file(tmp_path):

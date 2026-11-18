@@ -42,21 +42,13 @@ new content (`op` tells new vs update). Honor the blob's `contradictions`
 (note staleness in the page rather than silently overwriting).
 Do not invent information beyond the proposals.
 
-The marks are `[不採用]`, `[置換済み YYYY-MM-DD]`, `[実施 YYYY-MM-DD]` and
-`[確認 YYYY-MM-DD <target>]`. For every proposal, whether or not it carries marks:
-
-- Copy every mark exactly as the proposal has it, at the start of its line, one item per
-  line. Add none, drop none, change none.
-- Put in backticks a mark you mention only as a word, and any bracketed word that starts
-  with one of the four mark words but is not a mark (a button label such as `[確認]`).
-- Use the entry's `title` as the page title, and state in plain prose, once on the page,
-  the `raw/…` source path the proposal names.
-- On `op: update`, keep every marked line of the existing page unchanged: copy the marked
-  lines the proposal carries and keep the ones in the existing wiki page, which you Read
-  (it is a wiki page, not the raw source the quarantine keeps from you). Write a stale
-  statement named in `contradictions` as stale in plain prose. Never mark a stale line
-  `[不採用]` or `[置換済み YYYY-MM-DD]`; `[不採用]` is only for an alternative that was
-  never adopted.
+Write what the proposal says, keeping each line's date and wording; copy a line that
+starts with a date (`- YYYY-MM-DD: `) exactly as it is. Use the entry's `title` as the
+page title and its `summary` as the first paragraph, and state in plain prose, once on
+the page, the `raw/…` source path the proposal names. On `op: update`, Read the existing
+wiki page (a wiki page, not the raw source the quarantine keeps from you): every line in
+it that starts with a date stays in the new page unchanged, and `apply-finish` rejects a
+page that drops one.
 
 A derived-origin page (origin
 `fe_b_prime`) targets `wiki/derived/...` only. Do NOT touch `index.md` or `log.md` —

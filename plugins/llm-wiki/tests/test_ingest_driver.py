@@ -1180,9 +1180,9 @@ def test_plan_fanout_previews_the_planned_pages_with_code_checked_existence(
         "touched": [page_b, page_a, page_c],
         "edits": [
             {"rel_path": page_a, "op": "update", "title": "A",
-             "summary": "sa", "proposal": "- [確認 2026-11-17 x 1.0] a"},
+             "summary": "sa", "proposal": "- 2026-11-17: a"},
             {"rel_path": page_b, "op": "new", "title": "B",
-             "summary": "sb", "proposal": "- [実施 2026-11-17] b"},
+             "summary": "sb", "proposal": "- 2026-11-17: b"},
         ],
     }, ensure_ascii=False), encoding="utf-8")
 
