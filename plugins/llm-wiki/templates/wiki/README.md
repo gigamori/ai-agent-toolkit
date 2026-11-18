@@ -17,10 +17,56 @@ Page frontmatter exposes the tag axes (design §2):
 ---
 provenance: source            # source | derived (mirrors location, D15)
 doc_type: spec                # transcript|article|paper|spec|runbook|incident|policy|guide | default
-derived_origin:               # derived-side origin (D12); present on derived pages
-                              #   conversation | cc-log | pi-log
 ---
 ```
+
+For cc-log / pi-log projection transactions, `apply-finish` and granular
+`ingest-apply` insert or replace these root keys on every new or updated page:
+
+```yaml
+---
+provenance: derived
+derived_origin: cc-log
+doc_type: transcript
+---
+```
+
+Pi-log uses `derived_origin: pi-log`. The values come from the transaction
+sidecar, not the worker; when both origins update one page, the latest transaction
+wins. The manifest itself is unchanged. Other header lines and all body bytes
+(including LF/CRLF and trailing newlines) are preserved. The final page, including
+these three lines, counts toward the byte budget. Untouched pages are not
+backfilled; raw, ledgers, FE-A and FE-B pages are not normalized.
+
+### Accepted projection-page frontmatter
+
+A header opens only at byte 0 with an exact `---` line and closes at the first
+exact `---` line; LF or CRLF must be consistent within the header. With no header,
+code adds one without stripping the body. A leading BOM, ambiguous fences,
+unclosed headers, directives, document terminators, disallowed control characters,
+TAB-led lines, duplicate root keys or unclassifiable root lines are rejected.
+Plain root keys match `[A-Za-z_][A-Za-z0-9_.-]*`; one-line quoted keys are also
+accepted except quoted spellings of the three code-owned axes.
+
+Only the three root axes must have single-line scalar values (empty, plain or
+closed single/double quotes, optionally followed by a comment). Collections,
+block scalars, anchors, aliases, tags and continuation lines on those axes are
+rejected. Other keys' values are opaque: flow values, quotes, anchors, nested
+content, block scalars and arbitrary space indentation are retained unchanged,
+not YAML-validated. Indentless sequence elements belong to the preceding root
+key only when its value is empty. Nested `doc_type` or `provenance` lines are not
+root axes. Comments and blank lines are retained; after the closing fence the
+body is not parsed.
+
+A rejected page gives `page_frontmatter` with the manifest entry, path, line and
+reason code, never the rejected value. Missing/invalid transaction origin, a CLI
+origin mismatch or projection doc_type other than transcript gives
+`transaction_metadata`, even for an empty manifest; FE-B also checks origin.
+Compound `apply-finish` checks every candidate before the first page write and
+rolls back the whole transaction on either gate (exit 1, `rolled_back: true`).
+Granular `ingest-apply` rejects without writes or a receipt for that call (exit 1)
+but leaves the transaction open: its orchestrator must call `finish fail` to
+restore any earlier cluster, raw and ledger writes.
 
 `source_ref` (the source-side origin, D12 — the relative `raw_path` plus an
 optional `external_locator` url/permalink) is **not** a required frontmatter

@@ -185,6 +185,18 @@ transaction, so one bad session never sinks the others), and prints a
 `succeeded / failed / skipped` summary plus how many sessions it resolved and how many
 turns it skipped, and the focus you used (`focus: none` when there was none).
 
+Before the first session is opened, the driver supplies the wiki's `write_mode` for the
+batch-head write confirmation; Claude does not need to search or parse the setting.
+A wiki setting of `implicit` is honored, and an explicit invocation override such as
+`write_mode=implicit` or `write_mode=explicit` takes priority. Without either setting the
+default is `explicit`: ask once before the sweep. Only `implicit` skips this confirmation;
+an unknown non-empty value does not. If the schema cannot be read as UTF-8, planning
+stops with an operational error (exit 3) and no wiki writes, rather than guessing a value.
+The returned value describes the setting when it was read, not a reservation: each
+session's `begin` still resolves and announces its own config, using the original override
+if supplied, so a setting changed in between may differ. This does not enforce approval
+in code, and applies to this session-set command, not document ingestion.
+
 What gets written is what the conversation settled, not the conversation itself (see
 *File this conversation* below), so you choose what to keep: `--focus "<subject or kind>"` names a subject (`retry and backoff`)
 or a kind (`decisions and specs only`); `--no-focus` says to go ahead without naming one.
@@ -276,6 +288,15 @@ and what was approved are both in range: if the approval comes in a later exchan
 proposal, use `--last=<N>` so the range reaches back to it. A summary you asked for is not an
 approval, so a decision inside it may not be recorded as a decision — use the two-step save
 for that.
+
+**Page labels are automatic.** On new or updated pages from cc-log or pi-log,
+the engine sets `provenance: derived`, `derived_origin: cc-log` (or `pi-log`), and
+`doc_type: transcript`. A later update from the other origin replaces that label;
+it is not a list of all sources. Other header fields and the body keep their exact
+bytes, including newlines. The worker's draft is kept unchanged; the saved page
+can differ by these three lines, which count toward the size limit. Pages not
+updated, source copies, ledgers, document imports and the two-step answer save
+are not relabeled.
 
 **Pages that already exist.** If your wiki already has an article on a subject, `/wiki-file`
 (like `/wiki-ingest-docs` and `/wiki-ingest-sessions`) updates it instead of starting a
@@ -541,6 +562,19 @@ line of the existing page. Nothing was written and no turn was recorded; run the
 again. The check compares only lines that start with a date and ignores differences in
 spacing, so a dated line that is reworded counts as removed: if that line itself needs
 correcting, edit the page by hand.
+
+**It stopped with `REJECTED page_frontmatter` or `transaction_metadata`.**
+The former means a projection page's header has unsupported structure (for example,
+a missing closing fence, duplicate root keys or a list instead of a scalar for one
+of the three automatic labels). Other fields' values, including lists and nested
+content, are preserved without being parsed. The message names the page and line,
+not the rejected value. The latter means the transaction's origin is missing or
+inconsistent, or its projection type is not transcript; Claude must not guess a
+label. The skill rolls back that transaction's changes; report the gate rather
+than bypassing it. For direct granular
+CLI use, a rejection alone has not rolled back: close the transaction with
+`finish fail`. The full accepted header structure is in
+[the page template](templates/wiki/README.md).
 
 **`/wiki-file` only saved the last exchange.**
 That is the default range. Pass `--last=<N>` for the last N exchanges, or `--whole-session` for

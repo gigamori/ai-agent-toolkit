@@ -59,6 +59,9 @@ from pathlib import Path
 
 from llmwiki.core import history
 from llmwiki.ingest import ingest_driver
+from llmwiki.ingest.page_frontmatter import (
+    PagePreparationRejected, prepare_page_manifest, resolve_page_axes,
+)
 from llmwiki.write import transaction
 from llmwiki.write.write_tool import WriteSession, WriteRejected
 
@@ -158,6 +161,12 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
         raise ingest_driver.DriverError(
             "no planned_clusters in sidecar; run `plan-fanout` before apply-finish")
 
+    try:
+        axes = resolve_page_axes(state, fe_origin)
+    except PagePreparationRejected as exc:
+        ingest_driver.finish(str(root), "fail")
+        raise ApplyFinishRejected(exc.gate, exc.reason) from exc
+
     # F2 (i): manifest count must equal the planned cluster count. A mismatch is
     # a fail (rollback) BEFORE applying — the order-as-ordinal contract cannot
     # hold if the counts differ.
@@ -190,6 +199,13 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
                 f"{ordinal}: {sorted(extra)}")
         manifests.append(entries)
 
+    try:
+        manifests = [prepare_page_manifest(entries, axes, ordinal=ordinal)
+                     for ordinal, entries in enumerate(manifests)]
+    except PagePreparationRejected as exc:
+        ingest_driver.finish(str(root), "fail")
+        raise ApplyFinishRejected(exc.gate, exc.reason) from exc
+
     # F2 (iii): a line that starts with a date, in a page this apply overwrites, must
     # be in the new text. Every origin, documents included: the line is the page's
     # record, whoever wrote the source. Checked BEFORE any write; nothing is written
@@ -217,7 +233,8 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
     try:
         for ordinal, entries in enumerate(manifests):
             sess = WriteSession(root, max_count=max_count, max_bytes=max_bytes,
-                                origin=ws_origin, initial_bytes=carried_bytes)
+                                origin=ws_origin, initial_bytes=carried_bytes,
+                                preserve_newlines=axes is not None)
             for entry in entries:
                 sess.add(entry["rel_path"], entry["content"])
             written = sess.commit()   # journals each target BEFORE writing (F1)

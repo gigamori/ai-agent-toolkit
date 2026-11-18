@@ -124,6 +124,7 @@ class WriteSession:
     initial_bytes: int = 0
     ops: list = field(default_factory=list)
     _bytes: int = 0
+    preserve_newlines: bool = False
 
     def add(self, rel_path: str, content: str) -> WriteOp:
         chk = classify_target(rel_path)
@@ -161,6 +162,9 @@ class WriteSession:
         for op in self.ops:
             dest = root / Path(op.rel_path)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(op.content, encoding="utf-8")
+            if self.preserve_newlines:
+                dest.write_bytes(op.content.encode("utf-8"))
+            else:
+                dest.write_text(op.content, encoding="utf-8")
             written.append(op.rel_path)
         return written

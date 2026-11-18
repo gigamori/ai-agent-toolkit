@@ -135,9 +135,16 @@ def test_apply_finish_rel_path_not_in_cluster_rolls_back(tmp_path):
     assert not (tmp_path / tx.LOCK_NAME).exists()
 
 
-def test_apply_finish_second_manifest_reject_rolls_back_first(tmp_path, capsys):
+def test_apply_finish_second_manifest_reject_rolls_back_first(tmp_path, capsys, monkeypatch):
     _init_wiki(tmp_path)
-    _begin_and_plan(tmp_path, ["wiki/derived/a.md", "wiki/b.md"], k="1")
+    _begin_derived(tmp_path, monkeypatch)
+    state = drv._read_sidecar(tmp_path)
+    state["apply_fanout_k"] = 1
+    drv._write_sidecar(tmp_path, state)
+    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/derived/a.md", "wiki/derived/b.md"]))
+    state = drv._read_sidecar(tmp_path)
+    state["planned_clusters"][1] = ["wiki/b.md"]
+    drv._write_sidecar(tmp_path, state)
     m0 = _manifest_file(tmp_path, "d0.json",
                         [{"rel_path": "wiki/derived/a.md", "content": "# A"}])
     m1 = _manifest_file(tmp_path, "d1.json",
@@ -328,6 +335,12 @@ def _apply_one(root, origin, rel, content, name, capsys):
     return _run_cli([str(root), origin, "--manifest", manifest], capsys)
 
 
+def _expected_page(origin, body):
+    if origin == "fe_b":
+        return body
+    return "---\nprovenance: derived\nderived_origin: cc-log\ndoc_type: transcript\n---\n" + body
+
+
 def _no_transaction_left(root):
     return _unmet(
         ("no lock is left", not (root / tx.LOCK_NAME).exists()),
@@ -353,7 +366,7 @@ def test_apply_finish_commits_an_update_that_keeps_every_dated_line(
         ("the update is committed",
          json.loads(captured.out).get("committed") is True),
         ("the page carries the rewritten text, whitespace changes included",
-         page.read_text(encoding="utf-8") == rewritten),
+         page.read_text(encoding="utf-8") == _expected_page(origin, rewritten)),
     )
     assert not unmet, (
         "rewording the statements and respacing the dated lines must pass; "
@@ -390,7 +403,7 @@ def test_apply_finish_does_not_check_a_page_that_has_no_existing_content(
     root, page = _open_update(tmp_path, monkeypatch, "fresh", origin, rel, None)
     content = "# Fresh\n\n- 2026-04-01: only the new text\n"
     rc, _ = _apply_one(root, origin, rel, content, "fresh.json", capsys)
-    assert rc == 0 and page.read_text(encoding="utf-8") == content, (
+    assert rc == 0 and page.read_text(encoding="utf-8") == _expected_page(origin, content), (
         "a page with no existing content has no dated line to keep, so it is written")
 
 

@@ -554,3 +554,140 @@ def test_pi_ts_ascending_order_cwd_path(tmp_path, monkeypatch):
     out = drv.session_plan(str(tmp_path), kind="fe_pi_log", sid=sid_early)
     assert out["scope"] == "cwd"
     assert out["sids"] == [sid_early, sid_late]
+
+
+def _write_mode_plan_root(tmp_path, monkeypatch, kind):
+    root = tmp_path / "wiki-root"
+    root.mkdir()
+    _init_wiki(root)
+    page = root / "wiki" / "derived" / "existing.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# 既存の記事\n\n𠮷の記録\n", encoding="utf-8")
+    state_dir = tmp_path / "state"
+    for n in (1, 2, 3):
+        _write_state(state_dir, _sid(n), "p")
+    monkeypatch.setattr(drv, "_state_dir", lambda cwd=None: state_dir)
+    monkeypatch.setattr(drv, "_order_sids_by_started_ts", lambda sids: sorted(sids))
+    if kind == "fe_pi_log":
+        sessions_dir = _use_pi_agent_dir(tmp_path, monkeypatch)
+        _write_pi_session(sessions_dir / "--proj--", _sid(2),
+                          "2026-07-02T12-00-00-000Z")
+        _write_pi_session(sessions_dir / "--proj--", _sid(1),
+                          "2026-07-02T09-00-00-000Z")
+    return root, str(state_dir / "*.json")
+
+
+def _wiki_snapshot(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+            for p in root.rglob("*")}
+
+
+@pytest.mark.parametrize("kind", ["auto", "fe_pi_log"])
+@pytest.mark.parametrize("schema_rel,text,expected", [
+    ("SCHEMA.md", "---\ntitle: schema\n---\n# SCHEMA\n", "explicit"),
+    ("SCHEMA.md", "---\nconfig:\n  write_mode:  # use default\n---\n", "explicit"),
+    ("SCHEMA.md", "---\nconfig:\n  write_mode: explicit\n---\n", "explicit"),
+    ("SCHEMA.md", "---\nconfig:\n  write_mode: implicit # explicit|implicit\n---\n", "implicit"),
+    ("custom-schema.md", "---\nconfig:\n  write_mode: implicit\n---\n", "implicit"),
+    ("SCHEMA.md", "---\nconfig:\n  write_mode: unrecognized\n---\n", "unrecognized"),
+], ids=["missing-config", "empty-value", "explicit", "commented-implicit",
+        "custom-schema", "unknown-value"])
+def test_session_plan_reports_read_only_write_mode(
+        tmp_path, monkeypatch, capsys, kind, schema_rel, text, expected):
+    root, pattern = _write_mode_plan_root(tmp_path, monkeypatch, kind)
+    (root / ".llmwiki").write_text(f"version: 1\nschema: {schema_rel}\n", encoding="utf-8")
+    (root / schema_rel).write_text(text, encoding="utf-8")
+    before = _wiki_snapshot(root)
+    expected_out = {
+        "sids": [_sid(1), _sid(2)] if kind == "fe_pi_log" else [_sid(1), _sid(2), _sid(3)],
+        "scope": "pj", "pattern": pattern,
+        "filtered_out": 1 if kind == "fe_pi_log" else 0,
+        "write_mode": expected,
+    }
+    out = drv.session_plan(str(root), pj="p", kind=kind)
+    assert out == expected_out, "confirmation needs the code-resolved value before begin"
+    assert _wiki_snapshot(root) == before, "session-plan must not create transaction or wiki state"
+    rc = drv.main(["session-plan", str(root), "--pj=p", f"--kind={kind}"])
+    captured = capsys.readouterr()
+    assert rc == 0 and captured.err == ""
+    assert json.loads(captured.out) == expected_out
+    assert _wiki_snapshot(root) == before
+    assert (root / "wiki/derived/existing.md").read_text(encoding="utf-8") == "# 既存の記事\n\n𠮷の記録\n"
+
+
+@pytest.mark.parametrize("kind", ["auto", "fe_pi_log"])
+@pytest.mark.parametrize("failure", ["missing", "directory", "invalid-utf8", "permission"])
+def test_session_plan_schema_failure_is_operational_without_writes(
+        tmp_path, monkeypatch, capsys, kind, failure):
+    from pathlib import Path
+
+    root, _ = _write_mode_plan_root(tmp_path, monkeypatch, kind)
+    schema = root / "SCHEMA.md"
+    if failure in ("missing", "directory"):
+        schema.unlink()
+        if failure == "directory":
+            schema.mkdir()
+    elif failure == "invalid-utf8":
+        schema.write_bytes(b"\xff\xfeinvalid schema")
+    else:
+        read_text = Path.read_text
+
+        def _deny_schema(path, *args, **kwargs):
+            if path == schema:
+                raise PermissionError("schema access denied")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _deny_schema)
+    before = _wiki_snapshot(root)
+    rc = drv.main(["session-plan", str(root), "--pj=p", f"--kind={kind}"])
+    captured = capsys.readouterr()
+    assert rc == 3, "unreadable schema must not masquerade as a resolved explicit value"
+    assert captured.out == ""
+    assert "session-plan: schema not readable" in captured.err
+    assert str(schema) in captured.err
+    assert "Traceback" not in captured.err
+    assert _wiki_snapshot(root) == before, "a schema failure must leave the wiki untouched"
+
+
+@pytest.mark.parametrize("configured,override,expected", [
+    ("implicit", "explicit", "explicit"),
+    ("explicit", "implicit", "implicit"),
+    ("unrecognized", None, "unrecognized"),
+])
+def test_session_plan_does_not_apply_the_begin_override(
+        tmp_path, monkeypatch, configured, override, expected):
+    root, _ = _write_mode_plan_root(tmp_path, monkeypatch, "auto")
+    (root / "SCHEMA.md").write_text(
+        f"---\nconfig:\n  write_mode: {configured}\n---\n", encoding="utf-8")
+    planned = drv.session_plan(str(root), pj="p")
+    assert planned["write_mode"] == configured
+    source = tmp_path / "source.txt"
+    source.write_text("document body", encoding="utf-8")
+    begun = drv.begin(str(root), str(source), kind="fe_b", write_mode=override,
+                      out_dir=str(tmp_path / "output"))
+    try:
+        tier = "prompt" if override else "wiki"
+        assert f"[wiki] write_mode = {expected} ({tier})" in begun["declaration"]
+        resolved = drv.config_resolver.resolve_all(
+            {}, {"write_mode": planned["write_mode"]})
+        assert drv.config_resolver.write_mode_skips_confirmation(resolved) == (configured == "implicit")
+    finally:
+        drv.finish(str(root), "fail")
+
+
+def test_session_plan_value_does_not_reserve_the_begin_configuration(tmp_path, monkeypatch):
+    root, _ = _write_mode_plan_root(tmp_path, monkeypatch, "auto")
+    schema = root / "SCHEMA.md"
+    schema.write_text("---\nconfig:\n  write_mode: implicit\n---\n", encoding="utf-8")
+    planned = drv.session_plan(str(root), pj="p")
+    assert planned["write_mode"] == "implicit"
+    schema.write_text("---\nconfig:\n  write_mode: explicit\n---\n", encoding="utf-8")
+    source = tmp_path / "source.txt"
+    source.write_text("document body", encoding="utf-8")
+    begun = drv.begin(str(root), str(source), kind="fe_b",
+                      out_dir=str(tmp_path / "output"))
+    try:
+        assert "[wiki] write_mode = explicit (wiki)" in begun["declaration"]
+        assert planned["write_mode"] == "implicit", "a read-time value is not a reservation"
+    finally:
+        drv.finish(str(root), "fail")

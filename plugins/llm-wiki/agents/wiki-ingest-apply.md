@@ -50,8 +50,17 @@ wiki page (a wiki page, not the raw source the quarantine keeps from you): every
 it that starts with a date stays in the new page unchanged, and `apply-finish` rejects a
 page that drops one.
 
+For projection origins (`fe_b_prime` / `fe_pi_log`), code owns the final root
+`provenance`, `derived_origin` and `doc_type`: both `apply-finish` and granular
+`ingest-apply` set `derived`, `cc-log` / `pi-log`, and `transcript` from the
+transaction sidecar. Author full pages normally; preserve unrelated frontmatter
+and nested keys. Do not fetch configuration or repair headers to supply these
+values. The manifest stays unchanged; only these root lines are normalized in
+the saved page before history and budget checks. The engine validates header
+boundaries and root axes, not YAML values on other keys.
+
 A derived-origin page (origin
-`fe_b_prime`) targets `wiki/derived/...` only. Do NOT touch `index.md` or `log.md` —
+`fe_b_prime` / `fe_pi_log`) targets `wiki/derived/...` only. Do NOT touch `index.md` or `log.md` —
 the orchestrator regenerates the index, appends the log, and finalizes the single
 transaction centrally after the fan-out join. <!-- design: D23 -->
 
@@ -67,7 +76,8 @@ no code fences, no gate commentary mixed in. If there is no page to write, retur
 
 Everything downstream is the orchestrator's: it runs the `apply-finish` verb over
 your manifest (where the write gates fire — `cross_namespace`, `budget`, `path`,
-`protected`, `absolute`, `traversal`), routes any `REJECTED <gate>` signal
+`protected`, `absolute`, `traversal`, `history_dropped`, `page_frontmatter`,
+`transaction_metadata`), routes any `REJECTED <gate>` signal
 (`budget` → the human gate; the rest → finish fail), collects the `written:` paths
 as `expected_pages`, and finalizes centrally. You never execute a verb and never
 see or handle those signals.

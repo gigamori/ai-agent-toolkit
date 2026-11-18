@@ -231,6 +231,31 @@ def _session_plan_parse(line):
     return drv._parse_opts(tokens[tokens.index(_SP_VERB) + 1:])
 
 
+def test_session_confirmation_uses_the_plan_value_and_preserves_the_override():
+    _, body = _load_skill_md("wiki-ingest-sessions")
+    plan = _heading_section(body, r"^## Step 2 —", 2)
+    loop = _heading_section(body, r"^## Step 3 —", 2)
+    begin = _heading_section(body, r"^## Step 4 —", 2)
+    unmet = _unmet(
+        ("JSON includes filtered_out", '"filtered_out": <n>' in plan),
+        ("JSON includes write_mode as a string", '"write_mode": <str>' in plan),
+        ("Step 0 override wins", "Step 0's `write_mode=` override takes priority" in plan),
+        ("otherwise use the returned field", "otherwise use `session-plan.write_mode`" in plan),
+        ("no model-side config discovery", "Do not look up or parse the wiki config yourself" in plan),
+        ("the value is explicitly read-time only", "read-time value, not a reservation" in plan),
+        ("schema failures stop instead of guessing", "do not guess `explicit`" in plan),
+        ("confirmation is connected to Step 2", "Use the confirmation value from Step 2" in loop),
+        ("only implicit skips confirmation", "Only `implicit` skips" in loop),
+        ("unknown values keep the confirmation", "including an unknown value" in loop),
+        ("begin receives only the original override",
+         "Pass only Step 0's original override to `begin`" in begin),
+        ("the plan value never becomes an override", "do not copy `session-plan.write_mode` into `$WRITE_MODE`" in begin),
+        ("begin still resolves and declares", "`begin` re-resolves and declares" in begin),
+        ("begin flag wiring is unchanged", '${WRITE_MODE:+--write_mode="$WRITE_MODE"}' in begin),
+    )
+    assert not unmet, f"pre-begin confirmation must use code output without pinning begin's config; unmet: {unmet}"
+
+
 def test_session_plan_line_count():
     lines = _session_plan_lines()
     assert len(lines) == _SP_SELECTOR_LINES, (

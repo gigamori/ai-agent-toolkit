@@ -154,7 +154,8 @@ budget, opening no transaction):
         (read-only Path B resolver, T6 / F1-b/F2-B, design C; D2/D3/D4/D5/D6
         workspace-session-ingest.md)
     Resolve the SET of session ids for a Path B project ingest and return them
-    ORDERED BY session-start ts ASCENDING — and nothing else. It does NOT
+    ORDERED BY session-start ts ASCENDING, plus the wiki/default `write_mode`
+    resolved without a prompt override. It does NOT
     partition ownership / emit an owned-turn manifest (F1-b/F2-B: ownership is
     decided per-begin by the ledger diff); it does NOT open a transaction (read
     only, outside the verb budget).
@@ -235,8 +236,14 @@ budget, opening no transaction):
     the verb empty and silently change the resolved set).
     Zero matches is an explicit error (fail-closed, like `enumerate`). Print
     {sids: [sid,...], scope: "pj"|"workspace"|"cwd", pattern: <state-glob or
-    project-dir>, filtered_out: <n>} (`filtered_out` is present for the
-    `fe_pi_log` pj-path; 0 for every other path).
+    project-dir>, filtered_out: <n>, write_mode: <str>} (`filtered_out` is present
+    for the `fe_pi_log` pj-path; 0 for every other path). `write_mode` uses the
+    marker's schema path and the same config resolver as `begin`: missing/empty
+    config falls back to `explicit`; unknown non-empty values are preserved, as
+    in `begin` (only `implicit` skips confirmation). An unreadable or non-UTF-8
+    schema raises DriverOpError (exit 3), with no write or guessed value.
+    This is a read-time value, not a reservation: `begin` still resolves and
+    declares its own values, honoring any prompt override at that later time.
 
   project-batch <root> <sid> [<sid>...] [--kind=auto|fe_b_prime|fe_pi_log]
         (read-only Path B scan-collapse; R1/F-H1)
@@ -1931,8 +1938,8 @@ def session_plan(wiki_root: str, *, pj: "str | None" = None,
 
     Read-only (no lock / checkpoint / write / transaction). Ownership is NOT
     partitioned here (F1-b/F2-B): each begin decides ownership dynamically via
-    the ledger diff. `wiki_root` is accepted for surface parity with the other
-    verbs and to confirm it is a wiki root, but the state dir and session-log
+    the ledger diff. `wiki_root` confirms the marker and supplies the schema for
+    resolving `write_mode` without a prompt override. The state dir and session-log
     dir are resolved off the process CWD / $HOME (not under the wiki root).
 
     `kind` (design C, OI-1 change point 9): `auto`/`fe_b_prime` resolves cc-log
@@ -1995,15 +2002,25 @@ def session_plan(wiki_root: str, *, pj: "str | None" = None,
                      fallback (F-6); scope "cwd".
     Zero matches -> DriverError (fail-closed, like enumerate).
 
-    Output: {sids: [sid,...], scope: "pj"|"cwd", pattern: <state-glob|dir>,
-             filtered_out: <n>}. `filtered_out` counts sids present in
-             taskflow state but with no discoverable pi session file (only
-             possible on the `fe_pi_log` pj-path); it is 0 on every other path.
+    Output: {sids: [sid,...], scope: "pj"|"workspace"|"cwd", pattern: <state-glob|dir>,
+             filtered_out: <n>, write_mode: <str>}. `filtered_out` counts sids
+             present in taskflow state but with no discoverable pi session file
+             (only possible on the `fe_pi_log` pj-path); it is 0 on every other path.
+    `write_mode` is the wiki/default read-time value, not a reservation for begin.
+    Missing/empty config uses the default; unknown non-empty values are preserved
+    like begin. Schema read/decoding failures raise DriverOpError before any write.
     """
     root = Path(wiki_root)
     mk = marker.detect(root)
     if mk is None:
         raise DriverError(f"no .llmwiki marker at {wiki_root} (not a wiki root)")
+
+    try:
+        wiki_config = config_resolver.load_config(mk.schema_path)
+    except (OSError, UnicodeError) as exc:
+        raise DriverOpError(
+            f"session-plan: schema not readable (I/O or UTF-8): {mk.schema_path}") from exc
+    write_mode = config_resolver.resolve("write_mode", wiki_config=wiki_config).value
 
     origin = _resolve_projection_kind(kind)
 
@@ -2045,7 +2062,7 @@ def session_plan(wiki_root: str, *, pj: "str | None" = None,
                     f"{session_dir} (resolved via {source})")
         ordered = _order_sids(pairs, origin)
         return {"sids": ordered, "scope": scope, "pattern": pattern,
-                "filtered_out": filtered_out}
+                "filtered_out": filtered_out, "write_mode": write_mode}
 
     # kind cc: extended with the no-args scope tree + explicit --workspace
     # (D2/D3/D4). `scope_out` is the LOCAL result-scope var (kept distinct from
@@ -2115,7 +2132,7 @@ def session_plan(wiki_root: str, *, pj: "str | None" = None,
 
     ordered = _order_sids(sids, origin)
     return {"sids": ordered, "scope": scope_out, "pattern": pattern,
-            "filtered_out": 0}
+            "filtered_out": 0, "write_mode": write_mode}
 
 
 # --------------------------------------------------------------------------- #

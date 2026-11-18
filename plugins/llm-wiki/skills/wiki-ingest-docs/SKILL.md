@@ -447,6 +447,13 @@ list of manifest file paths — one per cluster — and carry it to Step 5; thei
 ordinal `apply-finish` verifies against `planned_clusters` (C2/F2). Do not apply any
 manifest here — the single `apply-finish` call in Step 5 applies them all.
 
+For this skill's `fe_b` transaction, page frontmatter is not normalized. The shared
+apply entrypoints verify that the CLI origin matches the transaction sidecar even
+for `fe_b`; missing/invalid origin or a mismatch is `transaction_metadata`, handled
+as the other apply REJECTs below. Only projection transactions (the conversation
+and session-log skills) set the three root page axes in code. Manifest files
+remain verbatim in every case.
+
 If a worker errors or fails to return a manifest, this file failed before apply: skip
 the `apply-finish` call and roll it back via `finish fail` (Step 5's failure path).
 
@@ -499,7 +506,11 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   created files incl. orphan raw removed, modified files restored) and released the lock — so
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 ordinal/page-set mismatch), `history_dropped` (a page update drops a
+  `cluster_pageset` (an F2 ordinal/page-set mismatch), `transaction_metadata`
+  (transaction origin missing/invalid or not matching the CLI; projection
+  transactions also require doc_type transcript), `page_frontmatter` (projection
+  pages only: unsupported header structure or non-scalar root axes),
+  `history_dropped` (a page update drops a
   line that starts with a date from the existing page: report it, do
   not work around it and do not retry automatically; nothing was recorded, so the same
   command can be run again), or `cross_namespace` / `path` /

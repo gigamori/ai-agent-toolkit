@@ -151,6 +151,16 @@ Page frontmatter therefore exposes (G3): `provenance`, `derived_origin`,
 only optionally mirrored into frontmatter; `epistemic-status` lives per-claim in
 the body.
 
+For cc-log / pi-log projection transactions, both apply entrypoints set these
+three root keys on every new or updated manifest page: `provenance: derived`,
+`derived_origin: cc-log` / `pi-log`, `doc_type: transcript`. The transaction
+sidecar is authoritative; worker scalar values are replaced, and the latest
+projection transaction determines the origin. Other header lines and the body
+are preserved byte-for-byte, and the resulting page counts toward the byte
+budget. Manifest files, raw, ledgers, untouched pages, FE-A and FE-B pages are not
+normalized. See `wiki/README.md` for accepted header structure and rejection
+behavior; this page-header check does not parse this schema's config.
+
 ## 3. config resolution (design §3)
 
 Each axis resolves independently (code):

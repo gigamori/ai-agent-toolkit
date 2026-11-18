@@ -8,7 +8,7 @@ from llmwiki.write import transaction
 from llmwiki.write.write_tool import WriteRejected
 
 
-def _init_wiki_with_txn(tmp_path):
+def _init_wiki_with_txn(tmp_path, origin="fe_b"):
     (tmp_path / ".llmwiki").write_text("version: 1\nschema: SCHEMA.md\n",
                                        encoding="utf-8")
     (tmp_path / "SCHEMA.md").write_text("# SCHEMA\n", encoding="utf-8")
@@ -16,7 +16,8 @@ def _init_wiki_with_txn(tmp_path):
     (tmp_path / "log.md").write_text("# Log\n", encoding="utf-8")
     (tmp_path / transaction.JOURNAL_DIR).mkdir()
     (tmp_path / ".llmwiki.txn").write_text(
-        json.dumps({"max_count": 100, "max_bytes": 10485760}),
+        json.dumps({"max_count": 100, "max_bytes": 10485760,
+                    "origin": origin, "doc_type": "" if origin == "fe_b" else "transcript"}),
         encoding="utf-8")
 
 
@@ -26,7 +27,7 @@ def _run_ingest_apply(monkeypatch, root, origin, manifest) -> int:
 
 
 def test_fe_pi_log_maps_to_derived_tier(tmp_path, monkeypatch):
-    _init_wiki_with_txn(tmp_path)
+    _init_wiki_with_txn(tmp_path, "fe_pi_log")
     with pytest.raises(WriteRejected) as exc:
         _run_ingest_apply(monkeypatch, tmp_path, "fe_pi_log",
                           [{"rel_path": "wiki/evil.md", "content": "x"}])
@@ -35,7 +36,7 @@ def test_fe_pi_log_maps_to_derived_tier(tmp_path, monkeypatch):
 
 
 def test_fe_pi_log_derived_target_accepted(tmp_path, monkeypatch):
-    _init_wiki_with_txn(tmp_path)
+    _init_wiki_with_txn(tmp_path, "fe_pi_log")
     rc = _run_ingest_apply(monkeypatch, tmp_path, "fe_pi_log",
                            [{"rel_path": "wiki/derived/ok.md", "content": "x"}])
     assert rc == 0
@@ -43,7 +44,7 @@ def test_fe_pi_log_derived_target_accepted(tmp_path, monkeypatch):
 
 
 def test_fe_b_prime_maps_to_derived_tier(tmp_path, monkeypatch):
-    _init_wiki_with_txn(tmp_path)
+    _init_wiki_with_txn(tmp_path, "fe_b_prime")
     with pytest.raises(WriteRejected) as exc:
         _run_ingest_apply(monkeypatch, tmp_path, "fe_b_prime",
                           [{"rel_path": "wiki/evil.md", "content": "x"}])
@@ -56,6 +57,13 @@ def test_fe_b_maps_to_source_tier(tmp_path, monkeypatch):
                            [{"rel_path": "wiki/from-source.md", "content": "x"}])
     assert rc == 0
     assert (tmp_path / "wiki" / "from-source.md").is_file()
+
+
+def _expected_page(origin, body):
+    if origin == "fe_b":
+        return body
+    axis = "cc-log" if origin == "fe_b_prime" else "pi-log"
+    return f"---\nprovenance: derived\nderived_origin: {axis}\ndoc_type: transcript\n---\n" + body
 
 
 _LOG_OLD = (
@@ -83,7 +91,7 @@ def _seed_page(root, rel, text):
 @pytest.mark.parametrize("origin,rel", _UPDATE_TARGETS)
 def test_ingest_apply_writes_an_update_that_keeps_every_dated_line(
         tmp_path, monkeypatch, origin, rel):
-    _init_wiki_with_txn(tmp_path)
+    _init_wiki_with_txn(tmp_path, origin)
     page = _seed_page(tmp_path, rel, _LOG_OLD)
     rewritten = (
         "# Release log\n\n"
@@ -94,14 +102,14 @@ def test_ingest_apply_writes_an_update_that_keeps_every_dated_line(
     )
     rc = _run_ingest_apply(
         monkeypatch, tmp_path, origin, [{"rel_path": rel, "content": rewritten}])
-    assert rc == 0 and page.read_text(encoding="utf-8") == rewritten, (
+    assert rc == 0 and page.read_text(encoding="utf-8") == _expected_page(origin, rewritten), (
         "rewording the statements and respacing the dated lines must pass")
 
 
 @pytest.mark.parametrize("origin,rel", _UPDATE_TARGETS)
 def test_ingest_apply_rejects_an_update_that_drops_a_dated_line(
         tmp_path, monkeypatch, capsys, origin, rel):
-    _init_wiki_with_txn(tmp_path)
+    _init_wiki_with_txn(tmp_path, origin)
     page = _seed_page(tmp_path, rel, _LOG_OLD)
     dropping = (
         "# Release log\n\n"
@@ -123,11 +131,11 @@ def test_ingest_apply_rejects_an_update_that_drops_a_dated_line(
 @pytest.mark.parametrize("origin,rel", _UPDATE_TARGETS)
 def test_ingest_apply_does_not_check_a_page_that_has_no_existing_content(
         tmp_path, monkeypatch, origin, rel):
-    _init_wiki_with_txn(tmp_path)
+    _init_wiki_with_txn(tmp_path, origin)
     content = "# Fresh\n\n- 2026-04-01: only the new text\n"
     rc = _run_ingest_apply(
         monkeypatch, tmp_path, origin, [{"rel_path": rel, "content": content}])
-    assert rc == 0 and (tmp_path / rel).read_text(encoding="utf-8") == content, (
+    assert rc == 0 and (tmp_path / rel).read_text(encoding="utf-8") == _expected_page(origin, content), (
         "a page with no existing content has no dated line to keep, so it is written")
 
 

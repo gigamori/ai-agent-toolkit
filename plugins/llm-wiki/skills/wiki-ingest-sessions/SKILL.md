@@ -181,7 +181,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest session-plan "$W
 ```
 
 Here `$PJ` is the `--pj <name>` value from Step 0. The driver prints JSON
-`{"sids": [<sid>...], "scope": "pj"|"workspace"|"cwd", "pattern": <str>}`:
+`{"sids": [<sid>...], "scope": "pj"|"workspace"|"cwd", "pattern": <str>, "filtered_out": <n>, "write_mode": <str>}`:
 
 - `sids` — the session ids to ingest, ts-ascending (novel-turn ownership is not
   decided here — each `begin`'s ledger diff decides it). These are the per-session
@@ -193,13 +193,23 @@ Here `$PJ` is the `--pj <name>` value from Step 0. The driver prints JSON
 - `pattern` — the provenance of the resolve (the `_projects/_state` glob for `pj` /
   `workspace`, or the CC project dir for `cwd`); echo it to the user so the expansion is
   visible.
+- `filtered_out` — sids excluded because no corresponding session file was found on the
+  pi-log project path; 0 on this skill's cc-log path.
+- `write_mode` — the wiki setting (from the schema named by the marker), or the default
+  `explicit` when config is missing or empty, resolved without a prompt override.
+  Step 0's `write_mode=` override takes priority for confirmation;
+  otherwise use `session-plan.write_mode`. Do not look up or parse the wiki config yourself.
+  This is a read-time value, not a reservation: a later `begin` resolves config again.
+  Unknown non-empty values are returned unchanged, just as in `begin`.
 
-If `session-plan` exits non-zero it means the set could not be resolved — zero matches
+If `session-plan` exits non-zero it means the set or config could not be resolved — zero matches
 (no `--pj`/`--workspace` project set, or an unresolvable current CC dir), a no-args
 `pj`/`prompt`-scope session with no active taskflow project (report the driver's guidance
-to pass `--pj <name>` — do not silently retry with a guessed project), or a non-wiki-root —
-and the driver raises this as an explicit fail-closed error. Report its stderr and stop;
-nothing was locked or written (`session-plan` is read-only).
+to pass `--pj <name>` — do not silently retry with a guessed project), a non-wiki-root,
+or an unreadable/non-UTF-8 schema (operational error, exit 3).
+Report its stderr and stop; do not guess `explicit` or make a confirmation decision from
+missing output. Nothing was locked or written (`session-plan` is read-only), even when
+Step 0 supplied a write-mode override.
 
 **Scope note (`--pj` coverage limit):** the `--pj <name>` scope (and the no-args
 `pj`/`prompt`-scope resolution it also backs) resolves the session set from taskflow's
@@ -244,6 +254,10 @@ If `project-batch` exits non-zero (not a wiki root, or an empty sid set), report
 and stop; nothing was locked or written.
 
 ## Step 3 — Loop per sid (one independent transaction each) + summary
+
+Use the confirmation value from Step 2 wherever this step says `write_mode`.
+Only `implicit` skips the write confirmation; every other value, including an unknown value,
+follows the `explicit` branch below, matching the resolver's confirmation rule.
 
 **Settle the save target first — before the batch-head confirmation and before any lock.**
 What is recorded is articles about the subjects the conversations dealt with (approved
@@ -420,8 +434,12 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
 ```
 
 (`--kind=fe_b_prime` is fixed for Path B — every session is a cc-log transcript; the axis
-overrides parsed in Step 0 apply identically to every sid. The driver also echoes the
-resolved-value declaration to stderr.) `$TURNS_PATH` is `turns[$SOURCE]` from Step 2b's
+overrides parsed in Step 0 apply identically to every sid. Pass only Step 0's original override to `begin`
+via `$WRITE_MODE`, unchanged, leaving it unset when no override was given;
+do not copy `session-plan.write_mode` into `$WRITE_MODE`.
+`begin` re-resolves and declares its own config at each call, so changes since Step 2
+can affect it. The driver also echoes the resolved-value declaration to stderr.)
+`$TURNS_PATH` is `turns[$SOURCE]` from Step 2b's
 map — the pre-extracted turn-JSON for this sid, so `begin` does not re-scan the corpus
 (F-H1); it runs only the cheap per-sid projection (dedup + ledger diff + markdown). The
 driver fails closed if the `--turns` file's sid does not match `$SOURCE`.
@@ -575,6 +593,14 @@ Collect the ordered list of manifest file paths — one per cluster — and carr
 their order is the ordinal `apply-finish` verifies against `planned_clusters` (C2/F2). Do
 not apply any manifest here — the single `apply-finish` call in Step 8 applies them all.
 
+Keep those manifest files verbatim. For each new or updated projection page,
+`apply-finish` sets root `provenance: derived`, `derived_origin: cc-log` and
+`doc_type: transcript` from the transaction sidecar before the history and budget
+checks (the three lines count toward the byte budget). Other header lines and the
+body keep their exact bytes; do not normalize them yourself. Untouched pages are
+not backfilled. The same rule applies to granular `ingest-apply` (pi-log uses
+`derived_origin: pi-log`); its REJECT leaves the transaction open for `finish fail`.
+
 If a worker errors or fails to return a manifest, this sid failed before apply: skip
 the `apply-finish` call and roll the sid back via `finish fail` (Step 8's failure path).
 
@@ -629,7 +655,10 @@ pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   and released the lock — so do NOT also call `finish`. Count `failed`, report the gate, and
   continue the loop. NEVER bypass or retry around the code gate. Gates: `budget` (count /
   total-size overflow → the human gate), `manifest_count` / `cluster_pageset` (an F2
-  ordinal/page-set mismatch), `history_dropped` (a page update drops a line that starts with
+  ordinal/page-set mismatch), `page_frontmatter` (unsupported header structure or
+  non-scalar root axes), `transaction_metadata` (missing/invalid transaction origin,
+  CLI origin mismatch, or projection doc_type other than transcript),
+  `history_dropped` (a page update drops a line that starts with
   a date from the existing page: report it, do not work around it and do not retry
   automatically; the sid's turns are not owned, so the same command can be run again), or
   `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside `wiki/derived/` (D20), a

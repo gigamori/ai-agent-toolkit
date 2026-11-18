@@ -348,6 +348,12 @@ Pass each worker: `$STAGE1_BLOB_PATH`, this cluster's `rel_path` list, and
 `manifest_paths[ordinal]` (the code-authored path from Step 3 — do not construct one).
 Collect the ordered list of manifest paths for Step 5. Apply nothing here.
 
+The manifest remains verbatim. Code sets root `provenance: derived`,
+`derived_origin: cc-log` and `doc_type: transcript` on every new or updated page
+from the transaction sidecar before history and budget checks, including those
+three lines in the byte budget. Other header lines and body bytes are preserved;
+untouched pages are not backfilled. Do not transform the manifests yourself.
+
 If a worker errors or fails to return a manifest, this run failed before apply: skip
 `apply-finish` and roll back via `finish fail` (Step 6's failure path).
 
@@ -441,7 +447,10 @@ append) and the single `commit`.
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled back and released the lock —
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 mismatch), `history_dropped` (a page update drops a line that starts
+  `cluster_pageset` (an F2 mismatch), `page_frontmatter` (unsupported header
+  structure or non-scalar root axes), `transaction_metadata` (missing/invalid
+  transaction origin, CLI origin mismatch, or projection doc_type other than
+  transcript), `history_dropped` (a page update drops a line that starts
   with a date from the existing page: report it, do not work around it and do not
   retry automatically; no turn is owned, so the same command can be run again), or
   `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target —

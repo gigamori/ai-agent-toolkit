@@ -587,6 +587,9 @@ def _ingest_apply(argv: list[str]) -> int:
     from pathlib import Path
 
     from llmwiki.core import history
+    from llmwiki.ingest.page_frontmatter import (
+        PagePreparationRejected, prepare_page_manifest, resolve_page_axes,
+    )
     from llmwiki.write import transaction
     from llmwiki.write.write_tool import WriteSession, WriteRejected
 
@@ -616,6 +619,17 @@ def _ingest_apply(argv: list[str]) -> int:
         print("REFUSED no-journal: ingest-apply requires an open transaction "
               "(run `begin` first)", file=sys.stderr)
         return 2
+    sidecar = Path(root) / transaction.SIDECAR_NAME
+    if not sidecar.is_file():
+        print("no .llmwiki.txn sidecar; run `begin` first", file=sys.stderr)
+        return 2
+    txn = json.loads(sidecar.read_text(encoding="utf-8"))
+    expected_token = txn.get("lock_token")
+    actual_token = transaction.read_lock_token(root)
+    if (expected_token is not None and actual_token is not None
+            and expected_token != actual_token):
+        print("lock ownership mismatch: refusing ingest-apply", file=sys.stderr)
+        return 2
     # origin mapping (trust by location): projection origins carry UNTRUSTED
     # transcript content and may target ONLY wiki/derived/ — fe_b_prime (cc)
     # AND fe_pi_log (pi) both map to "derived". Only fe_b (3rd-party source
@@ -623,12 +637,15 @@ def _ingest_apply(argv: list[str]) -> int:
     # fe_pi_log fell through to "source", letting an untrusted pi transcript
     # write outside wiki/derived/ (D20 violation).
     ws_origin = "derived" if fe_origin in ("fe_b_prime", "fe_pi_log") else "source"
-    manifest = json.loads(sys.stdin.read())
-    # budget comes from the sidecar (driver-owned state), never threaded:
-    txn = json.loads((Path(root) / ".llmwiki.txn").read_text(encoding="utf-8"))
-    sess = WriteSession(root, max_count=int(txn["max_count"]),
-                        max_bytes=int(txn["max_bytes"]), origin=ws_origin)
     try:
+        try:
+            axes = resolve_page_axes(txn, fe_origin)
+            manifest = prepare_page_manifest(json.loads(sys.stdin.read()), axes)
+        except PagePreparationRejected as exc:
+            raise WriteRejected(exc.reason, exc.gate) from exc
+        sess = WriteSession(root, max_count=int(txn["max_count"]),
+                            max_bytes=int(txn["max_bytes"]), origin=ws_origin,
+                            preserve_newlines=axes is not None)
         # Dated lines (every origin, before any write): a line that starts with a
         # date in a page this call overwrites must be in the new text, the same
         # condition `apply-finish` applies.
@@ -648,10 +665,10 @@ def _ingest_apply(argv: list[str]) -> int:
         # a dropped cluster. Read-modify-write preserves the begin/plan-fanout
         # keys already in the sidecar.
         if cluster_ordinal is not None:
-            from llmwiki.ingest.ingest_driver import _write_sidecar
             txn.setdefault("applied_clusters", []).append(cluster_ordinal)
             txn.setdefault("applied_written", []).extend(written)
-            _write_sidecar(root, txn)
+            sidecar.write_text(json.dumps(txn, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
     except WriteRejected as e:
         print("REJECTED", e.gate, e.reason)
         raise
