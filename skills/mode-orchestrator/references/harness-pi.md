@@ -76,8 +76,7 @@ been exercised on a live host is under Residual risks.
   `{"operation":"resolve"}` — `agent`, exactly one `request.model` or
   `request.effort`, and `requiredEffort` — approve, then pass the returned
   `resolutionRef` and omit `model`/`effort`; give the call the same `agent` and
-  `agentScope` as the resolve, since a different one makes the reference
-  stale), and the top-level `timeout` is the turn's value from P2's table,
+  `agentScope` as the resolve), and the top-level `timeout` is the turn's value from P2's table,
   counted from the call. A build without the published contract has no pinning field, and
   the run has already stopped at Route selection: a call is never made with an
   unpinned free-form model.

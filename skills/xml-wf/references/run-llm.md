@@ -100,7 +100,8 @@ ok/error, and true/false**. All content flows through wfrun and files:
       recorded: it never selects a model. A `tier=` is wfrun's fact: never
       derive a tier from a name, or a name from a tier
    c. Every line's call returned `resolved`: keep each line's `resolutionRef`
-      for the whole run (it is bound to this session and its thinking level).
+      for the whole run (a host-inherited binding goes stale if this session's
+      thinking level changes before the call).
       Otherwise, once b has gone through every line, reply with this line for
       each line that failed, and STOP. Never replace the request with another
       one:
