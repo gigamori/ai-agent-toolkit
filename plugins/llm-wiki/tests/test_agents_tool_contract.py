@@ -244,7 +244,7 @@ def test_stage1_step_three_ends_with_the_review_sentence_before_the_return_line(
         f"end of Step 3; unmet: {unmet}")
 
 
-def test_stage2_copies_dated_lines_exactly_and_names_the_apply_finish_rejection():
+def test_stage2_copies_dated_lines_exactly_and_says_the_engine_adds_back_a_dropped_one_under_a_fixed_heading():
     _, body = _load_agent_md("wiki-ingest-apply.md")
     flat = _flat(body)
     unmet = _unmet(
@@ -260,8 +260,14 @@ def test_stage2_copies_dated_lines_exactly_and_names_the_apply_finish_rejection(
         ("on update every dated line of the existing page stays unchanged",
          "every line in it that starts with a date stays in the new page unchanged"
          in flat),
-        ("it says apply-finish rejects a page that drops one",
-         "`apply-finish` rejects a page that drops one" in flat),
+        ("it no longer says a page that drops one is rejected",
+         "rejects a page that drops one" not in flat),
+        ("it says the engine adds back a dated line the returned page leaves out, "
+         "at the end of the page under the fixed heading",
+         "The engine adds back any such line that the page you return leaves out, "
+         "at the end of the page under `## Earlier dated lines`." in flat),
+        ("the Step 2 gate list names no history_dropped gate",
+         "history_dropped" not in body),
         ("it still honors the contradictions",
          "Honor the blob's `contradictions`" in flat),
         ("Stage2 no longer lists the marks", "The marks are" not in flat),
@@ -270,7 +276,8 @@ def test_stage2_copies_dated_lines_exactly_and_names_the_apply_finish_rejection(
     )
     assert not unmet, (
         "a dated line the proposal or the existing page holds must reach the new "
-        f"page unchanged, or the write gate rejects it; unmet: {unmet}")
+        "page unchanged; a line the page leaves out is not a rejection but is put "
+        f"back by the engine under a fixed heading; unmet: {unmet}")
 
 
 def test_floor_surfaces_no_longer_demote_to_outstanding_items():

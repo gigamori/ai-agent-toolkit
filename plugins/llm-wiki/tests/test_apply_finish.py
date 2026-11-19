@@ -62,9 +62,9 @@ def _manifest_file(tmp_path, name, entries):
     return str(path)
 
 
-def _begin_and_plan(tmp_path, touched, *, k="1"):
+def _begin_and_plan(tmp_path, touched, *, k="1", note=""):
     src = tmp_path / "input.txt"
-    src.write_text("apply-finish fixture " + ",".join(touched), encoding="utf-8")
+    src.write_text("apply-finish fixture " + ",".join(touched) + note, encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k=k)
     out = drv.plan_fanout(str(tmp_path), json.dumps(touched))
     return out["clusters"]
@@ -349,6 +349,13 @@ def _no_transaction_left(root):
     )
 
 
+_HEADING = "## Earlier dated lines"
+
+
+def _carried_lines(err):
+    return [line for line in err.splitlines() if line.startswith("CARRIED ")]
+
+
 @pytest.mark.parametrize("origin,rel", _UPDATE_TARGETS)
 def test_apply_finish_commits_an_update_that_keeps_every_dated_line(
         tmp_path, monkeypatch, capsys, origin, rel):
@@ -367,6 +374,8 @@ def test_apply_finish_commits_an_update_that_keeps_every_dated_line(
          json.loads(captured.out).get("committed") is True),
         ("the page carries the rewritten text, whitespace changes included",
          page.read_text(encoding="utf-8") == _expected_page(origin, rewritten)),
+        ("nothing is added back, so stderr reports no carried line",
+         _carried_lines(captured.err) == []),
     )
     assert not unmet, (
         "rewording the statements and respacing the dated lines must pass; "
@@ -374,7 +383,7 @@ def test_apply_finish_commits_an_update_that_keeps_every_dated_line(
 
 
 @pytest.mark.parametrize("origin,rel", _UPDATE_TARGETS)
-def test_apply_finish_rejects_an_update_that_drops_a_dated_line(
+def test_apply_finish_commits_an_update_that_drops_a_dated_line_with_the_line_added_back(
         tmp_path, monkeypatch, capsys, origin, rel):
     root, page = _open_update(tmp_path, monkeypatch, "drops", origin, rel, _LOG_OLD)
     dropping = (
@@ -383,28 +392,33 @@ def test_apply_finish_rejects_an_update_that_drops_a_dated_line(
         "- 2026-05-02: B was released\n"
     )
     rc, captured = _apply_one(root, origin, rel, dropping, "drops.json", capsys)
+    carried = dropping + "\n" + _HEADING + "\n\n- 2026-04-01: A was merged\n"
     unmet = _unmet(
-        ("an update that drops a dated line exits 1", rc == 1),
-        ("the rejection names the history_dropped gate, the page and the old line",
-         f"REJECTED history_dropped {rel}:5 " in captured.err),
-        ("the rejection reports the rollback on stdout",
-         captured.out.strip() == json.dumps({"rolled_back": True})),
-        ("the existing page is untouched",
-         page.read_text(encoding="utf-8") == _LOG_OLD),
+        ("an update that drops a dated line exits 0", rc == 0),
+        ("stdout keeps the success shape",
+         json.loads(captured.out) == {
+             "clusters": [{"ordinal": 0, "written": [rel]}], "committed": True}),
+        ("the stored page ends with the heading and the dropped line",
+         page.read_text(encoding="utf-8") == _expected_page(origin, carried)),
+        ("stderr reports one carried line: the page, 1 added of 2",
+         _carried_lines(captured.err) == [f"CARRIED history {rel} 1 of 2"]),
+        ("no rejection is reported", "REJECTED" not in captured.err),
         *[(label, False) for label in _no_transaction_left(root)],
     )
     assert not unmet, (
-        f"dropping a dated line from an existing page must be rejected; unmet: {unmet}")
+        f"dropping a dated line from an existing page is added back, not rejected; unmet: {unmet}")
 
 
 @pytest.mark.parametrize("origin,rel", _UPDATE_TARGETS)
-def test_apply_finish_does_not_check_a_page_that_has_no_existing_content(
+def test_apply_finish_adds_nothing_to_a_page_that_has_no_existing_content(
         tmp_path, monkeypatch, capsys, origin, rel):
     root, page = _open_update(tmp_path, monkeypatch, "fresh", origin, rel, None)
     content = "# Fresh\n\n- 2026-04-01: only the new text\n"
-    rc, _ = _apply_one(root, origin, rel, content, "fresh.json", capsys)
+    rc, captured = _apply_one(root, origin, rel, content, "fresh.json", capsys)
     assert rc == 0 and page.read_text(encoding="utf-8") == _expected_page(origin, content), (
-        "a page with no existing content has no dated line to keep, so it is written")
+        "a page with no existing content has no dated line to keep, so it is written as given")
+    assert _carried_lines(captured.err) == [], (
+        "a page with no existing content reports nothing")
 
 
 def test_apply_finish_counts_dated_lines_outside_front_matter_and_fences_only(
@@ -419,40 +433,42 @@ def test_apply_finish_counts_dated_lines_outside_front_matter_and_fences_only(
     keeps_root, keeps_page = _open_update(
         tmp_path, monkeypatch, "skips", "fe_b", rel, old)
     kept = "# Notes\n\n- 2026-03-03: outside\n"
-    rc_kept, _ = _apply_one(keeps_root, "fe_b", rel, kept, "skips.json", capsys)
+    rc_kept, kept_out = _apply_one(keeps_root, "fe_b", rel, kept, "skips.json", capsys)
 
     drops_root, drops_page = _open_update(
         tmp_path, monkeypatch, "counts", "fe_b", rel, old)
     dropped = "# Notes\n\nnothing dated\n"
-    rc_dropped, rejected = _apply_one(
+    rc_dropped, carried_out = _apply_one(
         drops_root, "fe_b", rel, dropped, "counts.json", capsys)
 
     unmet = _unmet(
-        ("dropping the front matter and the fenced dated line passes",
-         rc_kept == 0 and keeps_page.read_text(encoding="utf-8") == kept),
-        ("dropping the dated line outside both is rejected at its own line",
-         rc_dropped == 1
-         and f"REJECTED history_dropped {rel}:11 " in rejected.err),
-        ("the rejected page is untouched",
-         drops_page.read_text(encoding="utf-8") == old),
+        ("dropping the front matter and the fenced dated line adds nothing",
+         rc_kept == 0 and keeps_page.read_text(encoding="utf-8") == kept
+         and _carried_lines(kept_out.err) == []),
+        ("dropping the dated line outside both adds that line alone: 1 of 1",
+         rc_dropped == 0
+         and _carried_lines(carried_out.err) == [f"CARRIED history {rel} 1 of 1"]
+         and drops_page.read_text(encoding="utf-8")
+         == dropped + "\n" + _HEADING + "\n\n- 2026-03-03: outside\n"),
     )
     assert not unmet, (
-        f"only dated lines outside front matter and fences are kept; unmet: {unmet}")
+        f"only dated lines outside front matter and fences are added back; unmet: {unmet}")
 
 
-def test_apply_finish_counts_a_repeated_dated_line_each_time(
+def test_apply_finish_adds_one_line_when_a_repeated_dated_line_keeps_one_copy(
         tmp_path, monkeypatch, capsys):
     rel = "wiki/repeat.md"
     old = "- 2026-04-01: A was merged\n- 2026-04-01: A was merged\n"
     root, page = _open_update(tmp_path, monkeypatch, "repeat", "fe_b", rel, old)
-    rc, captured = _apply_one(
-        root, "fe_b", rel, "- 2026-04-01: A was merged\n", "repeat.json", capsys)
-    assert rc == 1 and f"REJECTED history_dropped {rel}:2 " in captured.err, (
-        "one copy of a line that appeared twice leaves the second copy dropped")
-    assert page.read_text(encoding="utf-8") == old
+    one_copy = "- 2026-04-01: A was merged\n"
+    rc, captured = _apply_one(root, "fe_b", rel, one_copy, "repeat.json", capsys)
+    assert rc == 0 and _carried_lines(captured.err) == [f"CARRIED history {rel} 1 of 2"], (
+        "one copy of a line that appeared twice leaves the second copy to be added back")
+    assert page.read_text(encoding="utf-8") == (
+        one_copy + "\n" + _HEADING + "\n\n- 2026-04-01: A was merged\n")
 
 
-def test_apply_finish_keeps_a_dated_line_whose_date_is_followed_by_text_but_not_by_a_digit(
+def test_apply_finish_adds_back_a_dated_line_whose_date_is_followed_by_text_but_not_by_a_digit(
         tmp_path, monkeypatch, capsys):
     rel = "wiki/suffix.md"
     old = (
@@ -469,24 +485,31 @@ def test_apply_finish_keeps_a_dated_line_whose_date_is_followed_by_text_but_not_
     }.items():
         root, page = _open_update(tmp_path, monkeypatch, name, "fe_b", rel, old)
         rc, captured = _apply_one(root, "fe_b", rel, new, f"{name}.json", capsys)
-        runs[name] = (rc, captured.err, page.read_text(encoding="utf-8"), new)
+        runs[name] = (rc, _carried_lines(captured.err),
+                      page.read_text(encoding="utf-8"), new)
 
+    tail = "\n" + _HEADING + "\n\n"
     unmet = _unmet(
-        ("dropping the line whose date runs on into more digits is not a drop",
-         runs["overflow"][0] == 0 and runs["overflow"][2] == runs["overflow"][3]),
-        ("dropping the line whose date is followed by a particle is rejected at line 3",
-         runs["particle"][0] == 1
-         and f"REJECTED history_dropped {rel}:3 " in runs["particle"][1]),
-        ("dropping the line whose date is followed by a time is rejected at line 4",
-         runs["time"][0] == 1
-         and f"REJECTED history_dropped {rel}:4 " in runs["time"][1]),
+        ("dropping the line whose date runs on into more digits adds nothing",
+         runs["overflow"][0] == 0 and runs["overflow"][1] == []
+         and runs["overflow"][2] == runs["overflow"][3]),
+        ("dropping the line whose date is followed by a particle adds that line: 1 of 2",
+         runs["particle"][0] == 0
+         and runs["particle"][1] == [f"CARRIED history {rel} 1 of 2"]
+         and runs["particle"][2]
+         == runs["particle"][3] + tail + "- 2026-04-01\u306bA\u3092\u30de\u30fc\u30b8\u3057\u305f\n"),
+        ("dropping the line whose date is followed by a time adds that line: 1 of 2",
+         runs["time"][0] == 0
+         and runs["time"][1] == [f"CARRIED history {rel} 1 of 2"]
+         and runs["time"][2]
+         == runs["time"][3] + tail + "- 2026-04-02T09:00 B was released\n"),
     )
     assert not unmet, (
         "a bullet line that starts with YYYY-MM-DD is a dated line whatever text "
         f"follows the date, unless a further digit does; unmet: {unmet}")
 
 
-def test_apply_finish_writes_nothing_when_a_later_cluster_drops_a_dated_line(
+def test_apply_finish_commits_every_cluster_when_a_later_cluster_drops_dated_lines(
         tmp_path, capsys):
     root = _new_wiki(tmp_path, "two")
     rel = "wiki/release-log.md"
@@ -501,17 +524,24 @@ def test_apply_finish_writes_nothing_when_a_later_cluster_drops_a_dated_line(
     rc, captured = _run_cli(
         [str(root), "fe_b", "--manifest", m0, "--manifest", m1], capsys)
     unmet = _unmet(
-        ("the run exits 1", rc == 1),
-        ("the rejection names the history_dropped gate",
-         f"REJECTED history_dropped {rel}:5 " in captured.err),
-        ("the first cluster's page is not on disk",
-         not (root / "wiki" / "a.md").exists()),
-        ("the existing page is untouched",
-         page.read_text(encoding="utf-8") == _LOG_OLD),
+        ("the run exits 0", rc == 0),
+        ("stdout lists both clusters as committed",
+         json.loads(captured.out) == {
+             "clusters": [{"ordinal": 0, "written": ["wiki/a.md"]},
+                          {"ordinal": 1, "written": [rel]}],
+             "committed": True}),
+        ("the first cluster's page is on disk",
+         (root / "wiki" / "a.md").read_text(encoding="utf-8") == "# A"),
+        ("the later cluster's page holds both dated lines under the heading",
+         page.read_text(encoding="utf-8") == (
+             "# Release log\n\n" + _HEADING + "\n\n"
+             "- 2026-04-01: A was merged\n- 2026-05-02: B was released\n")),
+        ("stderr reports the later page: 2 added of 2",
+         _carried_lines(captured.err) == [f"CARRIED history {rel} 2 of 2"]),
         *[(label, False) for label in _no_transaction_left(root)],
     )
     assert not unmet, (
-        f"a dated-line drop in any cluster rolls back the whole run; unmet: {unmet}")
+        f"a dated-line drop in any cluster does not stop the run; unmet: {unmet}")
 
 
 def test_apply_finish_leaves_a_target_outside_wiki_to_the_write_gate(
@@ -525,9 +555,183 @@ def test_apply_finish_leaves_a_target_outside_wiki_to_the_write_gate(
     unmet = _unmet(
         ("the run exits 1", rc == 1),
         ("the write gate names the traversal", "REJECTED traversal" in captured.err),
-        ("the dated-line check never reads outside wiki/",
-         "history_dropped" not in captured.err
+        ("the dated-line carry never reads outside wiki/",
+         _carried_lines(captured.err) == []
          and "not a wiki page" not in captured.err),
     )
     assert not unmet, (
         f"a target outside wiki/ is the write gate's to reject; unmet: {unmet}")
+
+
+def test_apply_finish_applying_a_carried_page_again_adds_nothing_and_reports_nothing(
+        tmp_path, monkeypatch, capsys):
+    rel = "wiki/release-log.md"
+    root, page = _open_update(tmp_path, monkeypatch, "again", "fe_b", rel, _LOG_OLD)
+    rc_first, first = _apply_one(
+        root, "fe_b", rel, "# Release log\n", "again0.json", capsys)
+    carried = page.read_text(encoding="utf-8")
+    _begin_and_plan(root, [rel], note=" again")
+    rc_second, second = _apply_one(root, "fe_b", rel, carried, "again1.json", capsys)
+    unmet = _unmet(
+        ("the first run adds both dated lines",
+         rc_first == 0
+         and _carried_lines(first.err) == [f"CARRIED history {rel} 2 of 2"]),
+        ("the second run exits 0", rc_second == 0),
+        ("the second run reports no carried line", _carried_lines(second.err) == []),
+        ("the page is unchanged by the second run",
+         page.read_text(encoding="utf-8") == carried),
+        ("the heading appears once", carried.count(_HEADING) == 1),
+    )
+    assert not unmet, (
+        f"applying a page that already holds the added lines changes nothing; unmet: {unmet}")
+
+
+def test_apply_finish_adds_lines_without_a_second_heading_when_the_last_heading_is_the_fixed_one(
+        tmp_path, monkeypatch, capsys):
+    rel = "wiki/release-log.md"
+    root, page = _open_update(tmp_path, monkeypatch, "heading", "fe_b", rel, _LOG_OLD)
+    new = "# Release log\n\n" + _HEADING + "\n\n- 2026-05-02: B was released\n"
+    rc, captured = _apply_one(root, "fe_b", rel, new, "heading.json", capsys)
+    assert rc == 0 and _carried_lines(captured.err) == [f"CARRIED history {rel} 1 of 2"]
+    assert page.read_text(encoding="utf-8") == new + "- 2026-04-01: A was merged\n", (
+        "the missing line goes under the heading the page already ends with")
+
+
+def test_apply_finish_closes_an_unclosed_fence_before_the_added_lines(
+        tmp_path, monkeypatch, capsys):
+    rel = "wiki/release-log.md"
+    root, page = _open_update(tmp_path, monkeypatch, "fence", "fe_b", rel, _LOG_OLD)
+    new = "# Release log\n\n```\nnot closed\n"
+    rc, captured = _apply_one(root, "fe_b", rel, new, "fence.json", capsys)
+    assert rc == 0 and _carried_lines(captured.err) == [f"CARRIED history {rel} 2 of 2"]
+    assert page.read_text(encoding="utf-8") == (
+        new + "```\n\n" + _HEADING + "\n\n"
+        "- 2026-04-01: A was merged\n- 2026-05-02: B was released\n"), (
+        "the added lines sit outside the fence, so they count as dated lines")
+
+
+def test_apply_finish_adds_lines_with_crlf_when_the_new_content_uses_crlf(
+        tmp_path, monkeypatch, capsys):
+    rel = "wiki/derived/release-log.md"
+    root, page = _open_update(
+        tmp_path, monkeypatch, "crlf", "fe_b_prime", rel, _LOG_OLD)
+    page.write_bytes(_LOG_OLD.replace("\n", "\r\n").encode("utf-8"))
+    new = "# Release log\r\n\r\n- 2026-05-02: B was released\r\n"
+    rc, captured = _apply_one(root, "fe_b_prime", rel, new, "crlf.json", capsys)
+    front = ("---\r\nprovenance: derived\r\nderived_origin: cc-log\r\n"
+             "doc_type: transcript\r\n---\r\n")
+    expected = front + new + "\r\n" + _HEADING + "\r\n\r\n- 2026-04-01: A was merged\r\n"
+    assert rc == 0 and _carried_lines(captured.err) == [f"CARRIED history {rel} 1 of 2"]
+    assert page.read_bytes() == expected.encode("utf-8"), (
+        "every line break of the stored page, the added ones included, is CRLF")
+
+
+def test_apply_finish_counts_the_added_lines_toward_max_bytes(tmp_path, capsys):
+    root = tmp_path / "budget"
+    root.mkdir()
+    _init_wiki_tiny_bytes(root)
+    rel = "wiki/release-log.md"
+    line = "- 2026-04-01: " + "x" * 60 + "\n"
+    page = _seed_page(root, rel, line)
+    _begin_and_plan(root, [rel])
+    new = "# A\n"
+    rc, captured = _apply_one(root, "fe_b", rel, new, "budget.json", capsys)
+    unmet = _unmet(
+        ("the update with the line kept fits max_bytes",
+         len((new + line).encode("utf-8")) <= 100),
+        ("the run exits 1", rc == 1),
+        ("the rejection names the budget gate", "REJECTED budget" in captured.err),
+        ("the rejection reports the rollback on stdout",
+         captured.out.strip() == json.dumps({"rolled_back": True})),
+        ("no carried line is reported on a rolled-back run",
+         _carried_lines(captured.err) == []),
+        ("the existing page is untouched", page.read_text(encoding="utf-8") == line),
+        *[(label, False) for label in _no_transaction_left(root)],
+    )
+    assert not unmet, (
+        f"the added lines count toward max_bytes with the rest of the page; unmet: {unmet}")
+
+
+def test_apply_finish_reports_no_carried_line_when_a_later_manifest_rolls_the_run_back(
+        tmp_path, monkeypatch, capsys):
+    root = _new_wiki(tmp_path, "rollback")
+    rel = "wiki/derived/release-log.md"
+    page = _seed_page(root, rel, _LOG_OLD)
+    _begin_derived(root, monkeypatch)
+    state = drv._read_sidecar(root)
+    state["apply_fanout_k"] = 1
+    drv._write_sidecar(root, state)
+    drv.plan_fanout(str(root), json.dumps([rel, "wiki/derived/b.md"]))
+    state = drv._read_sidecar(root)
+    state["planned_clusters"][1] = ["wiki/b.md"]
+    drv._write_sidecar(root, state)
+    m0 = _manifest_file(root, "rb0.json",
+                        [{"rel_path": rel, "content": "# Release log\n"}])
+    m1 = _manifest_file(root, "rb1.json",
+                        [{"rel_path": "wiki/b.md", "content": "# B"}])
+    rc, captured = _run_cli(
+        [str(root), "fe_b_prime", "--manifest", m0, "--manifest", m1], capsys)
+    unmet = _unmet(
+        ("the run exits 1", rc == 1),
+        ("the write gate rejects the second manifest",
+         "REJECTED cross_namespace" in captured.err),
+        ("the rejection reports the rollback on stdout",
+         captured.out.strip() == json.dumps({"rolled_back": True})),
+        ("no carried line is reported on a rolled-back run",
+         _carried_lines(captured.err) == []),
+        ("the first manifest's page is restored",
+         page.read_text(encoding="utf-8") == _LOG_OLD),
+        *[(label, False) for label in _no_transaction_left(root)],
+    )
+    assert not unmet, (
+        f"a rolled-back run leaves the page as it was and reports nothing; unmet: {unmet}")
+
+
+def test_apply_finish_reports_no_carried_line_when_the_closing_finish_fails(
+        tmp_path, monkeypatch, capsys):
+    rel = "wiki/release-log.md"
+    root, page = _open_update(tmp_path, monkeypatch, "finishfail", "fe_b", rel, _LOG_OLD)
+    commits = []
+
+    def failing_commit(wiki_root, message):
+        commits.append(message)
+        raise drv.DriverOpError("commit failed")
+
+    monkeypatch.setattr(tx, "commit", failing_commit)
+    rc, captured = _apply_one(
+        root, "fe_b", rel, "# Release log\n", "finishfail.json", capsys)
+    unmet = _unmet(
+        ("the closing finish reached its commit exactly once", len(commits) == 1),
+        ("the run exits 3", rc == 3),
+        ("stderr carries the commit error", "commit failed" in captured.err),
+        ("no carried line is reported when the commit did not happen",
+         _carried_lines(captured.err) == []),
+        ("the existing page is restored", page.read_text(encoding="utf-8") == _LOG_OLD),
+        *[(label, False) for label in _no_transaction_left(root)],
+    )
+    assert not unmet, (
+        f"a carried line is reported only after the commit succeeded; unmet: {unmet}")
+
+
+def test_apply_finish_reports_carried_lines_in_cluster_order_not_path_order(
+        tmp_path, capsys):
+    root = _new_wiki(tmp_path, "order")
+    first, second = "wiki/z.md", "wiki/a.md"
+    _seed_page(root, first, _LOG_OLD)
+    _seed_page(root, second,
+               "- 2026-01-01: one\n- 2026-02-02: two\n- 2026-03-03: three\n")
+    clusters = _begin_and_plan(root, [first, second], k="1")
+    m0 = _manifest_file(root, "order0.json", [{"rel_path": first, "content": "# Z\n"}])
+    m1 = _manifest_file(root, "order1.json", [{"rel_path": second, "content": "# A\n"}])
+    rc, captured = _run_cli(
+        [str(root), "fe_b", "--manifest", m0, "--manifest", m1], capsys)
+    unmet = _unmet(
+        ("the first cluster holds the path that sorts last",
+         clusters == [[first], [second]]),
+        ("the run exits 0", rc == 0),
+        ("stderr lists the first cluster's page before the second cluster's page",
+         _carried_lines(captured.err) == [
+             f"CARRIED history {first} 2 of 2", f"CARRIED history {second} 3 of 3"]),
+    )
+    assert not unmet, (
+        f"carried lines follow the manifest order across clusters; unmet: {unmet}")

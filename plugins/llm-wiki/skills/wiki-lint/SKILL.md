@@ -86,5 +86,5 @@ span (empty output = no violations).
 Relay the subagent's "next questions" report to the user verbatim, appending any
 `FLOOR-VIOLATION` lines from Step 3 under a `Floor-check violations:` heading. If
 the report or the floor-check flags missing cross-refs, orphans, integrity drift,
-unreadable, misplaced, unknown or future-dated marks, or transcript decision-floor violations, surface those at
+or transcript decision-floor violations, surface those at
 the top.

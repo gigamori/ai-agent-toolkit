@@ -37,8 +37,9 @@ Verbs (bin/llmwiki, dep-free):
     lint         <root>       -> link_lint.{build_graph,lint} + wiki_index.check_integrity
     init         <root>       -> wiki_init.main (argv-CLI, subordinated)
     ingest-apply <root> <origin>  -> write_tool.WriteSession (STDIN JSON manifest;
-                                 every origin: a dated line dropped from an
-                                 existing page -> REJECTED history_dropped)
+                                 every origin: a dated line an existing page has
+                                 and its replacement lacks is added at the end of
+                                 the page; stderr `CARRIED history <page> <n> of <m>`)
     apply-finish <root> <origin> [--manifest <path>]... [--title=<t>]
                               -> llmwiki.ingest.apply_finish (E3: apply every
                                  cluster manifest in ordinal order then central
@@ -646,17 +647,18 @@ def _ingest_apply(argv: list[str]) -> int:
         sess = WriteSession(root, max_count=int(txn["max_count"]),
                             max_bytes=int(txn["max_bytes"]), origin=ws_origin,
                             preserve_newlines=axes is not None)
-        # Dated lines (every origin, before any write): a line that starts with a
-        # date in a page this call overwrites must be in the new text, the same
-        # condition `apply-finish` applies.
-        lost = history.first_violation(
-            root, [(e["rel_path"], e["content"]) for e in manifest])
-        if lost is not None:
-            raise WriteRejected(lost, "history_dropped")
+        # Dated lines (every origin, before the budget and any write): a line that
+        # starts with a date in a page this call overwrites and is missing from the
+        # new text is added at the end of the new text, the same as `apply-finish`
+        # does. The added bytes count toward max_bytes; the notes go to stderr after
+        # the write.
+        manifest, notes = history.carry_pages(root, manifest)
         for entry in manifest:
             sess.add(entry["rel_path"], entry["content"])
         written = sess.commit()    # writes page FILES to disk; lock held by orch.
         print("written:", written)
+        for note in notes:
+            print(note, file=sys.stderr)
         # C2 (Option C): append this cluster's dispatch receipt to the sidecar
         # (driver-owned state, never LLM-threaded — same file the budget read
         # above came from). `finish` (expected_pages omitted) checks every

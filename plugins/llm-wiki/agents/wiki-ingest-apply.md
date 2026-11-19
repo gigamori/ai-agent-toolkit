@@ -47,8 +47,9 @@ starts with a date (`- YYYY-MM-DD: `) exactly as it is. Use the entry's `title` 
 page title and its `summary` as the first paragraph, and state in plain prose, once on
 the page, the `raw/…` source path the proposal names. On `op: update`, Read the existing
 wiki page (a wiki page, not the raw source the quarantine keeps from you): every line in
-it that starts with a date stays in the new page unchanged, and `apply-finish` rejects a
-page that drops one.
+it that starts with a date stays in the new page unchanged. The engine adds back any such
+line that the page you return leaves out, at the end of the page under
+`## Earlier dated lines`.
 
 For projection origins (`fe_b_prime` / `fe_pi_log`), code owns the final root
 `provenance`, `derived_origin` and `doc_type`: both `apply-finish` and granular
@@ -56,8 +57,9 @@ For projection origins (`fe_b_prime` / `fe_pi_log`), code owns the final root
 transaction sidecar. Author full pages normally; preserve unrelated frontmatter
 and nested keys. Do not fetch configuration or repair headers to supply these
 values. The manifest stays unchanged; only these root lines are normalized in
-the saved page before history and budget checks. The engine validates header
-boundaries and root axes, not YAML values on other keys.
+the saved page before the dated lines are added back and the budget is checked.
+The engine validates header boundaries and root axes, not YAML values on other
+keys.
 
 A derived-origin page (origin
 `fe_b_prime` / `fe_pi_log`) targets `wiki/derived/...` only. Do NOT touch `index.md` or `log.md` —
@@ -76,7 +78,7 @@ no code fences, no gate commentary mixed in. If there is no page to write, retur
 
 Everything downstream is the orchestrator's: it runs the `apply-finish` verb over
 your manifest (where the write gates fire — `cross_namespace`, `budget`, `path`,
-`protected`, `absolute`, `traversal`, `history_dropped`, `page_frontmatter`,
+`protected`, `absolute`, `traversal`, `page_frontmatter`,
 `transaction_metadata`), routes any `REJECTED <gate>` signal
 (`budget` → the human gate; the rest → finish fail), collects the `written:` paths
 as `expected_pages`, and finalizes centrally. You never execute a verb and never

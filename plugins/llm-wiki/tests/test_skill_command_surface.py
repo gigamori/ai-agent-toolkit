@@ -720,7 +720,8 @@ _REREAD_SENTENCE = ("Before returning, reread each proposed line as a reader who
 _ALL_SKILLS = sorted(os.path.basename(os.path.dirname(p)) for p in
                      glob.glob(os.path.join(_SKILLS_DIR, "*", "SKILL.md")))
 _ABOLISHED_MARK_WORDS = ("[不採用]", "[置換済み", "[実施", "[確認",
-                         "mark_format", "mark-format", "wiki-marks")
+                         "mark_format", "mark-format", "wiki-marks",
+                         "mark at the head", "future-dated marks")
 
 
 def _stage1_section(skill_dir):
@@ -760,34 +761,112 @@ def test_write_skills_pass_the_catalog_to_stage1_without_inviting_an_empty_propo
         f"and an empty proposal is allowed only by the agent; unmet: {unmet}")
 
 
+_CARRIED_SENTENCE = (
+    "If stderr has `CARRIED history <page> <n> of <m>` lines, add them to the "
+    "report: the update left out <n> of that page's <m> dated lines and the "
+    "engine put them back under `## Earlier dated lines`. When <n> equals <m>, "
+    "say that the update kept none of that page's dated lines."
+)
+_ADDS_BACK_CLAUSE = (
+    "adds back, at the end of the page under `## Earlier dated lines`, any line "
+    "starting with a date that an existing page has and its replacement lacks"
+)
+
+
+def _success_bullet(body):
+    m = re.search(r"^- \*\*Success\*\* \(exit 0\).*?(?=^- \*\*REJECT\*\*)", body,
+                  re.DOTALL | re.MULTILINE)
+    return _flat(m.group(0)) if m else ""
+
+
+def _prewrite_clause(body):
+    m = re.search(r"verifies F2 \(.*?performs the central join", _flat(body))
+    return m.group(0) if m else ""
+
+
 @pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
-def test_write_skills_list_history_dropped_and_not_mark_format_among_the_reject_gates(
-        skill_dir):
+def test_write_skills_list_no_retired_gate_among_the_reject_gates(skill_dir):
     _, body = _load_skill_md(skill_dir)
     gates = _paragraph_containing(body, "Gates: `budget`")
     unmet = _unmet(
         ("the REJECT gate list exists", bool(gates)),
-        ("it names the history_dropped gate", "`history_dropped`" in gates),
+        ("it does not name history_dropped", "history_dropped" not in gates),
         ("it does not name mark_format", "mark_format" not in gates),
-        ("it says to report it, not work around it and not retry automatically",
-         "report it, do not work around it and do not retry automatically" in gates),
-        ("it says the same command can be run again",
-         "the same command can be run again" in gates),
+        ("it gives no re-run advice left over from the removed gate",
+         "the same command can be run again" not in gates
+         and "do not retry automatically" not in gates),
+        ("it still lists the budget gate", "`budget`" in gates),
+        ("it still lists the path gates", "`cross_namespace`" in gates),
     )
     assert not unmet, (
-        "apply-finish rejects a page that drops a dated line, and the skill must "
-        f"route that gate rather than treat it as unlisted; unmet: {unmet}")
+        "a page that drops a dated line is no longer rejected, so the skill must "
+        f"not list a gate that no longer exists; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_say_apply_finish_adds_back_dropped_dated_lines_before_any_write(
+        skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    clause = _prewrite_clause(body)
+    unmet = _unmet(
+        ("the clause describing what apply-finish does before any write exists",
+         bool(clause)),
+        ("it says the engine adds the dropped dated lines back under the fixed "
+         "heading at the end of the page", _ADDS_BACK_CLAUSE in clause),
+        ("it says this happens before any write", "before any write" in clause),
+        ("it does not limit the carry to a projection origin",
+         "projection origin" not in clause),
+    )
+    assert not unmet, (
+        "apply-finish puts back a dated line that an updated page lacks, for "
+        f"every origin, before it writes; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_report_carried_history_lines_in_the_success_report(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    success = _success_bullet(body)
+    unmet = _unmet(
+        ("the apply-finish success item exists", bool(success)),
+        ("the success item tells the orchestrator how to report CARRIED history "
+         "lines", _CARRIED_SENTENCE in success),
+        ("the success item keeps its stdout shape",
+         '"committed":true' in success),
+    )
+    assert not unmet, (
+        "the engine reports the dated lines it put back on stderr only, so each "
+        "write skill must carry them into its report and say what n equal to m "
+        f"means; unmet: {unmet}")
+
+
+def test_wiki_ingest_sessions_excepts_carried_history_lines_from_the_one_status_line_rule():
+    _, body = _load_skill_md("wiki-ingest-sessions")
+    m = re.search(r"^- \*\*Per-sid narration is one status line \(E4\)\..*?(?=^- \*\*)",
+                  body, re.DOTALL | re.MULTILINE)
+    rule = _flat(m.group(0)) if m else ""
+    exception = "the `CARRIED history` lines of Step 8"
+    unmet = _unmet(
+        ("the one-status-line rule exists", bool(rule)),
+        ("the rule names the CARRIED history lines of Step 8 as an exception",
+         exception in rule),
+        ("the exception comes before the instruction to keep one status line",
+         0 <= rule.find(exception) < rule.find("keep each sid's progress")),
+    )
+    assert not unmet, (
+        "Step 8 asks for one CARRIED history line per page in the report, so the "
+        "one-status-line rule must except them or an orchestrator that obeys the "
+        f"rule drops them; unmet: {unmet}")
 
 
 @pytest.mark.parametrize("skill_dir", _ALL_SKILLS)
 def test_no_skill_names_an_item_mark_or_the_mark_format_check(skill_dir):
     path = os.path.join(_SKILLS_DIR, skill_dir, "SKILL.md")
     with open(path, encoding="utf-8") as f:
-        text = f.read()
+        text = _flat(f.read())
     present = [word for word in _ABOLISHED_MARK_WORDS if word in text]
     assert not present, (
-        f"{skill_dir}: item marks and the mark_format gate no longer exist, so the "
-        f"skill must not name them; found: {present}")
+        f"{skill_dir}: item marks, the mark_format gate and the page-head mark "
+        f"check no longer exist, so the skill must not name them; found: {present}")
 
 
 def test_wiki_query_reads_dated_lines_and_files_a_produced_page_in_the_article_form():

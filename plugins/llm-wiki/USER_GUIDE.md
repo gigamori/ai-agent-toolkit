@@ -338,10 +338,11 @@ that happened in your subject on that day. A date in parentheses, such as `(deci
 decided or checked; when the conversation named no version, the page says the version is
 unknown. Dates taken from a transcript are UTC, so a turn between 00:00 and 09:00 in Japan
 carries the previous day. An ingest (`/wiki-file`, `/wiki-ingest-docs`, `/wiki-ingest-sessions`)
-that would remove a dated line from a page that already exists is refused (nothing is
-written; run the same command again — see `REJECTED history_dropped` in §7). A page saved
-from a query answer (the two-step save above) is written by the `file` verb, does not go
-through that check and is not refused, and `/wiki-lint` does not check dated lines.
+that leaves a dated line out of a page that already exists is not refused: the engine puts the
+missing line back at the end of the page, under a heading `## Earlier dated lines`, and the
+report says so (see the entry about `CARRIED history` in §7). A page saved from a query answer
+(the two-step save above) is written by the `file` verb and does not go through that step, and
+`/wiki-lint` does not check dated lines.
 
 ### Keep it healthy — `/wiki-lint`
 
@@ -555,13 +556,26 @@ duplicate no-op — a document that was wrongly judged empty cannot be re-import
 content changes. For a session import, the turns are recorded as filed, so a later run does not
 return to them.
 
-**It stopped with `REJECTED history_dropped`.**
-A page update the model wrote would have removed a line that starts with a date (such as
-`- 2026-04-01: …`) from the page that already exists; the message names that page and the
-line of the existing page. Nothing was written and no turn was recorded; run the same command
-again. The check compares only lines that start with a date and ignores differences in
-spacing, so a dated line that is reworded counts as removed: if that line itself needs
-correcting, edit the page by hand.
+**A page ends with a `## Earlier dated lines` section, or the report has a `CARRIED history` line.**
+A page update the model wrote left out one or more lines that start with a date (such as
+`- 2026-04-01: …`) from the page that already exists. Nothing is rejected for this: the engine
+adds the missing lines at the end of the page, under the heading `## Earlier dated lines` (under
+it, without a second heading, when the last heading of the page already is `## Earlier dated lines`),
+in the order they had in the old page, and the import goes on. The engine prints one line per such
+page on stderr, `CARRIED history <page> <n> of <m>`, and the command passes it on in its report:
+the update left out `<n>` of that page's `<m>` dated lines, and the engine put them back. How to
+read it:
+
+- `<n>` smaller than `<m>`: a few dated lines were left out. If a dated line was reworded, the
+  page now has two lines — the old one under the heading and the new one where the update put
+  it. A change of bullet mark, bold, final punctuation or line wrapping counts as rewording too.
+- `<n>` equal to `<m>`: the update kept none of the page's dated lines, typically because it
+  replaced the page as a whole. The dated lines are now at the end of the page and the rest of
+  the body is the new text, so check that page.
+
+The engine does not compare where a dated line sits, so you (or a later update) can move the
+lines back into the section they belong to. To correct a dated line itself, edit the page by
+hand: an update that rewords it brings the old line back.
 
 **It stopped with `REJECTED page_frontmatter` or `transaction_metadata`.**
 The former means a projection page's header has unsupported structure (for example,

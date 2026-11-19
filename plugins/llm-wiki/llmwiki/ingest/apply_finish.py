@@ -34,10 +34,12 @@ Contract (spec E3 / F1):
     (`plan-fanout` not run) it is the pre-flight DriverError.
   - F2 pre-apply checks (BEFORE any write): (i) `len(--manifest)` ==
     `len(planned_clusters)`; (ii) each manifest[ordinal]'s rel_path set ⊆
-    `planned_clusters[ordinal]`; (iii) for EVERY origin, no existing page a
-    manifest overwrites loses a line that starts with a date
-    (`history.first_violation`; gate `history_dropped`). A mismatch -> internal
-    finish FAIL (rollback).
+    `planned_clusters[ordinal]`. A mismatch -> internal finish FAIL (rollback).
+  - F2 (iii), BEFORE any write and after the F1 front-matter transform: for EVERY
+    origin, a line that starts with a date in an existing page a manifest
+    overwrites, and that the new content lacks, is added at the end of the new
+    content under `## Earlier dated lines` (`history.carry_pages`). It is never a
+    rejection, and the added bytes count toward `max_bytes`.
   - all manifests apply OK -> internal finish SUCCESS (central join / index
     regenerate / log append / ledger append / commit).
   - any manifest REJECTED (write_tool gate) -> internal finish FAIL (rollback);
@@ -45,6 +47,10 @@ Contract (spec E3 / F1):
     journaled page writes too (transaction.rollback replays the shared journal).
   - stdout success: `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],
     "committed":true}`.
+  - stderr success: after the commit, one line `CARRIED history <rel_path> <n> of
+    <m>` for each page that got lines added (n added, m dated lines of the old
+    page), in manifest order; none when nothing was added. Never printed for a
+    rolled-back run.
   - stdout failure: `{"rolled_back":true}`, stderr `REJECTED <gate> <reason>`,
     non-zero exit.
   - `--title` threads into `finish`'s log title (kept identical to the granular
@@ -123,10 +129,12 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
                  *, title: "str | None" = None) -> dict:
     """Apply every manifest in ordinal order, then finish(success) (spec E3).
 
-    Returns the success contract dict on success; raises `ApplyFinishRejected`
-    (transaction already rolled back) on a write rejection or an F2 mismatch;
-    raises `ingest_driver.DriverError` on a pre-flight setup error (no sidecar /
-    no open transaction / foreign lock) WITHOUT touching the transaction.
+    Returns the success contract dict on success, and after the commit prints one
+    `CARRIED history ...` line per page that got dated lines added to stderr;
+    raises `ApplyFinishRejected` (transaction already rolled back) on a write
+    rejection or an F2 mismatch; raises `ingest_driver.DriverError` on a pre-flight
+    setup error (no sidecar / no open transaction / foreign lock) WITHOUT touching
+    the transaction.
     """
     root = Path(wiki_root)
 
@@ -206,16 +214,18 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
         ingest_driver.finish(str(root), "fail")
         raise ApplyFinishRejected(exc.gate, exc.reason) from exc
 
-    # F2 (iii): a line that starts with a date, in a page this apply overwrites, must
-    # be in the new text. Every origin, documents included: the line is the page's
-    # record, whoever wrote the source. Checked BEFORE any write; nothing is written
-    # and the turns stay unowned, so the same command can be re-run.
-    lost = history.first_violation(
-        root, [(e["rel_path"], e["content"]) for entries in manifests
-               for e in entries])
-    if lost is not None:
-        ingest_driver.finish(str(root), "fail")
-        raise ApplyFinishRejected("history_dropped", lost)
+    # F2 (iii): a line that starts with a date, in a page this apply overwrites, and
+    # missing from the new text is added at the end of the new text. Every origin,
+    # documents included: the line is the page's record, whoever wrote the source.
+    # Done after F1 and BEFORE the budget and any write, so the added bytes count
+    # toward max_bytes. Never a rejection; the notes are printed after the commit.
+    carried_notes: list[str] = []
+    carried_manifests: list[list] = []
+    for entries in manifests:
+        entries, notes = history.carry_pages(root, entries)
+        carried_manifests.append(entries)
+        carried_notes.extend(notes)
+    manifests = carried_manifests
 
     # Apply every manifest in order via the D19/D20 allowlist gate. Budget comes
     # from the driver-owned sidecar (never LLM-threaded), exactly like
@@ -260,6 +270,8 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
     # ledger append + commit, all inside the single transaction (D23). `--title`
     # threads through to the log title exactly as the granular `finish --title`.
     ingest_driver.finish(str(root), "success", title=title)
+    for note in carried_notes:
+        print(note, file=sys.stderr)
     return {"clusters": clusters_written, "committed": True}
 
 

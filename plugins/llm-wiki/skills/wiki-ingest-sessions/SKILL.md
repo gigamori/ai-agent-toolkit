@@ -470,10 +470,10 @@ Then:
 - **Surface `redaction_flags`** so the human gate sees what the FE redacted.
 - **Accumulate `ledger_skipped`** into `ledger_skipped_turns` (the summary must reflect
   every session's ledger skips, including dedup-no-op sessions).
-- **Per-sid narration is one status line (E4).** Apart from the declaration handling above
-  and the redaction-flag surfacing, keep each sid's progress to a single concise status
-  line (e.g. `sid <k>/<N> <sid>: <outcome>`) — do not emit a verbose multi-line report per
-  sid; the full accounting is the end-of-loop summary.
+- **Per-sid narration is one status line (E4).** Apart from the declaration handling above,
+  the redaction-flag surfacing and the `CARRIED history` lines of Step 8, keep each sid's
+  progress to a single concise status line (e.g. `sid <k>/<N> <sid>: <outcome>`) — do not
+  emit a verbose multi-line report per sid; the full accounting is the end-of-loop summary.
 - **If `dedup_noop` is `true`:** report "already ingested (content-hash dedup no-op)".
   `begin` also returned `auto_closed: true` — it already rolled back and released the
   lock itself, so do not call `finish` (no sidecar was written; a `finish` would error).
@@ -595,11 +595,12 @@ not apply any manifest here — the single `apply-finish` call in Step 8 applies
 
 Keep those manifest files verbatim. For each new or updated projection page,
 `apply-finish` sets root `provenance: derived`, `derived_origin: cc-log` and
-`doc_type: transcript` from the transaction sidecar before the history and budget
-checks (the three lines count toward the byte budget). Other header lines and the
-body keep their exact bytes; do not normalize them yourself. Untouched pages are
-not backfilled. The same rule applies to granular `ingest-apply` (pi-log uses
-`derived_origin: pi-log`); its REJECT leaves the transaction open for `finish fail`.
+`doc_type: transcript` from the transaction sidecar before the dated lines are added
+back and the budget is checked (the three lines count toward the byte budget). Other
+header lines and the body keep their exact bytes; do not normalize them yourself.
+Untouched pages are not backfilled. The same rule applies to granular `ingest-apply`
+(pi-log uses `derived_origin: pi-log`); its REJECT leaves the transaction open for
+`finish fail`.
 
 If a worker errors or fails to return a manifest, this sid failed before apply: skip
 the `apply-finish` call and roll the sid back via `finish fail` (Step 8's failure path).
@@ -617,8 +618,9 @@ an empty plan and then commits with 0 pages, while a call with no manifests agai
 clusters is rejected (`manifest_count`). The verb reads `planned_clusters` + the budget (`max_count`/`max_bytes`) from the
 `.llmwiki.txn` sidecar (you thread no state), maps the origin (`fe_b_prime` → `"derived"`),
 verifies F2 (manifest count == planned cluster count, and each manifest's `rel_path`s ⊆ its
-planned cluster) and that no mark at the head of a page line has a date, target or order that
-cannot be read, before any write, then stages every manifest through
+planned cluster) and adds back, at the end of the page under `## Earlier dated lines`, any
+line starting with a date that an existing page has and its replacement lacks, before any
+write, then stages every manifest through
 `write_tool.WriteSession` under the held lock (each write journaled) and — on full success —
 performs the central join (index regenerate, log append with the FE-B' prefix, ledger append
 of the novel turn-content-hash entries last) and the single `commit`, releasing the lock and
@@ -649,6 +651,10 @@ pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   (the journal was discarded, and the session's novel turns are now owned in the ledger).
   Count `succeeded`; report the one status line (pages written). With an empty plan the
   stdout is `{"clusters":[],"committed":true}`; report `0 pages (turns recorded as filed)`.
+  If stderr has `CARRIED history <page> <n> of <m>` lines, add them to the report: the
+  update left out <n> of that page's <m> dated lines and the engine put them back under
+  `## Earlier dated lines`. When <n> equals <m>, say that the update kept none of that
+  page's dated lines.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled this sid back (journal replayed:
   created files incl. orphan raw removed, modified files restored, ledger append reverted)
@@ -657,10 +663,7 @@ pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   total-size overflow → the human gate), `manifest_count` / `cluster_pageset` (an F2
   ordinal/page-set mismatch), `page_frontmatter` (unsupported header structure or
   non-scalar root axes), `transaction_metadata` (missing/invalid transaction origin,
-  CLI origin mismatch, or projection doc_type other than transcript),
-  `history_dropped` (a page update drops a line that starts with
-  a date from the existing page: report it, do not work around it and do not retry
-  automatically; the sid's turns are not owned, so the same command can be run again), or
+  CLI origin mismatch, or projection doc_type other than transcript), or
   `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside `wiki/derived/` (D20), a
   target outside `wiki/`, `SCHEMA.md`/`.llmwiki`/`raw/`, or an absolute/`..` path).
 

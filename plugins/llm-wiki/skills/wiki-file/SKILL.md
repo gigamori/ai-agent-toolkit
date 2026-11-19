@@ -350,8 +350,9 @@ Collect the ordered list of manifest paths for Step 5. Apply nothing here.
 
 The manifest remains verbatim. Code sets root `provenance: derived`,
 `derived_origin: cc-log` and `doc_type: transcript` on every new or updated page
-from the transaction sidecar before history and budget checks, including those
-three lines in the byte budget. Other header lines and body bytes are preserved;
+from the transaction sidecar before the dated lines are added back and the budget
+is checked, including those three lines in the byte budget. Other header lines and
+body bytes are preserved;
 untouched pages are not backfilled. Do not transform the manifests yourself.
 
 If a worker errors or fails to return a manifest, this run failed before apply: skip
@@ -433,8 +434,9 @@ commits with 0 pages, while a call with no manifests against planned clusters is
 (`manifest_count`). Do not pass `expected_pages`: `apply-finish` proves every planned cluster ran from `planned_clusters`
 (C2). The verb reads the plan + budget from the sidecar (you thread no state), verifies
 F2 (manifest count == planned cluster count, each manifest's `rel_path`s ⊆ its planned
-cluster) and that no mark at the head of a page line has a date, target or order that
-cannot be read, before any write, stages every manifest through `write_tool.WriteSession` under
+cluster) and adds back, at the end of the page under `## Earlier dated lines`, any line
+starting with a date that an existing page has and its replacement lacks, before any
+write, stages every manifest through `write_tool.WriteSession` under
 the held lock, and — on full success — performs the central join (index regenerate, log
 append) and the single `commit`.
 
@@ -442,7 +444,11 @@ append) and the single `commit`.
   `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`. Report
   the written pages, plus the `ledger_skipped` count from Step 1 so an incremental run
   reads as incremental. With an empty plan the stdout is `{"clusters":[],"committed":true}`;
-  report `0 pages (turns recorded as filed)`.
+  report `0 pages (turns recorded as filed)`. If stderr has
+  `CARRIED history <page> <n> of <m>` lines, add them to the report: the update left out
+  <n> of that page's <m> dated lines and the engine put them back under
+  `## Earlier dated lines`. When <n> equals <m>, say that the update kept none of that
+  page's dated lines.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled back and released the lock —
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
@@ -450,9 +456,7 @@ append) and the single `commit`.
   `cluster_pageset` (an F2 mismatch), `page_frontmatter` (unsupported header
   structure or non-scalar root axes), `transaction_metadata` (missing/invalid
   transaction origin, CLI origin mismatch, or projection doc_type other than
-  transcript), `history_dropped` (a page update drops a line that starts
-  with a date from the existing page: report it, do not work around it and do not
-  retry automatically; no turn is owned, so the same command can be run again), or
+  transcript), or
   `cross_namespace` / `path` / `protected` / `absolute` / `traversal` (an illegal target —
   for this origin, anything outside `wiki/derived/`).
 

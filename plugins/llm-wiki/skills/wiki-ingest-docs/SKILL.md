@@ -470,8 +470,9 @@ an empty plan and then commits with 0 pages, while a call with no manifests agai
 clusters is rejected (`manifest_count`). The verb reads `planned_clusters` + the budget (`max_count`/`max_bytes`) from the
 `.llmwiki.txn` sidecar (you thread no state), maps the origin (`fe_b` → `"source"`,
 `fe_b_prime` → `"derived"`), verifies F2 (manifest count == planned cluster count, and each
-manifest's `rel_path`s ⊆ its planned cluster) and, for a projection origin, that no mark at the
-head of a line has a date, target or order that cannot be read, before any write, then stages every manifest
+manifest's `rel_path`s ⊆ its planned cluster) and adds back, at the end of the page under
+`## Earlier dated lines`, any line starting with a date that an existing page has and its
+replacement lacks, before any write, then stages every manifest
 through `write_tool.WriteSession` under the held lock (each write journaled) and — on full
 success — performs the central join (index regenerate, log append with the FE-dispatched
 prefix) and the single `commit`, releasing the lock and deleting the sidecar:
@@ -500,7 +501,10 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
 - **Success** (exit 0) → stdout `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`
   (the journal was discarded). Report success to the user. With an empty plan the stdout is
   `{"clusters":[],"committed":true}`; report `0 pages (raw kept; re-ingesting identical
-  content is a dedup no-op)`.
+  content is a dedup no-op)`. If stderr has `CARRIED history <page> <n> of <m>` lines, add
+  them to the report: the update left out <n> of that page's <m> dated lines and the
+  engine put them back under `## Earlier dated lines`. When <n> equals <m>, say that the
+  update kept none of that page's dated lines.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled this file back (journal replayed:
   created files incl. orphan raw removed, modified files restored) and released the lock — so
@@ -509,11 +513,8 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   `cluster_pageset` (an F2 ordinal/page-set mismatch), `transaction_metadata`
   (transaction origin missing/invalid or not matching the CLI; projection
   transactions also require doc_type transcript), `page_frontmatter` (projection
-  pages only: unsupported header structure or non-scalar root axes),
-  `history_dropped` (a page update drops a
-  line that starts with a date from the existing page: report it, do
-  not work around it and do not retry automatically; nothing was recorded, so the same
-  command can be run again), or `cross_namespace` / `path` /
+  pages only: unsupported header structure or non-scalar root axes), or
+  `cross_namespace` / `path` /
   `protected` / `absolute` / `traversal` (an illegal target — a derived-origin edit outside
   `wiki/derived/` (D20), a target outside `wiki/`, `SCHEMA.md`/`.llmwiki`/`raw/`, or an
   absolute/`..` path).
