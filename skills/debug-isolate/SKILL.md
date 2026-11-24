@@ -84,7 +84,7 @@ parent owns it.
 
 ### Immediate termination vs fallback
 
-- Terminate: missing prerequisites the agent cannot fix (credentials, env vars, auth)
+- Terminate: missing prerequisites the agent cannot fix (credentials, env vars, auth) that block reading code/logs
 - Fallback: switch approaches when possible (e.g., unsupported tool → alternative)
 - Do not debug unrecoverable errors
 
@@ -92,6 +92,7 @@ parent owns it.
 
 - Only modify target file(s); no unrelated changes
 - Minimal fixes; no refactoring or style changes
+- OBSERVE FIRST: get one direct observation (failing test, repro step, or error log). If a bounded attempt fails, list attempts, apply no fix, and report Unresolved, labelling causal claims "inference (not reproduced)".
 - Verify by re-running the reproduction command before concluding
 - Do not return intermediate trial-and-error to the parent session
 - If unfixable, output root cause + recommended actions
@@ -99,8 +100,7 @@ parent owns it.
 ### Post-step checkpoint
 
 After each fix attempt or investigation step, re-evaluate from the top:
-can the issue be reproduced? Is the environment inspectable? If not,
-escalate instead of continuing.
+does Escalate when (below) apply? If so, escalate instead of continuing.
 
 ### Rollback
 
@@ -133,7 +133,7 @@ at most ~20 lines of the most relevant error/verification output, never full log
 - Reproduction result (repro command re-run: pass/fail + exit code / key output)
 - Checkpoint stash message
 
-**Unresolved after all revert cycles or at the attempt cap**. Report:
+**Unresolved after all revert cycles, at the attempt cap, or not reproduced**. Report:
 - What was tried and why it failed
 - Hypotheses remaining
 - Recommended next steps
@@ -142,8 +142,8 @@ at most ~20 lines of the most relevant error/verification output, never full log
 ### Escalate when
 
 The issue requires what the agent cannot obtain: physical/UI interaction,
-environment the agent cannot inspect, visual verification, non-reproducible
-failures, insufficient logs, or missing credentials/permissions.
+environment the agent cannot inspect, visual verification, or missing
+credentials/permissions — and source evidence yields no candidate cause.
 
 When escalating, state: (1) what was tried, (2) what is needed from the human,
 (3) expected response format.
@@ -162,7 +162,7 @@ parent owns the checkpoint stash in every branch below.
 Pass only if the returned report ties back to the specific failure already known
 in this session — it must name the actual reproduction command, the observed
 error text, or the failing test/identifier, AND its reported reproduction result
-corresponds to that failure. Fail if it is generic, asks which failure is meant,
+(or, if not reproduced, its listed attempts) corresponds to that failure. Fail if it is generic, asks which failure is meant,
 references a symptom never observed here, or reports an unrelated reproduction
 result.
 

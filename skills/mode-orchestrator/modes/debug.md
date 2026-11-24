@@ -15,13 +15,13 @@
 
 ## Escalate When
 
-The issue requires what the agent cannot obtain: physical/UI interaction, environment the agent cannot inspect, visual verification, non-reproducible failures, insufficient logs, or missing credentials/permissions.
+The issue requires what the agent cannot obtain: physical/UI interaction, environment the agent cannot inspect, visual verification, or missing credentials/permissions — and source evidence yields no candidate cause.
 
 When escalating, state: (1) what was tried, (2) what is needed from the human, (3) expected response format.
 
 ## Immediate Termination vs Fallback
 
-- Terminate: missing prerequisites the agent cannot fix (credentials, env vars, auth).
+- Terminate: missing prerequisites the agent cannot fix (credentials, env vars, auth) that block reading code/logs.
 - Fallback: switch approaches when possible (e.g., unsupported tool → manual execution).
 
 Do not debug unrecoverable errors.
@@ -33,9 +33,10 @@ Do not debug unrecoverable errors.
 - If no edits are applied, provide verification command; if executed under execute, re-run before concluding
 - If unfixable → output root cause + recommended actions
 - Never return intermediate trial-and-error to the main session
+- OBSERVE FIRST: get one direct observation (failing test, repro step, or error log). If a bounded attempt fails, list attempts and proceed from source evidence, labelling causal claims "inference (not reproduced)".
 - DIAGNOSIS SCOPE: give every root-cause claim evidence that discriminates it
   from at least one rival hypothesis, or mark it explicitly "most plausible,
-  undiscriminated". Before concluding, verify the failure means what you
+  undiscriminated". If reproduced, before concluding, verify the failure means what you
   think: show the reproduction exercises the suspected mechanism, and show the
   fix toggles the symptom (fails without it, passes with it) rather than
   merely coinciding with it.
@@ -79,5 +80,5 @@ Use capability-based names for portability. The LLM maps to available tools at r
 
 ## Post-step checkpoint
 
-After each step (SubAgent result, own investigation, or fix attempt), re-evaluate the Decision Rule from the top. If the outcome is "cannot reproduce" or "environment not inspectable", Escalate When applies.
+After each step (SubAgent result, own investigation, or fix attempt), re-evaluate the Decision Rule from the top.
 
