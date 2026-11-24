@@ -147,8 +147,10 @@ Approval ties a plan to a user event. Three kinds:
   alias, a prefix, or a series still requires an explicit approval of scope
   and target; a non-interactive run stops before starting, as `needs-human`,
   showing the resolution and the concrete approval request.
-- `derived` — an insertion or re-execution derived from an already-approved
-  plan or contingency policy. Carries the parent approval reference. For a dynamic
+- `derived` — an insertion, a re-execution, or a decision turn's amendment,
+  derived from an already-approved plan or contingency policy. Carries the
+  parent approval reference — for a decision turn's amendment, the approval of
+  the plan it replaces. For a dynamic
   insertion — a dynamic turn whose `amendment_ref` is null — the record
   carries `contingency_ref` naming the plan's approved contingency policy, the insertion's kind must be in that
   policy's `allowed_kinds`, the parent chain must reach a plan approval
@@ -316,7 +318,10 @@ of any host-side stale prevention.
 An amendment replaces the complete unexecuted tail under a new plan:
 `replaces` naming the old plan, `after_turn` the last
 executed boundary. `cause` is `todolist` / `model-resolution` / `policy` /
-`user-revision`. Only unstarted turns rebind; when a turn has any call at
+`user-revision`. A `todolist` amendment's source is a human `decision`
+record's `## Amended todolist tail` section or a decision turn's tail file;
+`source_file` names that record or file, and `source_sha256` hashes that
+section or the whole file. Only unstarted turns rebind; when a turn has any call at
 all, rebinding requires evidence that every call of the turn was unstarted.
 Started or start-unknown work is never re-read as unstarted. A successor plan
 that is not approved launches nothing. Re-planning never lifts a refusal at the

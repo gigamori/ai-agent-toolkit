@@ -344,10 +344,22 @@ What happens next depends on `--decider`:
 
 - **`llm`** — an extra `review-dev` turn is inserted to adjudicate. It
   gets the deliverable of the turn that raised the fork (which may itself be an
-  inserted debug turn), the plan if there is one, and **the input document**
+  inserted debug turn), the plan if there is one, **the input document**
   (what a fork should be decided *toward* is the run's purpose, which lives only
-  there), and must record exactly one option with the reason. It may pick an
-  option the request did not list, saying so. It must *refuse* to decide
+  there), and a **remaining-steps file** the orchestrator writes just before
+  inserting it — the steps of the current plan not yet run, in
+  `<run dir>/<decision turn key>-remaining.md`. A step with a turn still to run
+  is listed as written and, when some of its turns already ran, followed by one
+  line naming their deliverables as already done. The turn must record exactly
+  one option with the reason. It may pick an option the request did not list, saying so. If the
+  option it picks changes the remaining steps — a listed option whose *Impact*
+  field gives a revised sequence, or an unlisted one that needs one — it writes
+  the complete revised sequence to a **tail file** beside its deliverable
+  (`05a-review-dev-tail.md`): a numbered list and nothing else. It ends its reply
+  with one line the orchestrator reads, directly above the status line:
+  `adjudication: work-state=<complete|stopped>; option=<listed|unlisted>; tail=<written|none>`.
+  The orchestrator does not read the turn's deliverable, so that line and the
+  tail file are what carry the decision to it. The turn must *refuse* to decide
   anything irreversible or outward-facing, or anything that changes what the run
   is for — those come back to you as `needs-human`.
 - **`human` (default)** — the orchestrator first looks up, in the run index,
@@ -371,10 +383,36 @@ an unlisted option was adopted → the raising turn is re-run. Its parent is the
 inserted decision turn where one decided, and the human decision record where
 you did. In both cases it retains the raising turn's model routing.
 
+Where an inserted turn decided, the orchestrator takes the Work state and
+whether the option was listed from that turn's `adjudication:` line; where you
+decided, from the request and your answer. If an inserted turn's `ok` reply has
+no well-formed `adjudication:` line, if its `tail=` disagrees with whether the
+tail file exists, or — when the orchestrator read the request itself to route
+the fork — if its `work-state` disagrees with the request's Work state, the run
+stops as `needs-human`, saying which one it was. Nothing is guessed.
+
 If the decision carries an **amendment**, only the not-yet-run part of the turn
 plan is regenerated — finished turns are untouched — and the revised remainder
 must still pass the Step 0 gate. The original plan stays in the run index, so
-the drift from what you approved stays visible.
+the drift from what you approved stays visible. The replacement comes from one
+of two places: the `## Amended todolist tail` section of the decision record
+that carries your answer, or, where an inserted turn decided and its
+`adjudication:` line reads `tail=written`, that turn's tail file. The
+orchestrator hashes it and records an amendment whose parent is your decision
+record or the decision turn.
+
+The new plan's approval follows who decided. Your answer is its approval. An
+inserted turn's tail gets a *derived* approval from the approval of the plan it
+replaces, and the new plan keeps that plan's contingency policy, so the turn
+cannot widen a cap, an allowed turn kind or a tool constraint. An item in its tail may carry
+`(model: …)` or `(pj: …)` only if it was copied unchanged, apart from its
+number, from the remaining-steps file, so a model's tail cannot start a new
+model or project requirement; otherwise the run stops as `needs-human`. At most
+**2** amendments from inserted decision turns are made per run. The next one
+stops at an approval wait showing the turn's deliverable path and its tail path;
+if you approve it the amendment continues as your plan, and a run that cannot
+continue unattended ends as `needs-human`. An amendment from your own answer is
+not counted.
 
 The per-turn **decision cap** is 2 insertions (a workflow spec can override it).
 It counts *inserted* turns: every fork under `--decider=llm`, and under `human`
@@ -390,7 +428,9 @@ counted separately, and both are charged to the turn that originated them — a
 turn that owns a lettered sequence carries both counts, and **every turn added
 to that sequence — a re-run, an inserted debug turn, an inserted decision turn
 — spends from it rather than opening its own**. Without that a loop could mint
-fresh budget every round simply by inserting a turn.
+fresh budget every round simply by inserting a turn. A third count, per run
+rather than per turn, bounds the amendments inserted decision turns make (see
+above); it is separate from both.
 
 A fork can also be raised by an *inserted* turn — a debug turn that finds
 several candidate fixes, say. When that happens and the continuation is form
@@ -515,6 +555,11 @@ reused: a suffix is added. The run never deletes the directory. It holds:
   produced which artifact is never ambiguous. A re-run after an abort writes
   `<turn key>-<mode>-attempt<n>.md` (`05-execute-attempt2.md`); the earlier
   attempt's files stay.
+- For an inserted decision turn `<key>`, two more files beside its deliverable:
+  `<key>-remaining.md`, which the orchestrator writes as the turn's input, and,
+  only when the turn writes one, its tail file — its deliverable's name with the
+  final `.md` replaced by `-tail.md` (`05a-remaining.md`, `05a-review-dev-tail.md`;
+  after an abort, `05a-review-dev-attempt2-tail.md`). See "Decision loop" above.
 - One set of files per attempt, named `<turn key>-<attempt>-…` (`05-1-deny.txt`,
   `05-1-stop.json`, `05-1-evidence.json`, `05-1-judge-prompt.md`,
   `05-1-judge.md`; on Pi's CLI route also `05-1-pids.json`, `raw/` and

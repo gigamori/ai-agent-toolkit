@@ -298,6 +298,121 @@ function buildRebind() {
   return { ledger, evidence };
 }
 
+function buildDecisionAmend(rerun) {
+  const built = buildBase();
+  const { ledger, evidence } = built;
+  const raising = findTurn(ledger, "02");
+  const raisingAttempt = findRecord(built, "attempt", "turn", "02");
+  raisingAttempt.reported_status = "needs-decision";
+  raisingAttempt.effective_status = "needs-decision";
+  ledger[1].contingency_policy_ref = "cp1";
+  const tailSha = "c".repeat(64);
+  evidence.approvals.push(
+    {
+      record: "contingency", key: "cp1",
+      allowed_kinds: ["recovery-debug", "recovery-reexecute", "decision-turn", "decision-rerun"],
+      origin_turn: "02",
+      mode_policy: "inserted review-dev for forks; debug for failures",
+      effort_policy: "ultra for debug and decision; inherits otherwise",
+      model_binding: "inherits unless the insertion's own request resolves otherwise",
+      scope: "the letter sequence of turn 02",
+      tool_constraints: "unchanged from the plan",
+      caps: "the existing per-origin caps; at most 2 amendments from decision turns per run",
+    },
+    {
+      record: "approval", key: "da1", kind: "derived",
+      event_ref: null, parent_approval_ref: "ap1",
+      scope: "the 02a insertion", contingency_ref: "cp1",
+    },
+  );
+  const cloneResolution = (key, turnKey, from) => {
+    evidence.resolutions.push({ ...deepCopy(evidence.resolutions.find((r) => r.key === from)), key, turn: turnKey });
+  };
+  const launch = (turn, id, approvalRef, file) => {
+    ledger.push({
+      record: "delegation", id, owner: turn.key, owner_kind: "turn", plan: turn.plan,
+      approval_ref: approvalRef, resolution_ref: turn.selection.resolution_ref, policy_ref: "rp1",
+      route: turn.dispatch_plan.route, actual_selection_args: deepCopy(turn.dispatch_plan.args),
+      call_ref: `task-${turn.key}`, reported_model: turn.selection.resolved_model, reported_thinking: null,
+    });
+    ledger.push({
+      record: "attempt", turn: turn.key, attempt: 1, delegation_id: id,
+      reported_status: "ok", effective_status: "ok", file,
+    });
+  };
+  const decisionTurn = {
+    record: "turn", plan: "r0", key: "02a", kind: "decision-turn",
+    step: "adjudicate the fork raised by step 2", parent: "02", inherits: null, inputs: ["02"],
+    mode: "review-dev", role: null, effort: "ultra", effort_source: "policy-effort",
+    budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: "02a" },
+    rebinds: null, amendment_ref: null,
+    selection: {
+      source: "skill", request: "(default profile)", scope_ref: "decision insertion policy",
+      resolution_ref: "res-02a", resolved_model: "sonnet", granularity: "harness-ref",
+      thinking: { state: "undisclosed" },
+    },
+    dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } },
+  };
+  ledger.push(decisionTurn);
+  evidence.resolutions.push({
+    record: "resolution", key: "res-02a", turn: "02a", request: "(default profile)",
+    source: "skill", observed_state: "unset", candidates: [], match: "exact",
+    resolved_model: "sonnet", granularity: "harness-ref",
+    thinking: { state: "undisclosed" }, grounds: "profile ultra row",
+  });
+  launch(decisionTurn, "d5", "da1", "02a-review-dev.md");
+  let boundary = "02a";
+  let firstInput = "02";
+  if (rerun) {
+    const rerunTurn = {
+      record: "turn", plan: "r0", key: "02b", kind: "decision-rerun",
+      step: "re-run the forked step with the adjudication", parent: "02a", inherits: "02", inputs: ["02", "02a"],
+      mode: raising.mode, role: raising.role, effort: raising.effort, effort_source: "inherited",
+      budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: "02b" },
+      rebinds: null, amendment_ref: null,
+      selection: { ...deepCopy(raising.selection), resolution_ref: "res-02b" },
+      dispatch_plan: deepCopy(raising.dispatch_plan),
+    };
+    ledger.push(rerunTurn);
+    cloneResolution("res-02b", "02b", "res-02");
+    evidence.approvals.push({
+      record: "approval", key: "da1b", kind: "derived",
+      event_ref: null, parent_approval_ref: "ap1",
+      scope: "the 02b insertion", contingency_ref: "cp1",
+    });
+    launch(rerunTurn, "d6", "da1b", "02b-execute.md");
+    boundary = "02b";
+    firstInput = "02b";
+  }
+  ledger.push({
+    record: "amendment", key: "amend-1", plan: "r1", replaces: "r0", after_turn: boundary, parent: "02a",
+    cause: "todolist", source_file: "02a-review-dev-tail.md", source_sha256: tailSha,
+    supersedes: ["03"],
+    replacements: [{ key: "04", amendment_item: "1" }, { key: "05", amendment_item: "2" }],
+  });
+  ledger.push({ record: "plan", id: "r1", replaces: "r0", after_turn: boundary, approval_ref: "da2", contingency_policy_ref: "cp1" });
+  evidence.approvals.push({
+    record: "approval", key: "da2", kind: "derived",
+    event_ref: `decision turn 02a: tail sha256 ${tailSha}`, parent_approval_ref: "ap1",
+    scope: "the replaced tail",
+  });
+  const amended = (from, key, item, resolutionRef, inputs) => ({
+    ...deepCopy(from), plan: "r1", key, inputs,
+    budget_refs: { recovery_owner: key, decision_owner: key, restart_owner: key },
+    amendment_ref: "amend-1", amendment_item: item,
+    selection: { ...deepCopy(from.selection), resolution_ref: resolutionRef },
+  });
+  const added = amended(findTurn(ledger, "02"), "04", "1", "res-04", [firstInput, "02a"]);
+  added.step = "run the check the adjudication added";
+  const kept = amended(findTurn(ledger, "03"), "05", "2", "res-05", ["04"]);
+  ledger.push(added, kept);
+  cloneResolution("res-04", "04", "res-02");
+  cloneResolution("res-05", "05", "res-03");
+  launch(added, "d7", "da2", "04-execute.md");
+  launch(kept, "d8", "da2", "05-review-dev.md");
+  return built;
+}
+
 function findTurn(ledger, key) {
   return ledger.find((r) => r.record === "turn" && r.key === key);
 }
@@ -587,6 +702,17 @@ const scenarios = {
       resolved_model: "sonnet", granularity: "harness-ref",
       thinking: { state: "undisclosed" }, grounds: "profile pro row",
     });
+    emit(built);
+  },
+  "decision-amend-stands"() {
+    emit(buildDecisionAmend(false));
+  },
+  "decision-amend-rerun"() {
+    emit(buildDecisionAmend(true));
+  },
+  "decision-amend-parent-missing"() {
+    const built = buildDecisionAmend(false);
+    findRecord(built, "amendment", "key", "amend-1").parent = "02z";
     emit(built);
   },
   "dispatch-model"() {
@@ -968,6 +1094,17 @@ expect_violation "incomplete tail supersedes is rejected" "is not superseded" au
 
 build "todolist-parent"
 expect_violation "amendment-derived planned turn with a parent is rejected" "planned turn has null parent" audit --file ledger.jsonl "${EV[@]}"
+
+build "decision-amend-stands"
+expect_ok "an amendment parented by a decision turn whose option stood validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "audit accepts an amendment parented by a decision turn whose option stood" audit --file ledger.jsonl "${EV[@]}"
+
+build "decision-amend-rerun"
+expect_ok "an amendment parented by a decision turn after a decision-rerun validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "audit accepts an amendment parented by a decision turn after a decision-rerun" audit --file ledger.jsonl "${EV[@]}"
+
+build "decision-amend-parent-missing"
+expect_violation "an amendment whose parent names no record is rejected" "parent unresolved: 02z" validate --file ledger.jsonl "${EV[@]}"
 
 build "dispatch-model"
 expect_violation "dispatch model off the approved resolution is rejected" "differs from the approved resolution" dispatch-check --file ledger.jsonl --dispatch dispatch.json "${EV[@]}"
