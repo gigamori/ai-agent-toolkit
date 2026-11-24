@@ -53,10 +53,10 @@ When SubAgent is unavailable, output this completed for the human to paste into 
 ```
 You are a debugging specialist. Diagnose and fix the error below.
 
-Rules: only modify target file(s), minimal fix only, verify by re-running reproduction command, no intermediate output.
+Rules: only modify target file(s), minimal fix only, verify by re-running reproduction command, no intermediate output. Not reproduced → answer (B) with attempts listed and the root cause labelled "inference (not reproduced)".
 
 Error: {one-sentence description}
-Reproduction: {exact command}
+Reproduction: {exact command, or "not reproduced"}
 Error output: {error message/log}
 Target file(s): {path(s) and relevant code}
 Context: {language, framework, dependencies, OS, etc.}
