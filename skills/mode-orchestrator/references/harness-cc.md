@@ -33,8 +33,9 @@ another shape.
 
 ## P1 — Delegation
 
-- One turn = one general-purpose subagent call, run in the background, passing
-  the approved selection's binding as the call's `model` — the exact concrete
+- One turn = one general-purpose subagent call, run in the background. Generate
+  its complete argument object using `references/turn-assembly.md` and pass it
+  unchanged, with the approved selection's binding as the call's `model` — the exact concrete
   value the plan approved, at the granularity Claude Code publishes (a model
   reference name, never a tier, never a claimed physical id). The launch
   entry re-checks native availability and the approved resolution before the
@@ -300,8 +301,8 @@ still runs (its judge, its re-run), and stop with `needs-human`.
 
 ### Re-run keying
 
-- The same assembled prompt, except its deliverable line, which names the
-  attempt's own path (Execution step 4); its `attempt` record's `file` and its
+- Regenerate the same prompt using `references/turn-assembly.md`, except its
+  deliverable line, which names the attempt's own path (Execution step 4); its `attempt` record's `file` and its
   watchdog's `--deliv` carry the same path. The earlier attempt's files are
   left as they are.
 - A **distinct description** (e.g. suffix `(re-run)`). The dead attempt's
@@ -324,8 +325,7 @@ restart gate's `scripts/stop_observe.js` (`stop_observe_test.sh`) and
 `scripts/judge_gate.js` (`judge_gate_test.sh`), which load `gate_util.js`,
 `proc_identity.js` and `cc_transcripts.js`. They are scripts because the
 wall-clock bound, the denial evidence, the stop evidence and the judge's
-checks must behave identically every turn; prompt assembly and the Step 0
-gate stay in-prompt. The first two need bash, the gate's two need `node`.
+checks must behave identically every turn; the Step 0 gate stays in-prompt. The first two need bash, the gate's two need `node`.
 
 ## Residual risks specific to this harness
 

@@ -105,6 +105,8 @@ run は開始前に停止し、解決内容を見せる。
 
 taskflow plugin を使っている場合、各ターンに taskflow プロジェクトの rules を守らせられる。project を持つターンのプロンプトには block が1つ付き、subagent に `_projects/<name>/index.md` と `_projects/<name>/rules.md` を絶対パスで示す（project に `rules.md` が無ければ `index.md` だけ）。block は subagent に、その rules に従うこと、衝突する箇所ではこのプロンプトの mode ルールと返答契約が優先することを伝える。あわせて、これらのファイルのどの記述も不可逆・外向きの作用を許可しないこと、`_projects/<name>/` の下にはステップが求めるものしか書かないこと（tasks・progress・notes は orchestration を動かすセッションが持つ）も伝える。project-notes は渡さない。セッションもどのステップも project を名指ししない run は、以前とまったく同じに動く。
 
+同梱生成器が、承認済みの project と task からターンごとの native 呼出しを組み立てる。task 本文に素の project タグや project rules block が残っていると、委譲前に run が停止する。閉じたコード引用は許される。外部 rules ファイルの参照は作業資料であり、ターンの所属を決める根拠ではない。生成器は、呼び出し側による生成器の迂回や出力の変更までは防げない。
+
 ターンの project は、次のうち最初に当てはまるもの:
 
 1. 起動時にそのステップについて指示した内容。

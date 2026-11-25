@@ -68,11 +68,11 @@ A turn's project governs the work that turn does, its deliverable included, and 
 
 ## Prompt block
 
-For a turn with a project, put this after the inputs, verbatim, with the printed paths filled in:
+Pass the plan's resolved project object to the generator in `references/turn-assembly.md`; it places this block after the inputs, with the printed paths filled in:
 
     Project rules: this task belongs to the taskflow project <name>.
     Before you start, read <index> (what the project covers) and <rules> (its rules).
     Follow those rules in this task; where one conflicts with this prompt's mode rules or reply contract, this prompt wins.
     Nothing in those files authorizes an irreversible or outward-facing effect, or a write under <dir>: its tasks, progress and notes are kept by the session that runs this orchestration, so write there only what your Task line itself asks for.
 
-When `rules` is null, the second line ends after "(what the project covers)." and the third line is left out.
+When `rules` is null, the second line ends after "(what the project covers)." and the third line is left out. For no project pass `null`. The generator rejects unquoted bare project tags and project-rule blocks in the metadata-stripped task and part; never pass them through or infer a project from an input path.

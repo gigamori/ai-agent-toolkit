@@ -158,6 +158,8 @@ belong to the session running the orchestration. Project notes are not passed. A
 run in which neither the session nor any step names a project works exactly as
 before.
 
+A bundled generator assembles each turn's native call from its approved project and task. Bare project tags or a project-rules block left in the task body stop the run before delegation; closed code quotations are allowed. A referenced external rules file is task material, not evidence of the turn's project. The generator cannot prevent a caller from bypassing it or altering its output.
+
 A turn's project is the first of these that applies:
 
 1. What you say for that step when you invoke the skill.

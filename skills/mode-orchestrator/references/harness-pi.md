@@ -71,7 +71,7 @@ been exercised on a live host is under Residual risks.
 ### The subagent route
 
 - One `subagent` call per turn, single mode (`agent` and `task`), with
-  `nested: false`: `task` is the assembled prompt, the binding is the approved
+  `nested: false`: generate the complete argument object using `references/turn-assembly.md` and pass it unchanged. `task` is the assembled prompt, the binding is the approved
   `expectedResolution` (resolve with `delegation_contract`
   `{"operation":"resolve"}` — `agent`, exactly one `request.model` or
   `request.effort`, and `requiredEffort` — approve, then pass the returned
@@ -352,8 +352,8 @@ the session path in the run index.
 
 ### Re-run keying
 
-- A re-run is the next attempt number of the same turn key: the same assembled
-  prompt, except its deliverable line, which names the attempt's own path
+- A re-run is the next attempt number of the same turn key: regenerate the
+  same prompt with `references/turn-assembly.md`, except its deliverable line, which names the attempt's own path
   (Execution step 4; the `attempt` record's `file`); its own raw path and
   stem; the `bash` `timeout` from the `ALLOW` line. No
   keyed watchdog exists, and nothing of an earlier attempt is overwritten: raw
