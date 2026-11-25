@@ -228,5 +228,98 @@ class SuffixTests(unittest.TestCase):
         self.assertIn("SUBAGENT DELEGATION", ctx)
 
 
+class AutoModeTests(unittest.TestCase):
+    MODES = HOOK.parent.parent / "prompts" / "modes"
+    AUTO = ("- AUTO: one viable path or no material difference → proceed, no question; "
+            "material fork in choose-* scope → decide, report choice+why; fork outside it "
+            "or user-only info → never guess, finish independent work, then ask once "
+            "after deliverable (options+outcome diff, else exact input+format); approval "
+            "required by rules in force (harness, user/project, plan) → yes/no ask with "
+            "target+impact; this mode or one path ≠ approval.\n")
+    REPLACEMENTS = {
+        "plan": [("force-single-option", "hide-rejected-options"),
+                 ("delegate-decisions", "choose-design-within-requirements"),
+                 ("suggest `mode:execute`", "suggest `mode:execute`/`mode:auto-execute`")],
+        "execute": [(", proceed-on-ambiguity", ""),
+                    ("follow-plan-strictly, ", "follow-plan-strictly, choose-open-local-details(not interfaces/external-effects), ")],
+        "survey": [(", decide\n", ", decide-outcomes\n"),
+                   ("ask-questions", "choose-sources-order-method")],
+    }
+
+    def expected_body(self, mode):
+        body = (self.MODES / f"{mode}.md").read_text(encoding="utf-8")
+        for old, new in self.REPLACEMENTS[mode]:
+            self.assertEqual(body.count(old), 1, f"{mode}: replacement must match exactly once: {old}")
+            body = body.replace(old, new)
+        if mode == "execute":
+            body += "- EXECUTE-CLASS: counts as `execute` in shared rules.\n"
+        return body + self.AUTO
+
+    def test_auto_modes_inject_body_and_common_without_subagent(self):
+        common = (self.MODES / "_common.md").read_text(encoding="utf-8").strip()
+        subagent = (self.MODES / "_subagent.md").read_text(encoding="utf-8").strip()
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                code, out = run_hook(f"mode:auto-{mode}")
+                self.assertEqual(code, 0)
+                self.assertIsNotNone(out)
+                ctx = context_of(out)
+                self.assertIn(f"mode: auto-{mode}", ctx)
+                self.assertIn((self.MODES / f"auto-{mode}.md").read_text(encoding="utf-8").strip(), ctx)
+                self.assertIn(common, ctx)
+                self.assertNotIn(subagent, ctx)
+
+    def test_mixed_case_normalizes(self):
+        code, out = run_hook("mode:Auto-Plan")
+        self.assertEqual(code, 0)
+        self.assertIsNotNone(out)
+        self.assertIn("mode: auto-plan", context_of(out))
+
+    def test_suffix_injects_subagent(self):
+        code, out = run_hook("mode:auto-execute/subagent")
+        self.assertEqual(code, 0)
+        self.assertIsNotNone(out)
+        self.assertIn("mode: auto-execute/subagent", context_of(out))
+        self.assertIn((self.MODES / "_subagent.md").read_text(encoding="utf-8").strip(), context_of(out))
+
+    def test_backticked_auto_mode_is_not_injected(self):
+        code, out = run_hook("`mode:auto-plan`")
+        self.assertEqual(code, 0)
+        self.assertIsNone(out)
+
+    def test_unknown_auto_mode_is_not_injected(self):
+        code, out = run_hook("mode:auto-debug")
+        self.assertEqual(code, 0)
+        self.assertIsNone(out)
+
+    def test_auto_bodies_match_transformations(self):
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                self.assertEqual((self.MODES / f"auto-{mode}.md").read_text(encoding="utf-8"),
+                                 self.expected_body(mode))
+
+    def test_auto_lines_are_identical(self):
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                body = (self.MODES / f"auto-{mode}.md").read_text(encoding="utf-8")
+                self.assertEqual([line for line in body.splitlines() if line.startswith("- AUTO:")],
+                                 [self.AUTO.rstrip("\n")])
+
+    def test_each_body_has_one_delegated_choice(self):
+        import re
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                body = (self.MODES / f"auto-{mode}.md").read_text(encoding="utf-8")
+                self.assertEqual(len(re.findall(r"choose-[a-z]+(?:-[a-z]+)*", body)), 1)
+
+    def test_unlisted_change_breaks_body_equality(self):
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                expected = self.expected_body(mode)
+                changed = expected.replace("- Basic Behavior:", "- Changed Behavior:", 1)
+                with self.assertRaises(AssertionError):
+                    self.assertEqual(changed, expected)
+
+
 if __name__ == "__main__":
     unittest.main()

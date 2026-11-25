@@ -128,6 +128,9 @@ nomode norole — mode:plan と mode:execute の違いは何ですか？
 | `mode:review-process` | | プロセス評価と教訓抽出 |
 | `mode:review-dev` | | 開発成果物（設計主・実装副次）を品質次元に照らして構造的にレビューしたい |
 | `mode:review-doc` | | 文章成果物を対象読者・目的に照らしてレビューし、較正済みの verdict（指摘＋理由、または明確なクリーン判定）が欲しい |
+| `mode:auto-survey` | | 事実収集で、情報源・順序・方法をモデルが選び、質問を最後にまとめたい |
+| `mode:auto-plan` | | 要件内でモデルが設計を選び、理由を残す計画が欲しい |
+| `mode:auto-execute` | | 承認済み計画を適用し、未指定の局所的な実装詳細をモデルに決めてほしい |
 
 各 mode の `NEVER` / `DO` ルール全文は [`prompts/modes/`](prompts/modes/) を参照。
 
@@ -210,6 +213,9 @@ plugins/role-mode/
     review-process.md
     review-dev.md
     review-doc.md
+    auto-survey.md
+    auto-plan.md
+    auto-execute.md
 ```
 
 各 `<mode>.md` は `Basic Behavior` / `NEVER` / `DO` の 3 行が必須。加えて任意セクションが 2 種:

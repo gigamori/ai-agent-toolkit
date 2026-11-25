@@ -128,6 +128,9 @@ nomode norole — how does mode:plan differ from mode:execute?
 | `mode:review-process` | | You want process evaluation and lessons learned |
 | `mode:review-dev` | | You want a structured development-artifact review (design-primary, implementation-secondary) against quality dimensions |
 | `mode:review-doc` | | You want a written artifact reviewed for its audience and purpose, with a calibrated verdict — findings + why, or a clean pass |
+| `mode:auto-survey` | | You want fact collection with the model choosing sources, order and method, and gathering questions at the end |
+| `mode:auto-plan` | | You want a plan where the model chooses a design within the requirements and records why |
+| `mode:auto-execute` | | You want an approved plan applied with the model choosing unspecified local implementation details |
 
 The full `NEVER` / `DO` rules for each mode live in [`prompts/modes/`](prompts/modes/).
 
@@ -210,6 +213,9 @@ plugins/role-mode/
     review-process.md
     review-dev.md
     review-doc.md
+    auto-survey.md
+    auto-plan.md
+    auto-execute.md
 ```
 
 Each `<mode>.md` has three required lines — `Basic Behavior`, `NEVER`, `DO` — plus two optional sections:
