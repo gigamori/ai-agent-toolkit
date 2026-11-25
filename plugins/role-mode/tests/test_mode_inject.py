@@ -236,6 +236,15 @@ class AutoModeTests(unittest.TestCase):
             "after deliverable (options+outcome diff, else exact input+format); approval "
             "required by rules in force (harness, user/project, plan) → yes/no ask with "
             "target+impact; this mode or one path ≠ approval.\n")
+    ASK = ("- ASK: unresolved material ambiguity/conflict → ask only if the outcome "
+           "would materially differ, otherwise state an assumption and proceed; required "
+           "technical deviation → stop before implementation, explain why+alternatives+trade-offs, "
+           "await approval; new feature, cross-module behavior/API/security change, or "
+           "externally consequential API change → present the design and stop, implement "
+           "only after the user approves it; requested path/name/format → ask about "
+           "result-affecting gaps; before creating a missing requested path that conflicts "
+           "with existing structure → show the difference and ask; when asking → "
+           "options+outcome diff, else exact input+format.\n")
     REPLACEMENTS = {
         "plan": [("force-single-option", "hide-rejected-options"),
                  ("delegate-decisions", "choose-design-within-requirements"),
@@ -246,14 +255,62 @@ class AutoModeTests(unittest.TestCase):
                    ("ask-questions", "choose-sources-order-method")],
     }
 
+    def assert_ask_line(self, body):
+        self.assertEqual([line for line in body.splitlines(keepends=True)
+                          if line.startswith("- ASK:")], [self.ASK])
+        self.assertTrue(body.endswith(self.ASK))
+
     def expected_body(self, mode):
         body = (self.MODES / f"{mode}.md").read_text(encoding="utf-8")
+        self.assert_ask_line(body)
+        body = body[:-len(self.ASK)]
         for old, new in self.REPLACEMENTS[mode]:
             self.assertEqual(body.count(old), 1, f"{mode}: replacement must match exactly once: {old}")
             body = body.replace(old, new)
         if mode == "execute":
             body += "- EXECUTE-CLASS: counts as `execute` in shared rules.\n"
         return body + self.AUTO
+
+    def test_original_modes_end_with_exact_ask_line(self):
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                self.assert_ask_line((self.MODES / f"{mode}.md").read_text(encoding="utf-8"))
+
+    def test_auto_modes_have_no_ask_line(self):
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode):
+                body = (self.MODES / f"auto-{mode}.md").read_text(encoding="utf-8")
+                self.assertFalse(any(line.startswith("- ASK:") for line in body.splitlines()))
+
+    def test_ask_injection_for_original_modes_and_alias(self):
+        for mode in ("plan", "execute", "survey", "implement"):
+            with self.subTest(mode=mode):
+                code, out = run_hook(f"mode:{mode}")
+                self.assertEqual(code, 0)
+                self.assertIsNotNone(out)
+                self.assertIn(self.ASK.rstrip("\n"), context_of(out))
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=f"auto-{mode}"):
+                code, out = run_hook(f"mode:auto-{mode}")
+                self.assertEqual(code, 0)
+                self.assertIsNotNone(out)
+                self.assertNotIn("- ASK:", context_of(out))
+
+    def test_ask_checker_rejects_removed_line_and_shared_clause(self):
+        clause = "; when asking → options+outcome diff, else exact input+format"
+        for mode in self.REPLACEMENTS:
+            with self.subTest(mode=mode, mutation="line"):
+                body = (self.MODES / f"{mode}.md").read_text(encoding="utf-8")
+                changed = body.replace(self.ASK, "")
+                self.assertNotEqual(changed, body)
+                with self.assertRaises(AssertionError):
+                    self.assert_ask_line(changed)
+            with self.subTest(mode=mode, mutation="clause"):
+                body = (self.MODES / f"{mode}.md").read_text(encoding="utf-8")
+                changed = body.replace(clause, "")
+                self.assertNotEqual(changed, body)
+                with self.assertRaises(AssertionError):
+                    self.assert_ask_line(changed)
 
     def test_auto_modes_inject_body_and_common_without_subagent(self):
         common = (self.MODES / "_common.md").read_text(encoding="utf-8").strip()
