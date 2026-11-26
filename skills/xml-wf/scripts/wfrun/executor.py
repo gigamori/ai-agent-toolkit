@@ -719,7 +719,7 @@ class Executor:
             # Audited, not filed: the deviation is worth a report line, but
             # the prose itself belongs to the attempt record, not the ledger.
             extras["preamble_lines"] = len(preamble.splitlines())
-        if decider == model.DECIDER_LLM:
+        if decider == model.DECIDER_LLM and not payload.human_only:
             with self._lock:
                 spent = self._llm_adjudications.get((step.id, cycle), 0)
             if spent >= model.DECISION_LLM_CAP:
@@ -740,7 +740,7 @@ class Executor:
             # spent cap and a failed adjudication all hand the fork to a human,
             # and the §7 tally counts this field (decision_tables).
             decider=(model.DECIDER_LLM if settled else model.DECIDER_HUMAN),
-            work_state=payload.work_state,
+            work_state=payload.work_state, request_kind=payload.kind,
             option_count=len(payload.options),
             recommendation=payload.recommendation, output=payload.output,
             a_eligible=b_reason is None, b_reason=b_reason,

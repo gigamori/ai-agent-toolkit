@@ -3,6 +3,19 @@ name: xml-wf
 description: "Build, run, and resume XML v2 workflows end to end. Use when the user wants to turn a task into an XML workflow (build, ワークフロー化), execute an existing workflow XML (--run-cc, 実行), resume a failed run (--resume, 再開), or have the LLM orchestrate step-by-step under supervision (--run-llm, 対話的に実行). The runner (wfrun) and the spec are bundled inside this skill."
 argument-hint: "[--build|--run-cc|--run-pi|--run-llm|--resume] [task description|xml path|run dir]"
 compatibility: "Requires Python 3.12+ and at least one agent CLI. Batch execution has two backends, selected by `wfrun run --backend` (default auto, from CLAUDE_CODE_SESSION_ID): run-cc needs the claude CLI v2.1.214+ (every step, debug diagnosis and replan builder is an isolated claude -p call; --json-schema; roles are injected into prompts, --agent is not used), run-pi needs only the pi CLI and refuses schema= and on-error=debug at startup because pi cannot enforce them -- references/run-pi.md gives the rewrites. ask= judgments follow the same auto-detection. Build mode invokes no CLI (the session LLM authors the XML, ending at wfrun validate) but targets Claude Code's namespaces: roles are collected from its config tree (.claude/agents, $CLAUDE_CONFIG_DIR) and tools= uses its tool names, which run-pi translates (Glob->find, and an unmappable name stops the step). The run-llm protocol (wfrun + file-based exchange) works on Claude Code and on Pi only, and delegates every step through the host's native subagent facility (the Agent tool, or Pi's `subagent` tool, which needs the extension set up as the skill README's \"Pi setup\" describes); it starts no claude or pi process to run a step. A step that hits an underspecified fork can stop the run with a DECISION: request; answering needs nothing beyond wfrun (resume --answer), and decider=\"llm\" settles such forks unattended on both backends (schema-forced ruling on run-cc, text ruling on run-pi). On Windows both backends bypass the npm .cmd/.bat launcher, which corrupts multi-line/metachar prompts; for claude, if multiple installs are present the one earlier on PATH wins -- see the skill README's Requirements section."
+hooks:
+  PreToolUse:
+    - matcher: "AskUserQuestion"
+      hooks:
+        - type: command
+          command: 'uv run --script "${CLAUDE_SKILL_DIR}/scripts/ask_hook.py" pre'
+          timeout: 30
+  PostToolUse:
+    - matcher: "AskUserQuestion"
+      hooks:
+        - type: command
+          command: 'uv run --script "${CLAUDE_SKILL_DIR}/scripts/ask_hook.py" post'
+          timeout: 30
 ---
 
 # XML Workflow System v2 (xml-wf)
@@ -27,7 +40,7 @@ $WFRUN {validate|run|resume|plan|viz|prompt|record|decide|models|poll|stop|judge
 | `--build`, a task description, "create/build a workflow", 「ワークフロー化」, or a **partial/sketch `.xml` to complete/finish** | **Build** | Read and follow `references/build.md` |
 | `--run-cc`, a **complete** `.xml` path, "run/execute" | **Run (batch)** | Read and follow `references/run-cc.md` |
 | `--run-pi`, "run on pi", "run without claude" | **Run (batch, pi backend)** | Read and follow `references/run-pi.md` |
-| `--resume`, a run dir path (contains `state.json`), "resume" | **Resume** | `references/run-cc.md` — "On failure / resume", or "On decision" when `state.json` says `awaiting-decision` |
+| `--resume`, a run dir path (contains `state.json`), "resume" | **Resume** | `references/run-cc.md` — "On failure / resume", or "On decision" when `state.json` says `awaiting-decision`. `not-approved` is terminal: report the decline and stop. |
 | `--run-llm`, "run interactively", "supervise step by step" | **LLM orchestration** | Before any other call, read `references/run-llm.md` alone (no parallel call) and follow it; never open the workflow XML: `wfrun plan` is your only view of it. The run dir is `<ws>/tmp/runs/<name>_<ts>-llm/` in the workspace you start in, and it is kept; a worktree the run creates follows that file's "Run dir and worktrees" contract |
 
 - For compound requests ("build it and run it"): Build → user approval → Run, in sequence

@@ -78,6 +78,8 @@ npm の `.cmd`/`.bat` ランチャーをシェルなしで直接起動すると�
 
 ## Pi setup
 
+判断提示ツールを同梱した Pi Studio では、別途 UI 拡張を登録する必要はありません。同ツールがない単体 Pi と、判断カードの hook が未検証の Claude Code では、依頼・回答ファイルのパスを提示します。Claude Code の hook 定義は skill に同梱し、利用者の設定には追加しません。
+
 これが必要なのは Pi 上の `run-llm` だけで、Claude Code には要りません。Pi では、
 `run-llm` はすべての委譲（ステップ、debug 診断、`<replan>` の builder、decider）を
 ネイティブな `subagent` ツール経由で行い、そのツールは Pi の subagent 拡張

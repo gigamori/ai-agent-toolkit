@@ -18,8 +18,10 @@ mis-allocation (§6, §13.3).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +37,13 @@ class DecisionError(Exception):
     """A decision artifact on disk is missing or unreadable when it is needed."""
 
 WORK_STATES = ("complete", "stopped")
+CHOICE = "choice"
+FREE_INPUT = "none"
+APPROVAL = "approval"
+NOT_APPROVED = "not-approved"
+DECIDER_RECORD_SUFFIX = "_decider.json"
+APPROVAL_OPTIONS = ("Approve this specific work and run the step again",
+                    "Do not approve; stop the run")
 
 # Why a decision continued as form (b) -- re-run the step -- rather than form
 # (a) -- accept the payload's output and move on. The first four are demotions
@@ -206,6 +215,11 @@ class DecisionPayload:
     recommendation: int | None  # 1-based; None is an explicit "none"
     work_state: str
     output: str | None = None
+    kind: str = CHOICE
+
+    @property
+    def human_only(self) -> bool:
+        return self.kind != CHOICE
 
     @property
     def work_complete(self) -> bool:
@@ -242,7 +256,7 @@ def parse_payload(text: str) -> tuple[DecisionPayload | None, list[str]]:
     # line until the next key line, so `fork:` may wrap over its 1-3 lines and
     # `options:` may carry its numbered items underneath.
     sections: dict[str, list[str]] = {}
-    order: list[str] = []
+    inline_options: list[str] = []
     current: str | None = None
     for line in lines[start + 1:]:
         match = _KEY_LINE_RE.match(line)
@@ -250,8 +264,8 @@ def parse_payload(text: str) -> tuple[DecisionPayload | None, list[str]]:
             key, inline = match.group(1), match.group(2)
             if key in sections:
                 errors.append(f"duplicate key '{key}:'")
-            else:
-                order.append(key)
+            if key == "options":
+                inline_options.append(inline.strip())
             sections[key] = [inline] if inline.strip() else []
             current = key
         elif current is not None:
@@ -267,7 +281,18 @@ def parse_payload(text: str) -> tuple[DecisionPayload | None, list[str]]:
     if "fork" in sections and not fork:
         errors.append("'fork:' is empty")
 
-    options = _parse_options(sections.get("options", []), errors)
+    option_lines = [line.strip() for line in sections.get("options", []) if line.strip()]
+    kind = CHOICE
+    if option_lines in ([FREE_INPUT], [APPROVAL]) and option_lines[0] in inline_options:
+        kind = option_lines[0]
+        options = list(APPROVAL_OPTIONS) if kind == APPROVAL else []
+        for key, required in (("recommendation", "none"), ("work-state", "stopped")):
+            if "\n".join(sections.get(key, [])).strip() != required:
+                errors.append(f"'options: {kind}' requires '{key}: {required}'")
+        if "output" in sections:
+            errors.append(f"'options: {kind}' does not allow 'output:'")
+    else:
+        options = _parse_options(sections.get("options", []), errors)
 
     recommendation = _parse_recommendation(
         sections.get("recommendation"), len(options), errors)
@@ -293,7 +318,7 @@ def parse_payload(text: str) -> tuple[DecisionPayload | None, list[str]]:
         return None, errors
     return DecisionPayload(summary=summary, fork=fork, options=options,
                            recommendation=recommendation, work_state=work_state,
-                           output=output), []
+                           output=output, kind=kind), []
 
 
 def _parse_options(body: list[str], errors: list[str]) -> list[str]:
@@ -322,7 +347,7 @@ def _parse_options(body: list[str], errors: list[str]) -> list[str]:
             else:
                 errors.append(f"'options:' text before the first numbered item: "
                               f"{line.strip()[:60]!r}")
-    if body and len(options) < 2:
+    if len(options) < 2:
         errors.append(f"'options:' needs at least 2 items, got {len(options)}")
     for index, option in enumerate(options, start=1):
         if not option:
@@ -387,6 +412,15 @@ def parse_answer(text: str, option_count: int) -> tuple[DecisionAnswer | None, l
         return None, [f"'option: {number}' is outside the 1..{option_count} "
                       "options this request offers"]
     return DecisionAnswer(option=number, text=body), []
+
+
+def parse_typed_answer(text: str, option_count: int, kind: str,
+                       decider: str) -> tuple[DecisionAnswer | None, list[str]]:
+    if kind != CHOICE and decider != model.DECIDER_HUMAN:
+        return None, ["this request requires a human answer"]
+    if kind == APPROVAL and text.strip() not in ("option: 1", "option: 2"):
+        return None, ["approval requires exactly 'option: 1' or 'option: 2', without text"]
+    return parse_answer(text, 0 if kind == FREE_INPUT else option_count)
 
 
 def answer_b_reason(answer: DecisionAnswer, recommendation: int | None) -> str | None:
@@ -573,6 +607,18 @@ def llm_adjudications(dec_dir: str | Path, prefix: str) -> int:
     return total
 
 
+def run_declined(dec_dir: str | Path) -> bool:
+    """An explicit decline stops the whole interactive run, not just its step or cycle."""
+    for marker in Path(dec_dir).glob(f"*{VERDICT_SUFFIX}"):
+        try:
+            recorded = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(recorded, dict) and recorded.get("verdict") == NOT_APPROVED:
+            return True
+    return False
+
+
 def settled_pairs(dec_dir: str | Path, prefix: str) -> list[tuple[str, str]]:
     """[(request body, answer body), ...] for every settled request, in order.
 
@@ -586,6 +632,8 @@ def settled_pairs(dec_dir: str | Path, prefix: str) -> list[tuple[str, str]]:
         marker = verdict_marker(dec_dir, rid)
         try:
             recorded = json.loads(marker.read_text(encoding="utf-8"))
+            if recorded.get("verdict") == NOT_APPROVED:
+                raise DecisionError(f"decision {rid}: not-approved; do not re-run this step")
             request = (Path(dec_dir) / f"{rid}{REQUEST_SUFFIX}").read_text(
                 encoding="utf-8")
             answer = Path(recorded["answer_path"]).read_text(encoding="utf-8")
@@ -596,6 +644,93 @@ def settled_pairs(dec_dir: str | Path, prefix: str) -> list[tuple[str, str]]:
                 "ruling") from e
         pairs.append((request, answer))
     return pairs
+
+
+class PresentationError(Exception):
+    def __init__(self, kind: str, *, status: str = "unpresentable", path: Path | None = None):
+        super().__init__(kind)
+        self.status = status
+        self.kind = kind
+        self.path = path
+
+
+def _present_request(run_dir: str | Path, step_id: str, rid: str | None):
+    if not re.fullmatch(r"[\w.-]+", step_id) or step_id in (".", ".."):
+        raise PresentationError("no-pending")
+    dec_dir = decisions_dir(Path(run_dir).resolve())
+    if dec_dir.is_symlink() or run_declined(dec_dir):
+        raise PresentationError("no-pending")
+    pending = pending_request_id(dec_dir, step_id)
+    if pending is None or (rid is not None and pending != rid) or not re.fullmatch(
+            re.escape(step_id) + r"_d[0-9]+", pending):
+        raise PresentationError("no-pending")
+    file = dec_dir / f"{pending}{REQUEST_SUFFIX}"
+    if file.is_symlink() or not file.is_file():
+        raise PresentationError("no-pending")
+    return pending, file, dec_dir / f"{pending}{ANSWER_SUFFIX}"
+
+
+def project_request(file: str | Path) -> tuple[dict, str]:
+    with Path(file).open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise PresentationError("oversized")
+    try:
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+        payload, _ = parse_payload(text)
+    except ValueError:
+        payload = None
+    if payload is None:
+        raise PresentationError("malformed")
+    kind = payload.kind
+    fields = [payload.summary, payload.fork, *payload.options]
+    if len(payload.options) > 20 or any(len(field) > 2000 for field in fields):
+        raise PresentationError("oversized")
+    if any(unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"}
+           for field in fields for c in field if c != "\n"):
+        raise PresentationError("control-character")
+    answer_format = {
+        FREE_INPUT: "option: none followed by the requested input",
+        APPROVAL: "exactly option: 1 or option: 2, without additional text",
+        CHOICE: "option: <number>, or option: none followed by an alternative",
+    }[kind]
+    return ({"reason": payload.summary, "question": payload.fork, "kind": kind,
+             "recommendation": payload.recommendation, "answer_format": answer_format,
+             "options": [{"number": i, "text": value}
+                         for i, value in enumerate(payload.options, 1)]},
+            hashlib.sha256(raw).hexdigest())
+
+
+def view_pending(run_dir: str | Path, step_id: str, rid: str | None = None) -> dict:
+    pending, file, target = _present_request(run_dir, step_id, rid)
+    if target.exists() or target.is_symlink():
+        raise PresentationError("exists", status="exists", path=target)
+    view, digest = project_request(file)
+    return {"step": step_id, "request_id": pending, "digest": digest, **view}
+
+
+def write_presented_answer(run_dir: str | Path, step_id: str, rid: str, digest: str,
+                           option: str, text: str = "") -> Path:
+    view = view_pending(run_dir, step_id, rid)
+    if view["digest"] != digest:
+        raise PresentationError("request-changed", status="error")
+    if len(text) > 65536 or not re.fullmatch(r"none|[1-9][0-9]{0,2}", option):
+        raise PresentationError("invalid-answer", status="error")
+    body = f"option: {option}\n" + (text + "\n" if text else "")
+    _, errors = parse_typed_answer(body, len(view["options"]), view["kind"], model.DECIDER_HUMAN)
+    if errors:
+        raise PresentationError("invalid-answer", status="error")
+    _, _, target = _present_request(run_dir, step_id, rid)
+    try:
+        with target.open("x", encoding="utf-8") as stream:
+            stream.write(body)
+    except FileExistsError as exc:
+        raise PresentationError("exists", status="exists", path=target) from exc
+    return target
+
+
+def presentation_result(status: str, detail: str | Path = "") -> str:
+    return f"wfrun-decision: {status}" + (f" {detail}" if detail else "")
 
 
 def render_options(payload: DecisionPayload) -> list[str]:

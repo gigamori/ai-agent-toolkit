@@ -525,9 +525,10 @@ misclassified as fixable, spawned dozens of child sessions per minute).
 
 ### Decision requests (`DECISION:`)
 
-A step that reaches a fork it may not settle alone — two defensible readings,
-or the task simply silent — must not quietly pick one. Every step prompt
-carries a protocol (guardrail rule 5) for declaring it:
+A step that cannot continue on an authorized path without a material ruling
+must not quietly pick one. Equivalent readings with the same outcomes and
+effects are not a fork: state the reading used and continue. Every step
+prompt carries a protocol (guardrail rule 5) for an ordinary choice:
 
 ```
 DECISION: <one-line summary of the fork>
@@ -540,8 +541,19 @@ work-state: <complete|stopped>
 output: <the value that becomes this step's output>   (complete only)
 ```
 
+There are two human-only shapes: `options: none` asks for an exact input and
+format in `fork:`; `options: approval` names work outside the approved task
+and the impact of doing it. Both use `recommendation: none`,
+`work-state: stopped`, no numbered items, and no `output:`. Free input accepts
+only `option: none` plus nonblank text. Approval accepts exactly `option: 1`
+(approve just the named work, then form (b)) or `option: 2` (decline and stop),
+with no added text. Declining records terminal `not-approved` for the run
+(exit 4), with no retry, re-prompt or downstream dispatch. Batch `state.json`
+reports that status; a later `resume` cannot change it. `decider="llm"` cannot
+answer either human-only shape.
+
 A well-formed request is **not an error** — it never enters retry, `on-error`,
-or debug. What happens next is the `decider=` attribute's call:
+or debug. For an ordinary choice, the `decider=` attribute selects the path:
 
 - **`human` (default)**: the run stops (`awaiting-decision`, exit 4) and the
   report prints the request path, its numbered options, and the exact
@@ -586,7 +598,7 @@ delegates the ruling and never reads the request).
 runs/<name>_<YYYYMMDD-HHMMSS>/
 ├── workflow.xml        # snapshot taken at run time (resume reads this)
 ├── params.json
-├── state.json          # {status, vars, step_count, cost_usd, error}; status adds awaiting-decision
+├── state.json          # {status, vars, step_count, cost_usd, error}; includes awaiting-decision and not-approved
 ├── events.jsonl        # append-only log (step/cond/test/set/debug/replan/run/decision/answer)
 ├── outputs/<id>.md     # response bodies for output-type=file
 ├── replans/<id>_<nn>.xml  # validated replan continuations

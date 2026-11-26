@@ -108,18 +108,15 @@ def _report(executor: Executor, status: str):
 
 
 def _request_options(path: str) -> list[str]:
-    """The request's own numbered options, re-read from the payload file.
-
-    Read back rather than carried on the event on purpose: the payload is the
-    authority for the numbering the answer will use, so the report must not be
-    able to print a different list from the one the human opens
-    (xml-wf-decision-request.md §1)."""
     try:
-        payload, _ = decision_mod.parse_payload(
-            Path(path).read_text(encoding="utf-8"))
+        view, _ = decision_mod.project_request(path)
+    except decision_mod.PresentationError as exc:
+        return [f"cannot display request ({exc.kind}); open the request path"]
     except OSError:
-        return []
-    return decision_mod.render_options(payload) if payload else []
+        return ["cannot read request; see the request path"]
+    return [f"reason: {view['reason']}", f"question: {view['question']}",
+            *(f"  {item['number']}. {item['text']}" for item in view["options"]),
+            f"answer format: {view['answer_format']}"]
 
 
 def _report_decisions(records: list[dict], run_dir: Path, *, on_hold: bool = False):
@@ -154,14 +151,6 @@ def _report_decisions(records: list[dict], run_dir: Path, *, on_hold: bool = Fal
               "and that has to be fixed before any answer can help. The payloads "
               "above are saved and will still be pending after the fix.")
         return
-    print()
-    # ASCII only, deliberately: this block IS the interface for a stopped run,
-    # and stdout here is whatever console the human ran wfrun on -- a cp932
-    # terminal turns one stray em-dash into a UnicodeEncodeError that hides
-    # the instructions entirely.
-    print("answer format (the first line is parsed; the rest is free text):")
-    print("  option: <a number from the list above, or 'none'>")
-    print("  <why, or what to do instead: required when the option is 'none'>")
     print()
     flags = " ".join(f"--answer {r['key']}={r['answer_path']}" for r in records)
     print(f"then: wfrun resume {run_dir} {flags}")
@@ -361,7 +350,9 @@ def _ingest_answers(run_dir: Path, specs: list[str],
         except OSError as e:
             raise AnswerError(f"--answer {step_id}: cannot read {answer_file}: {e}")
         option_count = int(request.get("option_count") or 0)
-        answer, errors = decision_mod.parse_answer(text, option_count)
+        kind = request.get("request_kind", decision_mod.CHOICE)
+        answer, errors = decision_mod.parse_typed_answer(
+            text, option_count, kind, model.DECIDER_HUMAN)
         if errors:
             raise AnswerError(
                 f"--answer {step_id} ({answer_file}): {'; '.join(errors)}\n"
@@ -388,6 +379,8 @@ def _ingest_answers(run_dir: Path, specs: list[str],
             if missing:
                 b_reason = decision_mod.B_REASON_MISSING_FILE_AT_RESUME
         verdict = "b" if b_reason else "a"
+        if kind == decision_mod.APPROVAL and answer.option == 2:
+            verdict, b_reason = decision_mod.NOT_APPROVED, None
         rulings.append((step_id, request, answer_file, answer, verdict,
                         b_reason, missing))
 
@@ -395,6 +388,8 @@ def _ingest_answers(run_dir: Path, specs: list[str],
     # leaves the run dir exactly as it was.
     state = RunState(run_dir)
     appended: list[dict] = []
+    if any(ruling[4] == decision_mod.NOT_APPROVED for ruling in rulings):
+        rulings = [ruling for ruling in rulings if ruling[4] == decision_mod.NOT_APPROVED]
     for step_id, request, answer_file, answer, verdict, b_reason, missing in rulings:
         appended.append(state.event(
             "answer", key=step_id, cycle=request["cycle"],
@@ -416,8 +411,8 @@ def _ingest_answers(run_dir: Path, specs: list[str],
 
         chosen = "none" if answer.option is None else f"option {answer.option}"
         note = f" [{b_reason}]" if b_reason else ""
-        print(f"answer: {step_id} -> {chosen}; continues as form "
-              f"({verdict}){note}")
+        if verdict != decision_mod.NOT_APPROVED:
+            print(f"answer: {step_id} -> {chosen}; continues as form ({verdict}){note}")
     return events + appended
 
 
@@ -440,11 +435,27 @@ def _resume_in_run_dir(args, run_dir, wf_path, params_path) -> int:
     wf = parser.parse_file(wf_path)
     params = json.loads(params_path.read_text(encoding="utf-8")) if params_path.is_file() else {}
     events = load_events(run_dir)
-    try:
-        events = _ingest_answers(run_dir, args.answer, events)
-    except AnswerError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return EXIT_RUN_UNTOUCHED
+    def declined():
+        return next((e for e in events if e.get("kind") == "answer"
+                     and e.get("verdict") == decision_mod.NOT_APPROVED), None)
+
+    rejected = declined()
+    if rejected is None:
+        try:
+            events = _ingest_answers(run_dir, args.answer, events)
+        except AnswerError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return EXIT_RUN_UNTOUCHED
+        rejected = declined()
+    if rejected is not None:
+        snapshot = _read_json_tolerant(run_dir / "state.json") or {}
+        if snapshot.get("status") != decision_mod.NOT_APPROVED:
+            RunState(run_dir).snapshot(status=decision_mod.NOT_APPROVED,
+                                       variables=snapshot.get("vars", {}),
+                                       step_count=snapshot.get("step_count", 0),
+                                       cost_usd=snapshot.get("cost_usd", 0.0))
+        print(f"not-approved [decision {rejected['request_id']}]: run stopped")
+        return 4
     base_dir = Path(args.base_dir).resolve() if args.base_dir else Path.cwd()
 
     # Backend is inherited from the original run, never re-detected: a
@@ -686,8 +697,17 @@ def _warn_if_no_llm_guard():
           "(see references/run-llm.md, Enforcement boundaries)", file=sys.stderr)
 
 
+def _declined_run(dec_dir: Path) -> bool:
+    if not decision_mod.run_declined(dec_dir):
+        return False
+    print("error: not-approved: the run stopped on a human decline", file=sys.stderr)
+    return True
+
+
 def cmd_prompt(args) -> int:
     from .agents import discover_agents
+    if args.result and _declined_run(stepio.decisions_dir_for_result(args.result)):
+        return 2
     if args.result:  # run-llm signature: file-based response protocol
         _warn_if_no_llm_guard()
     elif args.new_cycle or args.redispatch:
@@ -967,15 +987,21 @@ def _debug_pending(step: model.Step, cycle: int, attempts: list,
 # would have it re-dispatch a step that is waiting on a ruling — executing it
 # twice (xml-wf-decision-request.md §8). `rerun` (5) is the answered-form-(b)
 # verdict: settled, and the step must run again from move 1 (§14.2).
-RECORD_EXIT_CODES = {"ok": 0, "error": 1, "aborted": 3, "decision": 4, "rerun": 5}
+RECORD_EXIT_CODES = {"ok": 0, "error": 1, "aborted": 3, "decision": 4,
+                     "rerun": 5, decision_mod.NOT_APPROVED: 4}
 
 
 def cmd_record(args) -> int:
+    if _declined_run(stepio.decisions_dir_for_result(args.result)):
+        return 2
     wf = parser.parse_file(args.workflow)
     try:
         step = stepio.find_step(wf, args.step_id)
     except stepio.StepIOError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.expect_request and (not args.answer or args.decider != "human"):
+        print("error: --expect-request requires --answer and --decider human", file=sys.stderr)
         return 2
     if args.answer:
         # Adjudication, not recording: the result file is not re-read (the
@@ -990,6 +1016,7 @@ def cmd_record(args) -> int:
         try:
             status, message = stepio.adjudicate_answer(
                 step, args.result, args.vars, args.answer, args.log,
+                expect_request=args.expect_request,
                 decider=(model.DECIDER_HUMAN if args.decider == "human"
                          else declared))
         except stepio.StepIOError as e:
@@ -1017,7 +1044,7 @@ def cmd_record(args) -> int:
 
 # The record of a decision request's one llm-decider delegation, next to the
 # request in `decisions/`.
-DECIDER_RECORD_SUFFIX = "_decider.json"
+DECIDER_RECORD_SUFFIX = decision_mod.DECIDER_RECORD_SUFFIX
 
 
 def cmd_decide(args) -> int:
@@ -1032,10 +1059,23 @@ def cmd_decide(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     dec_dir = stepio.decisions_dir_for_result(args.result)
+    if _declined_run(dec_dir):
+        return 2
     rid = decision_mod.pending_request_id(dec_dir, step.id)
     if rid is None:
         print(f"error: step '{step.id}': no open decision request in {dec_dir}",
               file=sys.stderr)
+        return 2
+    try:
+        payload, errors = decision_mod.parse_payload(
+            (dec_dir / f"{rid}{decision_mod.REQUEST_SUFFIX}").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = None
+    if payload is None:
+        print(f"error: decision {rid}: request is unavailable or malformed", file=sys.stderr)
+        return 2
+    if payload.human_only:
+        print(f"error: decision {rid}: human input required; nothing is delegated", file=sys.stderr)
         return 2
     decider, decider_model = model.resolve_decider(wf, step)
     if decider != model.DECIDER_LLM:
@@ -1074,6 +1114,33 @@ def cmd_decide(args) -> int:
           + (f"tier={tier}, " if tier else "")
           + f"answer={record['answer_path']}, timeout={step.timeout}, "
           f"description={record['description']})")
+    return 0
+
+
+def cmd_present_decision(args) -> int:
+    try:
+        if args.verb == "decision-view":
+            view = decision_mod.view_pending(args.run_dir, args.step_id)
+            print(json.dumps(view))
+        else:
+            text = ""
+            if args.text_file:
+                if args.text_file == "-":
+                    text = sys.stdin.buffer.read(65537).decode("utf-8")
+                else:
+                    with Path(args.text_file).open("rb") as stream:
+                        text = stream.read(65537).decode("utf-8")
+                if len(text.encode("utf-8")) > 65536:
+                    raise decision_mod.PresentationError("invalid-answer", status="error")
+            path = decision_mod.write_presented_answer(
+                args.run_dir, args.step_id, args.request, args.digest, args.option, text)
+            print(decision_mod.presentation_result("answered", path))
+    except decision_mod.PresentationError as exc:
+        print(decision_mod.presentation_result(exc.status, exc.path or exc.kind))
+        return 2
+    except (OSError, ValueError, RuntimeError):
+        print(decision_mod.presentation_result("error", "io"))
+        return 2
     return 0
 
 
@@ -1367,6 +1434,8 @@ def cmd_judge(args) -> int:
     """Issue the one judge of an aborted run-llm attempt whose stop is
     confirmed: write its evidence manifest, prompt and handle, and print the
     paths and dispatch facts to delegate it with. Prints no content."""
+    if _declined_run(stepio.decisions_dir_for_result(args.result)):
+        return 2
     wf = parser.parse_file(args.workflow)
     try:
         step = stepio.find_step(wf, args.step_id)
@@ -2056,6 +2125,9 @@ def _unrecorded_completion(handle: dict, exit_path: Path, wait_path: Path) -> bo
 
 def cmd_dispatch(args) -> int:
     from .agents import discover_agents
+    run_dir = Path(args.run_dir)
+    if _declined_run(decision_mod.decisions_dir(run_dir)):
+        return 2
     wf = parser.parse_file(args.workflow)
     try:
         step = stepio.find_step(wf, args.step_id)
@@ -2075,7 +2147,6 @@ def cmd_dispatch(args) -> int:
         return 2
     agents_cache = discover_agents(base_dir)
 
-    run_dir = Path(args.run_dir)
     (run_dir / "steps").mkdir(parents=True, exist_ok=True)
     lock_paths = _a_layer_paths(run_dir, args.step_id, 1)
 
@@ -2450,6 +2521,8 @@ def cmd_wait(args) -> int:
 
     attempt = handle.get("attempt")
     run_dir = Path(handle["run_dir"])
+    if _declined_run(decision_mod.decisions_dir(run_dir)):
+        return 2
     step_id = handle.get("step_id")
     paths = _a_layer_paths(run_dir, step_id, handle.get("cycle", 1))
     attempts_path = paths["attempts"]
@@ -2827,6 +2900,19 @@ def main(argv=None) -> int:
                             "claimed-ok-but-no-result / reply-file-mismatch "
                             "checks; not read for an attempt whose stop is "
                             "recorded as confirmed or unconfirmed)")
+    p_view = sub.add_parser("decision-view", help="project a pending decision for a host UI")
+    p_write = sub.add_parser("decision-answer", help="save one validated host UI answer")
+    for verb, command in (("decision-view", p_view), ("decision-answer", p_write)):
+        command.set_defaults(func=cmd_present_decision, verb=verb)
+        command.add_argument("run_dir")
+        command.add_argument("step_id")
+    p_write.add_argument("--request", required=True)
+    p_write.add_argument("--digest", required=True)
+    p_write.add_argument("--option", required=True)
+    p_write.add_argument("--text-file", metavar="PATH|-", help="UTF-8 file, or stdin with -")
+
+    p_rec.add_argument("--expect-request", metavar="REQUEST_ID",
+                       help="require the same pending ID and its canonical human answer file")
     p_rec.add_argument("--answer", metavar="ANSWER_FILE",
                        help="settle this step's open decision request with "
                             "this ruling file (first line 'option: <N|none>'). "

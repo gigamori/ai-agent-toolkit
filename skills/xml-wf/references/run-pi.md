@@ -75,8 +75,10 @@ fail, still before any continuation step launches.
 
 ## `decider="llm"` works here
 
-An llm decider settles a step's `DECISION:` fork in-process, so the run
-continues unattended, exactly as under `--backend cc`. The difference is only
+An llm decider settles an ordinary `DECISION:` fork in-process, exactly as
+under `--backend cc`. Human-only input and approval use the shared batch
+procedure in `run-cc.md` ("On decision"); a decline ends the run as
+`not-approved`, including on later `resume`. The difference is only
 how the ruling is made machine-readable: the cc adjudicator is given a forced
 output schema, and this one — having no such facility — is asked to write the
 answer format itself:

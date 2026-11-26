@@ -54,7 +54,15 @@ On success, report:
   regeneration attempts — see events.jsonl; generated continuations are saved
   under `runs/<ts>/replans/`)
 
-## On decision (exit 4, `state.json` status `awaiting-decision`)
+## On decision (exit 4)
+
+The report includes the reason and question. `options: none` accepts only
+`option: none` followed by the requested input. `options: approval` accepts
+only `option: 1` (approve the named work) or `option: 2` (decline), without
+additional text. Neither can be settled by a model. Declining reports
+`not-approved` (exit 4) in both the verdict and `state.json`. Report the
+terminal stop. Do not present other requests or try to resume this run. If
+several answers were submitted together, only the declines are applied.
 
 A step raised a `DECISION:` request — a fork it may not settle alone
 (`references/spec.md`, "Decision requests"). **This is not a failure**: nothing
@@ -73,8 +81,8 @@ $WFRUN resume runs/<ts>/ --answer <step_id>=<answer file>
 The run continues from the recorded state — either adopting the payload's own
 output without re-running the step (form (a)) or re-running it once with the
 ruling injected (form (b)); the report says which and why. A bare `resume`
-without `--answer` just re-prints the pending requests, free of charge. An
-already-answered request is never re-answerable.
+without `--answer` re-prints pending requests when the run is still
+`awaiting-decision`. An already-answered request is never re-answerable.
 
 Under `decider="llm"` there is normally nothing to do — an adjudicator settles
 the fork in-process and the run continues. It still stops (exit 4) when the

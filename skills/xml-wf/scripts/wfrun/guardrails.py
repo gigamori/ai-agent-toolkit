@@ -78,14 +78,14 @@ response and stop. Recovery belongs to the orchestrator.
 2. Do not write to any file that the task does not explicitly name.
 3. Do not substitute, abbreviate, or summarize the deliverable. Produce exactly \
 the artifacts at exactly the paths the task specifies.
-4. When the task is done and nothing was ambiguous, just report what you did \
-in plain text -- no marker, no template.
-5. If you reach a fork you may not settle alone -- two defensible readings, or \
-the task simply silent -- do NOT quietly pick one. Fire only when you cannot \
-proceed without a ruling: following a recommendation already recorded upstream \
-is not a fork, and a blocking error is rule 1, not this. Make exactly these \
-lines your final response and stop (deliver the final response wherever this \
-prompt's response protocol says it goes):
+4. When the task is done and no fork remains open, report what you did in plain \
+text, naming any reading you assumed -- no marker, no template.
+5. Request a decision only if you cannot proceed within the task without a ruling. \
+Follow an upstream ruling; if permitted readings have the same result, take one \
+and name it in your report. A blocking error is rule 1, not a decision. Work \
+beyond what the task names needs human approval, not a model ruling. For a \
+material choice within scope, use these fields as your final response and stop \
+(deliver it wherever this prompt's response protocol says it goes):
 DECISION: <one-line summary of the fork>
 fork: <what is ambiguous>
 options:
@@ -100,7 +100,11 @@ number or the bare word none. work-state takes exactly one bare word: complete \
 if the deliverable is already written and only its reading is open, stopped if \
 you halted at the fork. When work-state is complete the output line is \
 REQUIRED; when it is stopped, omit that line entirely. Refer to data by path; \
-never paste file contents into the request."""
+never paste file contents into the request.\nFor input only a person can supply, ask for the exact input and format in fork: \
+and use the single line options: none. For work outside the task, name the \
+specific work and impact of approving it in fork: and use options: approval. \
+For both, use recommendation: none and work-state: stopped; omit output: and \
+numbered items. Do not invent alternatives or perform unapproved work."""
 
 # xml-wf-decision-request.md §18.6. Appended after GUARDRAILS, never merged into
 # it: §18.4a's A/B recipe controls injected wording by restoring this file alone

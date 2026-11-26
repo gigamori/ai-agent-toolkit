@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -606,7 +607,7 @@ def _decision_message(text: str, dec_dir: str | Path, prefix: str) -> str:
     body = (claimed if claimed is not None else body).strip()
     rid = persist_decision_request(body, dec_dir, prefix)
     request = Path(dec_dir) / f"{rid}{decision_mod.REQUEST_SUFFIX}"
-    _, errors = decision_mod.parse_payload(body)
+    payload, errors = decision_mod.parse_payload(body)
     if errors:
         if decision_mod.looks_like_completion_report(body):
             # A claim about the payload's SHAPE, not its content -- the same
@@ -623,12 +624,19 @@ def _decision_message(text: str, dec_dir: str | Path, prefix: str) -> str:
     answer = Path(dec_dir) / f"{rid}{decision_mod.ANSWER_SUFFIX}"
     capped = (decision_mod.llm_adjudications(dec_dir, prefix)
               >= model.DECISION_LLM_CAP)
-    who = (" an llm decider has already settled "
+    who = (" human input required;" if payload.human_only else
+           " an llm decider has already settled "
            f"{model.DECISION_LLM_CAP} request(s) here, so this one is for a "
            "person to answer (add --decider human);" if capped else "")
     return (f"decision: step requested adjudication (request: {request});{who} "
             f"write the ruling to {answer}, then re-run record with "
             f"--answer {answer}")
+
+
+def _refusal_message(blocked: str | None, result_path) -> str:
+    rule = re.fullmatch(r"\[BLOCKED: mode-rule ([a-z][a-z0-9-]{0,63})\]", blocked or "")
+    reason = f"mode-rule {rule[1]} (child report)" if rule else "specific reason not reported or not presentable"
+    return f"error: step blocked by a mode/rules constraint: {reason} (details: {result_path})"
 
 
 def _with_stray_warning(message: str, text: str, result_path) -> str:
@@ -844,7 +852,7 @@ def apply_result(step: model.Step, res, vars_path: str | Path,
         if res.error_class == "guardrail":
             message = f"error: step reported ERROR (details: {result_path})"
         elif res.error_class == "refusal":
-            message = f"error: step blocked by a mode/rules constraint (details: {result_path})"
+            message = _refusal_message(modes.blocked_line(res.text or ""), result_path)
         elif res.error_class == "denied":
             message = f"error: denied (details: {result_path})"
         elif res.error_class == "decision":
@@ -869,7 +877,8 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
                       log_path: str | Path | None = None,
                       decisions_dir: str | Path | None = None,
                       decision_prefix: str | None = None,
-                      decider: str = model.DECIDER_HUMAN) -> tuple[str, str]:
+                      decider: str = model.DECIDER_HUMAN,
+                      expect_request: str | None = None) -> tuple[str, str]:
     """Settle the step's open decision request (`record --answer`, §14.2).
 
     Returns ("ok", msg) for form (a) -- the payload's own output becomes the
@@ -884,7 +893,7 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
     here (§14.2 step 3) -- run-llm keeps no record of what existed when the
     step stopped, and both readings route to (b) anyway.
 
-    `decider` is recorded, not inspected: run-llm settles human and delegated
+    `decider` is checked for human-only requests: run-llm settles human and delegated
     rulings through this one verb, so without the field the §7 cap would have
     no way to tell an unattended llm loop from a person answering every time
     (§15.7). The caller resolves it from the workflow, and `--decider human`
@@ -901,6 +910,8 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
     else:
         rid = decision_mod.pending_step_request_id(dec_dir, step.id)
         settled_ids = decision_mod.step_request_ids(dec_dir, step.id)
+    if expect_request is not None and rid != expect_request:
+        raise StepIOError("no matching pending decision request")
     if rid is None:
         settled = settled_ids
         raise StepIOError(
@@ -910,22 +921,34 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
                if settled else ""))
 
     request_file = dec_dir / f"{rid}{decision_mod.REQUEST_SUFFIX}"
-    payload, errors = decision_mod.parse_payload(
-        request_file.read_text(encoding="utf-8"))
+    try:
+        payload, errors = decision_mod.parse_payload(request_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise StepIOError(f"decision {rid}: cannot read request") from e
     if errors:
+        if expect_request is not None:
+            raise StepIOError(f"decision {rid}: malformed request")
         raise StepIOError(
             f"decision {rid}: the recorded payload is malformed "
             f"({'; '.join(errors)[:300]}); it cannot be answered as-is -- "
             f"read {request_file} and decide by hand")
 
     answer_file = Path(answer_file)
+    filed_answer = dec_dir / f"{rid}{decision_mod.ANSWER_SUFFIX}"
+    if expect_request is not None and (answer_file.absolute() != filed_answer.absolute()
+                                       or answer_file.is_symlink() or not answer_file.is_file()):
+        raise StepIOError(f"decision {rid}: expected a regular file at the canonical answer path")
+    if payload.human_only and (dec_dir / f"{rid}{decision_mod.DECIDER_RECORD_SUFFIX}").exists():
+        raise StepIOError(f"decision {rid}: a delegated answer cannot settle a human-only request")
     try:
         answer_text = answer_file.read_text(encoding="utf-8")
-    except OSError as e:
-        raise StepIOError(f"decision {rid}: cannot read {answer_file}: {e}")
-    answer, answer_errors = decision_mod.parse_answer(
-        answer_text, len(payload.options))
+    except (OSError, UnicodeError) as e:
+        raise StepIOError(f"decision {rid}: cannot read answer") from e
+    answer, answer_errors = decision_mod.parse_typed_answer(
+        answer_text, len(payload.options), payload.kind, decider)
     if answer_errors:
+        if expect_request is not None or payload.human_only:
+            raise StepIOError(f"decision {rid}: invalid answer for this request")
         raise StepIOError(
             f"decision {rid} ({answer_file}): {'; '.join(answer_errors)}; "
             f"the request lists {len(payload.options)} option(s) in {request_file}")
@@ -934,13 +957,15 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
     if not b_reason:
         b_reason = decision_mod.answer_b_reason(answer, payload.recommendation)
     verdict = "b" if b_reason else "a"
+    if payload.kind == decision_mod.APPROVAL and answer.option == 2:
+        verdict, b_reason = decision_mod.NOT_APPROVED, None
 
     # Copy the ruling into the ledger for the same reason the request was
     # filed there (§14.1): the answer file belongs to whoever wrote it, and
     # answering a second request through the same path would otherwise
     # overwrite the first ruling that a later re-run still has to quote.
-    filed_answer = dec_dir / f"{rid}{decision_mod.ANSWER_SUFFIX}"
-    write_text_atomic(filed_answer, answer_text)
+    if answer_file.absolute() != filed_answer.absolute():
+        write_text_atomic(filed_answer, answer_text)
     write_text_atomic(decision_mod.verdict_marker(dec_dir, rid), json.dumps({
         "request_id": rid, "step": step.id,
         "answer_path": str(filed_answer.resolve()),
@@ -961,6 +986,9 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
             message = (f"ok (set {step.output}) [decision {rid}: {chosen}, "
                        "continues without re-running]")
         status = "ok"
+    elif verdict == decision_mod.NOT_APPROVED:
+        status = verdict
+        message = f"not-approved [decision {rid}]: stop without re-running"
     else:
         message = (f"re-run this step from move 1 [decision {rid}: {chosen}, "
                    f"{b_reason}]; the settled ruling(s) are injected for you")
@@ -1153,9 +1181,9 @@ def _record_file(step: model.Step, result_path: Path, vars_path: str | Path,
     if text.lstrip().startswith("ERROR:"):
         ok = False
         message = f"error: step reported ERROR (details: {result_path})"
-    elif modes.blocked_line(text) is not None:
+    elif (blocked := modes.blocked_line(text)) is not None:
         ok = False
-        message = f"error: step blocked by a mode/rules constraint (details: {result_path})"
+        message = _refusal_message(blocked, result_path)
     elif decision_mod.claim_decision_body(
             modes.strip_mode_line(text))[0] is not None:
         # The second classification site (xml-wf-decision-request.md §3): this

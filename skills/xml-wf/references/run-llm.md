@@ -484,10 +484,27 @@ answer instead is the workflow's `decider:`, which `plan` printed for you.
 `record` already filed the request in `<run>/decisions/`, outside the step's
 attempt files, and printed both paths.
 
-1. **`decider: human` (the default) — present the two paths and stop.** Say
-   which step asked, give the request path and the answer path. Do **not**
-   read the request — same firewall as everywhere else in this mode; the user
-   reads it, you carry paths
+1. **Human path** (`decider: human`, `human input required`, or an llm fallback):
+   use only the runner's IDs and paths. Do not read either file or call
+   `decision-view` yourself.
+   - On Pi Studio call `xmlwf_present_decision` once, if available, with
+     `runDir` and `step`. Only `wfrun-decision: answered <path>` with this
+     request's exact answer path permits move 2 (`--expect-request <rid>
+     --decider human`).
+   - On Claude Code use path presentation: the decision-card hooks are not
+     approved for live use until the host isolation and asymmetric failure
+     tests pass. In an isolated synthetic probe only, the placeholder call has
+     header `xml-wf`, one non-multi-select question `The decision screen could
+     not be prepared. Do not enter an answer here; use the request file.` then
+     a newline and `wfrun-decision: <step> <run dir>`, and options `Answer later`
+     (use the request file) and `Stop here` (leave it unanswered).
+   - Without an `answered` result (including `exists`, cancellation, no UI,
+     no tool or an error), say which step waits, show both paths and stop this
+     turn. No quoting the result or calling `record`. On a later turn, only
+     if the person confirms they wrote the answer for that same unambiguous
+     pending request, invoke move 2 once with its canonical answer path and
+     `--expect-request <rid> --decider human`. Do not re-present, read, write,
+     or watch the answer file.
    - **`decider: llm` — delegate it, the same way you delegate a step.**
      First issue the delegation:
      `$WFRUN decide <xml> <id> --result <run>/steps/<id>_result.md` prints
@@ -533,14 +550,15 @@ attempt files, and printed both paths.
    - Otherwise run the command below unchanged. Do not check whether the file
      exists: `record` does that, and a missing or unusable ruling comes back
      as `error(2)`, which is your signal to fall back to the human path
-2. When the ruling has been written (by the user, by the subagent, or by you
-   under the user's dictation — then you write exactly that, nothing more):
+2. Record a delegated ruling or a human answer authorized by move 1:
 
 ```bash
 $WFRUN record <xml> <id> --result <run>/steps/<id>_result.md --vars <run>/vars.json \
     --log <run>/steps.log --answer <run>/decisions/<id>_dNN_answer.md
-#   [--decider human]  add this when a person answered a request that fell
-#                back to them under `decider: llm`
+#   [--expect-request <rid> --decider human]  required on the human path
+#   not-approved(4) -> terminal for this run, not another decision(4).
+#                      Report the decline and stop; neither another step nor
+#                      a fresh cycle can be started from this run directory.
 #   ok(0)     -> settled AND the step's deliverable already stood; vars.json
 #                updated from the request's own output. Nothing re-runs
 #   rerun(5)  -> settled, and the step must run again: redo from move 1.
@@ -558,7 +576,10 @@ $WFRUN record <xml> <id> --result <run>/steps/<id>_result.md --vars <run>/vars.j
 
 The answer file's first line must be `option: <number>` (from the request's
 own numbered list) or `option: none` followed by free text saying what to do
-instead. Nothing else about the file is parsed.
+instead. A request marked `options: none` accepts only the latter form with
+nonblank text; a request marked `options: approval` accepts exactly `option: 1`
+(approve only the named work) or `option: 2` (decline), with no extra text.
+Both forms require a human even when the workflow declares `decider: llm`.
 
 **A decision consumes the workflow's `max`** — the entry lands in steps.log
 with a `"step"` field, like any other attempt, because it *was* a real

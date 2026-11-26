@@ -91,7 +91,9 @@ Design principles (follow "Workflow authoring guidelines" in spec.md):
 - **Set `mode=` where processing discipline matters**: `execute` for strict
   do-exactly-this operations, `survey` for fact collection, `debug` for
   diagnosis; also available: `plan`, `review`, `review-dev` (aliases
-  verify→debug, implement→execute — autonomous modes only, see spec.md
+  verify→debug, implement→execute — autonomous modes only, see spec.md.
+  To delegate an individual step's ordinary decision forks, use `decider="llm"`
+  on that step; xml-wf does not accept auto-* modes.
   § Execution modes). Steps without an obvious discipline need no mode
 - **File-centric I/O**: agents write large data to files and pass the path via
   an `output` variable. Write every task body as self-contained, assuming no

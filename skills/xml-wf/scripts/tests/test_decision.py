@@ -965,6 +965,37 @@ class TestPiTextAdjudication(DecisionExecutorTestCase):
         self.assertEqual(call["tools"], adjudicate_mod.DECIDE_TOOLS)
 
 
+class TestBatchHumanOnly(DecisionExecutorTestCase):
+    def test_human_only_stops_without_adjudication_and_valid_human_answer_reruns_once(self):
+        for backend in ("cc", "pi"):
+            for kind, answer in (("approval", "option: 1\n"), ("none", "option: none\nlocal-review.md\n")):
+                with self.subTest(backend=backend, kind=kind):
+                    self.run_dir = Path(self.tmp.name) / f"{backend}-{kind}"
+                    self.fake.handlers.clear()
+                    self.fake.calls.clear()
+                    question = f"Exact local review copy for {backend}-{kind}."
+                    packet = (f"DECISION: Need a local review copy\nfork: {question}\n"
+                              f"options: {kind}\nrecommendation: none\nwork-state: stopped")
+                    self.fake.handlers.append((lambda p: "DO-WORK" in p and question not in p,
+                                               CliResult(ok=True, text=packet, cost_usd=0.02)))
+                    xml = self.wrap('<step id="s1" role="w"><task>DO-WORK</task></step>'
+                                    '<step id="s2" role="w"><task>Follow up</task></step>',
+                                    extra='decider="llm"')
+                    with self.assertRaises(DecisionRequested):
+                        self.execute(xml, backend=backend).run()
+                    self.assertEqual(len(self.fake.calls), 1)
+                    event = self.decision_events()[0]
+                    self.assertEqual((event["request_kind"], event["decider"]), (kind, "human"))
+                    self.assertNotIn("adjudication_cost_usd", event)
+                    events = self.answer(self.run_dir, "s1", answer)
+                    self.assertEqual(self.execute(xml, backend=backend, events=events).run(), "success")
+                    self.assertEqual(len(self.fake.calls), 3)
+                    self.assertIn(question, self.fake.calls[1]["prompt"])
+                    self.assertIn("Follow up", self.fake.calls[2]["prompt"])
+                    rulings = [e for e in load_events(self.run_dir) if e["kind"] == "answer"]
+                    self.assertEqual([(e["decider"], e["verdict"]) for e in rulings], [("human", "b")])
+
+
 class TestPiBackendWiring(unittest.TestCase):
     def test_pi_backend_gets_the_text_adjudicator(self):
         from wfrun.__main__ import _backend_executor_kwargs

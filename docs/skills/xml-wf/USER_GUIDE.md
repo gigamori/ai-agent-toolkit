@@ -163,6 +163,19 @@ the task.
 
 ## 8. When a step asks for a decision
 
+Batch reports show the reason, question, and any numbered options. A request
+with `options: none` needs `option: none` followed by the requested input; an
+`options: approval` request needs exactly `option: 1` (approve only that work)
+or `option: 2` (decline and stop), without extra text. Both require a person,
+even under `decider="llm"`. A decline ends the entire run as `not-approved`;
+it cannot be resumed from the same run directory.
+
+For interactive runs, the Pi Studio decision tool can show the request and
+save the answer without returning their content to the orchestrator. If it is
+unavailable or cancelled, and on Claude Code while its hooks are not verified,
+use the printed request and answer paths. After writing the canonical answer
+file, explicitly tell the session you wrote it for that request.
+
 Sometimes nothing fails, but a step hits a genuine fork — the task allows two
 defensible readings and picking one silently could poison everything
 downstream. Instead of guessing, the step raises a **decision request** and

@@ -34,9 +34,9 @@ class RunState:
     def snapshot(self, *, status: str, variables: dict, step_count: int,
                  cost_usd: float, error: str | None = None,
                  decisions: list[str] | None = None):
-        """`status` is running/success/failed, plus `awaiting-decision` — a
-        stop that is neither (xml-wf-decision-request.md §8). `decisions` names
-        the request ids that stop is waiting on; the key is omitted entirely
+        """`status` is running/success/failed, `awaiting-decision`, or terminal
+        `not-approved`. `decisions` names requests the run is waiting on;
+        the key is omitted entirely
         when there are none, so ordinary runs keep their existing shape."""
         payload = {
             "status": status,

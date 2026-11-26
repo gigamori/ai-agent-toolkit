@@ -83,6 +83,11 @@ between them.
 
 ## Pi setup
 
+Pi Studio builds with the bundled decision presenter need no separate UI
+extension registration. Standalone Pi without that tool, and Claude Code
+until the decision-card hooks are verified, present request and answer paths
+instead. Claude Code's hook definitions ship in the skill, not in user settings.
+
 Only `run-llm` on Pi needs this; Claude Code needs none of it. On Pi, `run-llm`
 makes every delegation (step, debug diagnosis, `<replan>` builder, decider)
 through the native `subagent` tool, which the Pi subagent extension
