@@ -34,7 +34,8 @@ another shape.
 ## P1 — Delegation
 
 - One turn = one general-purpose subagent call, run in the background. Generate
-  its complete argument object using `references/turn-assembly.md` and pass it
+  its complete argument object using `references/turn-assembly.md`, save it,
+  run `dispatch-check` on the saved file (Execution step 2), and pass it
   unchanged, with the approved selection's binding as the call's `model` — the exact concrete
   value the plan approved, at the granularity Claude Code publishes (a model
   reference name, never a tier, never a claimed physical id). The launch

@@ -189,6 +189,15 @@ function parseItems(body) {
   });
 }
 
+function stepsOf(text) {
+  const section = NEXT_STEPS_RE.exec(text);
+  if (!section) return { reason: "no-next-steps" };
+  const items = parseItems(section[1]);
+  if (items.length === 0) return { reason: "empty-next-steps" };
+  const sha256 = crypto.createHash("sha256").update(section[1], "utf8").digest("hex");
+  return { items, sha256 };
+}
+
 function norm(p) {
   return p.replace(/\\/g, "/").toLowerCase();
 }
@@ -238,11 +247,9 @@ function nextSteps(root, ws, sid, name) {
   if (chosen.state !== ACTIVE_STATE) {
     return refuse([`taskflow_pj: linked-task-not-in-progress ${name}`, `  ${task} is in ${chosen.state}`]);
   }
-  const section = NEXT_STEPS_RE.exec(chosen.text);
-  if (!section) return refuse([`taskflow_pj: no-next-steps ${name}`]);
-  const items = parseItems(section[1]);
-  if (items.length === 0) return refuse([`taskflow_pj: empty-next-steps ${name}`]);
-  const sha256 = crypto.createHash("sha256").update(section[1], "utf8").digest("hex");
+  const steps = stepsOf(chosen.text);
+  if (steps.reason) return refuse([`taskflow_pj: ${steps.reason} ${name}`]);
+  const { items, sha256 } = steps;
   process.stdout.write(JSON.stringify({
     name,
     task,
@@ -332,4 +339,5 @@ function main() {
   process.stdout.write(found.join("\n") + "\n");
 }
 
-main();
+module.exports = { readText, stepsOf };
+if (require.main === module) main();

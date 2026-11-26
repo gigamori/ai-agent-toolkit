@@ -4,8 +4,8 @@
 //   node delegation_plan.js validate --file <index.md|ledger.jsonl>
 //        [--approvals approvals.jsonl] [--resolutions resolutions.jsonl]
 //        [--policy policy.jsonl]
-//   node delegation_plan.js dispatch-check --file <...> --dispatch <call.json>
-//        [same evidence flags]
+//   node delegation_plan.js dispatch-check --file <...> --turn <key>
+//        --call <saved assemble_turn.js output> [same evidence flags]
 //   node delegation_plan.js audit --file <...> [same evidence flags]
 //
 // Structures and rules: references/delegation-contract.md. This script never
@@ -15,13 +15,16 @@
 // Exit 0 prints one OK line. Exit 1 prints VIOLATION lines (stdout) or one
 // REFUSED line (stderr): refused means the input could not be validated at
 // all (not a mo-delegation-v2 block, an unparseable line), a violation means
-// the ledger was parsed and found broken. Exit 64 usage, exit 70 internal.
+// the ledger was parsed and found broken. Exit 64 usage: the command line or
+// the request/call file written for this call is wrong and nothing was
+// evaluated. Exit 70 internal.
 //
 // Needs node.
 
 "use strict";
 
 const fs = require("fs");
+const path = require("path");
 
 const util = require("./gate_util");
 
@@ -70,6 +73,14 @@ const ROUTE_STATES_LEGACY = ["permitted", "unsupported", "denied", "unknown", "a
 const NATIVE_ROUTE_CURRENT = "native-subagent";
 const NATIVE_ROUTES = [NATIVE_ROUTE_CURRENT, "native", "subagent"];
 const POLICY_REF_RECORDS = ["route-policy", "permission"];
+
+const CALL_SHAPES = {
+  pi: { required: ["agent", "task", "expectedResolution", "nested", "timeout"], optional: ["agentScope"] },
+  cc: { required: ["description", "prompt", "subagent_type", "model", "run_in_background"], optional: [] },
+};
+const PI_AGENT_SCOPES = ["user", "project", "both"];
+const PI_MAX_TIMEOUT_SECONDS = 2147483;
+const CC_SUBAGENT_TYPE = "general-purpose";
 
 const FIELD_SETS = {
   contract: { required: ["record", "version"], optional: [] },
@@ -160,6 +171,46 @@ function isObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function isText(v) {
+  return typeof v === "string" && v.trim() !== "";
+}
+
+// The harness and selection args of a saved assemble_turn.js call.
+function readCall(file) {
+  let text;
+  try {
+    text = fs.readFileSync(util.absolutePath(file), "utf8");
+  } catch {
+    throw new UsageError(`${file}: cannot read the call file`);
+  }
+  let call;
+  try {
+    call = JSON.parse(text);
+  } catch {
+    throw new UsageError(`${file}: the call file is not JSON`);
+  }
+  if (!isObject(call)) throw new UsageError(`${file}: the call is not a JSON object`);
+  const keys = Object.keys(call);
+  const listed = (spec) => spec.required.concat(spec.optional);
+  const shapes = Object.keys(CALL_SHAPES).filter((name) => keys.some((k) => listed(CALL_SHAPES[name]).includes(k)));
+  if (shapes.length !== 1) {
+    throw new UsageError(`${file}: the call matches ${shapes.length === 0 ? "no harness shape" : "both harness shapes"}`);
+  }
+  const harness = shapes[0];
+  const spec = CALL_SHAPES[harness];
+  const wrong = spec.required.filter((k) => !keys.includes(k)).map((k) => `missing ${k}`)
+    .concat(keys.filter((k) => !listed(spec).includes(k)).map((k) => `unlisted ${k}`));
+  if (wrong.length > 0) throw new UsageError(`${file}: ${harness} call fields: ${wrong.join(", ")}`);
+  const valid = harness === "pi"
+    ? isText(call.agent) && isText(call.task) && isText(call.expectedResolution) && call.nested === false
+      && Number.isInteger(call.timeout) && call.timeout > 0 && call.timeout <= PI_MAX_TIMEOUT_SECONDS
+      && (call.agentScope === undefined || PI_AGENT_SCOPES.includes(call.agentScope))
+    : isText(call.description) && isText(call.prompt) && call.subagent_type === CC_SUBAGENT_TYPE
+      && isText(call.model) && call.run_in_background === true;
+  if (!valid) throw new UsageError(`${file}: ${harness} call field values do not match the assemble_turn.js output`);
+  return { harness, args: harness === "pi" ? { resolution_ref: call.expectedResolution } : { model: call.model } };
+}
+
 class Ledger {
   constructor(records, source) {
     this.records = records;
@@ -213,25 +264,26 @@ class Ledger {
   }
 }
 
-function extractLedgerBlock(text, source) {
+function extractLedgerBlock(text, source, locate = false) {
   const lines = text.split("\n");
   const blocks = [];
   let inBlock = false;
   let current = [];
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (!inBlock && /^```/.test(line)) {
       inBlock = true;
       current = [];
       continue;
     }
     if (inBlock && /^```/.test(line)) {
-      blocks.push(current);
+      blocks.push({ lines: current, close: index });
       inBlock = false;
       continue;
     }
     if (inBlock) current.push(line);
   }
-  for (const block of blocks) {
+  const matches = [];
+  for (const { lines: block, close } of blocks) {
     const first = block.map((l) => l.trim()).find((l) => l !== "");
     if (!first) continue;
     let parsed;
@@ -241,16 +293,20 @@ function extractLedgerBlock(text, source) {
       continue;
     }
     if (isObject(parsed) && parsed.record === CONTRACT_FIRST) {
-      return block.join("\n");
+      if (!locate) return block.join("\n");
+      matches.push(close);
     }
   }
+  if (locate && matches.length === 1 && /^```[ \t]*\r?$/.test(lines[matches[0]])) {
+    return lines.slice(0, matches[0]).join("\n").length + 1;
+  }
+  if (locate && matches.length) throw new Refusal(`${source}: ambiguous or malformed ledger fence`);
   throw new Refusal(`${source}: no JSONL block whose first record is ${CONTRACT_FIRST}`);
 }
 
-function readLedger(file) {
-  let text;
+function readLedger(file, text) {
   try {
-    text = fs.readFileSync(file, "utf8");
+    text ??= fs.readFileSync(util.absolutePath(file), "utf8");
   } catch {
     throw new Refusal(`${file}: cannot read`);
   }
@@ -282,10 +338,9 @@ function readLedger(file) {
   return new Ledger(records, file);
 }
 
-function readEvidenceFile(file, kinds, label) {
-  let text;
+function readEvidenceFile(file, kinds, label, text) {
   try {
-    text = fs.readFileSync(file, "utf8");
+    text ??= fs.readFileSync(util.absolutePath(file), "utf8");
   } catch {
     throw new Refusal(`${file}: cannot read`);
   }
@@ -1033,6 +1088,91 @@ class Checker {
     }
   }
 
+  amendmentApprovals() {
+    const evidence = this.evidence;
+    if (!evidence.approvals) return;
+    const ledger = this.ledger;
+    for (const { line, entry } of ledger.amendments) {
+      if (entry.cause !== "todolist" || entry.parent === null) continue;
+      const where = `line ${line} (amendment ${entry.key})`;
+      const plan = ledger.get(entry.plan);
+      const parent = ledger.get(entry.parent);
+      if (plan === null || plan.record !== "plan" || parent === null) continue;
+      const approval = evidence.approvals.byKey.get(plan.approval_ref);
+      if (approval === undefined || approval.record !== "approval") continue;
+      const other = ledger.plans.find(({ entry: candidate }) => candidate !== plan && candidate.approval_ref === plan.approval_ref);
+      this.check(other === undefined, where, `tail approval ${approval.key} is also the approval of plan ${other ? other.entry.id : "(none)"}`);
+      const tokens = typeof approval.event_ref === "string" ? approval.event_ref.split(/[^\w-]+/) : [];
+      this.check(tokens.includes(entry.parent), where, `tail approval ${approval.key} event_ref does not name the amendment parent ${entry.parent}`);
+      this.check(tokens.includes(entry.source_sha256), where, `tail approval ${approval.key} event_ref does not name the amendment source_sha256`);
+      if (parent.record === "decision") {
+        this.check(approval.kind === "user-plan", where, `a human decision parent needs a user-plan approval (got ${approval.kind})`);
+      } else if (parent.record === "turn") {
+        const replaced = ledger.get(entry.replaces);
+        const rooted = approval.kind === "derived" && replaced !== null && replaced.record === "plan" && approval.parent_approval_ref === replaced.approval_ref;
+        this.check(rooted || approval.kind === "user-plan", where, `a decision-turn parent needs a derived approval of the replaced plan's approval or a user-plan approval (got ${approval.kind}, parent_approval_ref ${approval.parent_approval_ref})`);
+      }
+    }
+  }
+
+  // A planned turn's integer step is the item that lists the turn in
+  // <plan>-task-sources.json beside the ledger. Read-only; a table that is
+  // absent, unreadable or not in that shape, and a non-integer step, are skipped.
+  stepSources(only) {
+    const run = path.dirname(util.absolutePath(this.ledger.source));
+    const tables = new Map();
+    for (const { line, entry } of this.ledger.turns) {
+      if (only !== undefined && entry.key !== only) continue;
+      if (entry.kind !== "planned" || !Number.isInteger(entry.step)) continue;
+      const name = `${entry.plan}-task-sources.json`;
+      if (!tables.has(name)) {
+        const table = util.readJson(path.join(run, name));
+        const usable = table !== null && Array.isArray(table.items)
+          && table.items.every((row) => isObject(row) && Array.isArray(row.turns));
+        tables.set(name, usable ? table : null);
+      }
+      const table = tables.get(name);
+      if (table === null) continue;
+      const owners = table.items.filter((row) => row.turns.includes(entry.key)).map((row) => row.item);
+      this.check(owners.length === 1 && owners[0] === entry.step, `line ${line} (turn ${entry.key})`,
+        `step ${entry.step} does not match ${name} (items listing ${entry.key}: ${owners.length ? owners.join(", ") : "none"})`);
+    }
+  }
+
+  // A dynamic turn's integer step is the integer step of its originating
+  // turn (its key without the trailing letters). A key without letters, an
+  // origin that is absent or not a turn, a key that is not text, and a
+  // non-integer step on either side are skipped.
+  dynamicSteps(only) {
+    for (const { line, entry } of this.ledger.turns) {
+      if (only !== undefined && entry.key !== only) continue;
+      if (!DYNAMIC_KINDS.includes(entry.kind) || !Number.isInteger(entry.step)) continue;
+      if (typeof entry.key !== "string") continue;
+      const originOf = originKey(entry.key);
+      if (originOf === entry.key) continue;
+      const origin = this.ledger.get(originOf);
+      if (origin === null || origin.record !== "turn" || !Number.isInteger(origin.step)) continue;
+      this.check(entry.step === origin.step, `line ${line} (turn ${entry.key})`,
+        `step ${entry.step} does not match origin turn ${origin.key} (step ${origin.step})`);
+    }
+  }
+
+  // A todolist-replacement turn's integer step is the item it carries as
+  // amendment_item. A rebind, an amendment of another cause or one the ledger
+  // lacks, and a non-integer step are skipped.
+  replacementSteps(only) {
+    for (const { line, entry } of this.ledger.turns) {
+      if (only !== undefined && entry.key !== only) continue;
+      if (entry.kind !== "planned" || !Number.isInteger(entry.step)) continue;
+      if (entry.rebinds !== null && entry.rebinds !== undefined) continue;
+      if (entry.amendment_ref === null || entry.amendment_ref === undefined) continue;
+      const amendment = this.ledger.get(entry.amendment_ref);
+      if (amendment === null || amendment.record !== "amendment" || amendment.cause !== "todolist") continue;
+      this.check(String(entry.step) === entry.amendment_item, `line ${line} (turn ${entry.key})`,
+        `step ${entry.step} does not match amendment_item ${JSON.stringify(entry.amendment_item)}`);
+    }
+  }
+
   run() {
     this.evidenceRequirements();
     this.structure();
@@ -1048,6 +1188,10 @@ class Checker {
     this.run();
     this.conversion();
     this.amendments();
+    this.amendmentApprovals();
+    this.stepSources();
+    this.dynamicSteps();
+    this.replacementSteps();
   }
 }
 
@@ -1060,11 +1204,11 @@ function printViolations(checker) {
   process.stdout.write(`FAILED ${checker.violations.length} violation(s), ${checker.checks} checks\n`);
 }
 
-function evidenceFromFlags(flags) {
+function evidenceFromFlags(flags, snapshot = {}) {
   const evidence = {};
-  if (flags.approvals) evidence.approvals = readEvidenceFile(flags.approvals, ["approval", "contingency"], "approvals");
-  if (flags.resolutions) evidence.resolutions = readEvidenceFile(flags.resolutions, ["resolution"], "resolutions");
-  if (flags.policy) evidence.policy = readEvidenceFile(flags.policy, ["permission", "route-policy", "env-model-setting"], "policy");
+  if (flags.approvals) evidence.approvals = readEvidenceFile(flags.approvals, ["approval", "contingency"], "approvals", snapshot.approvals);
+  if (flags.resolutions) evidence.resolutions = readEvidenceFile(flags.resolutions, ["resolution"], "resolutions", snapshot.resolutions);
+  if (flags.policy) evidence.policy = readEvidenceFile(flags.policy, ["permission", "route-policy", "env-model-setting"], "policy", snapshot.policy);
   return evidence;
 }
 
@@ -1099,83 +1243,202 @@ function opAudit(args) {
 }
 
 function opDispatchCheck(args) {
-  const { flags } = parseArguments(args, ["file", "dispatch", "approvals", "resolutions", "policy"]);
-  const ledger = readLedger(requireFlag(flags, "file"));
+  const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy"]);
+  const file = requireFlag(flags, "file");
+  const turnKey = requireFlag(flags, "turn");
+  if (!TURN_KEY.test(turnKey)) throw new UsageError(`invalid turn key: ${turnKey}`);
+  const callFile = requireFlag(flags, "call");
+  const call = readCall(callFile);
+  const route = NATIVE_ROUTE_CURRENT;
+  const ledger = readLedger(file);
   ledger.index();
   const evidence = evidenceFromFlags(flags);
   const checker = new Checker(ledger, evidence);
-  const dispatchFile = requireFlag(flags, "dispatch");
-  const dispatch = util.readJson(dispatchFile);
-  if (!dispatch) throw new Refusal(`${dispatchFile}: cannot read`);
-  const where = `dispatch ${dispatchFile}`;
-  if (typeof dispatch.turn !== "string") throw new UsageError("dispatch needs turn");
-  const turn = ledger.get(dispatch.turn);
-  if (!turn || turn.record !== "turn") throw new Refusal(`${where}: turn unresolved: ${dispatch.turn}`);
+  const where = `call ${callFile}`;
+  const turn = ledger.get(turnKey);
+  if (!turn || turn.record !== "turn") throw new Refusal(`${where}: turn unresolved: ${turnKey}`);
   const turnEntry = turn;
-  const superseding = checker.ledger.amendments.find(({ entry }) => (entry.supersedes || []).includes(dispatch.turn));
+  const superseding = checker.ledger.amendments.find(({ entry }) => (entry.supersedes || []).includes(turnKey));
   if (superseding) {
     const amendment = superseding.entry;
-    const index = (amendment.supersedes || []).indexOf(dispatch.turn);
+    const index = (amendment.supersedes || []).indexOf(turnKey);
     const replacement = isObject(amendment.replacements[index]) ? amendment.replacements[index].key : "(none)";
-    throw new Refusal(`${where}: ${dispatch.turn} is superseded by ${amendment.key} (replacement ${replacement}); dispatch the successor instead`);
+    throw new Refusal(`${where}: ${turnKey} is superseded by ${amendment.key} (replacement ${replacement}); dispatch the successor instead`);
   }
-  const latest = checker.ledger.attempts.filter(({ entry }) => entry.turn === dispatch.turn);
+  const latest = checker.ledger.attempts.filter(({ entry }) => entry.turn === turnKey);
   if (latest.length > 0) {
     const last = latest[latest.length - 1].entry;
     if (last.effective_status === "stale-plan") {
-      throw new Refusal(`${where}: ${dispatch.turn} is stale-plan; replan and approval required before any further dispatch`);
+      throw new Refusal(`${where}: ${turnKey} is stale-plan; replan and approval required before any further dispatch`);
     }
     if (last.effective_status === "blocked") {
-      throw new Refusal(`${where}: ${dispatch.turn} is blocked; no re-dispatch`);
+      throw new Refusal(`${where}: ${turnKey} is blocked; no re-dispatch`);
+    }
+  }
+  if (turnEntry.kind === "decision-turn") {
+    let first = turnKey;
+    const seen = new Set([turnKey]);
+    for (let cursor = turnEntry; cursor.rebinds !== null && cursor.rebinds !== undefined;) {
+      const previous = ledger.get(cursor.rebinds);
+      if (previous === null || previous.record !== "turn" || seen.has(cursor.rebinds)) break;
+      seen.add(cursor.rebinds);
+      first = cursor.rebinds;
+      cursor = previous;
+    }
+    const remaining = `${first}-remaining.md`;
+    let regular = false;
+    try {
+      regular = fs.lstatSync(path.join(path.dirname(util.absolutePath(file)), remaining)).isFile();
+    } catch {
+      regular = false;
+    }
+    if (!regular) {
+      throw new Refusal(first === turnKey
+        ? `${where}: ${remaining} is not a regular file in the run directory; run remaining-steps for ${turnKey} first`
+        : `${where}: ${remaining} (the remaining-steps file of ${turnKey}'s first turn ${first}) is not a regular file in the run directory`);
     }
   }
   const plan = turnEntry.dispatch_plan || {};
-  checker.check(dispatch.route === plan.route, where, `route differs from the approved dispatch_plan (${dispatch.route} vs ${plan.route})`);
-  checker.check(NATIVE_ROUTES.includes(dispatch.route), where, `a v2 dispatch goes only through a native route (got ${dispatch.route})`);
+  checker.check(route === plan.route, where, `route differs from the approved dispatch_plan (${route} vs ${plan.route})`);
+  checker.check(NATIVE_ROUTES.includes(route), where, `a v2 dispatch goes only through a native route (got ${route})`);
   if (evidence.policy) {
     let latest = null;
     for (const record of evidence.policy.byKey.values()) {
-      if (record.record === "route-policy" && record.route === dispatch.route && ROUTE_STATES_CURRENT.includes(record.state)) latest = record;
+      if (record.record === "route-policy" && record.route === route && ROUTE_STATES_CURRENT.includes(record.state)) latest = record;
     }
     if (latest === null) {
-      checker.violation(where, `launch blocked: no available route-policy record for ${dispatch.route}`);
+      checker.violation(where, `launch blocked: no available route-policy record for ${route}`);
     } else if (latest.state !== "available") {
       checker.violation(where, `launch blocked: native route ${latest.route} unavailable (${latest.grounds})`);
     }
   }
-  const present = checker.checkBindingArgs(dispatch.args, where, "dispatch.args");
+  checker.checkBindingArgs(call.args, where, "call args");
   const selection = turnEntry.selection;
-  if (present && present.includes("model")) {
-    checker.check(selection.resolved_model !== null && dispatch.args.model === selection.resolved_model, where, `dispatch model differs from the approved resolution (${dispatch.args.model} vs ${selection.resolved_model})`);
-  } else if (present && present.includes("effort")) {
-    checker.check(turnEntry.effort !== null && dispatch.args.effort === turnEntry.effort, where, "dispatch effort differs from the turn's effort");
-  } else if (present && present.includes("resolution_ref")) {
+  if (call.harness === "cc") {
+    checker.check(selection.resolved_model !== null && call.args.model === selection.resolved_model, where, `dispatch model differs from the approved resolution (${call.args.model} vs ${selection.resolved_model})`);
+  } else {
     const planned = plannedHostRef(turnEntry);
-    if (planned !== undefined) checker.check(dispatch.args.resolution_ref === planned, where, "dispatch resolution_ref differs from the planned one");
+    if (planned !== undefined) checker.check(call.args.resolution_ref === planned, where, "dispatch resolution_ref differs from the planned one");
   }
-  const observed = dispatch.observed;
-  if (isObject(observed)) {
-    const extra = Object.keys(observed).filter((k) => !["policy_state", "model", "thinking", "revision"].includes(k));
-    if (extra.length > 0) checker.violation(where, `observed unlisted keys: ${extra.join(", ")}`);
-    if (typeof observed.model === "string" && selection.resolved_model !== null && observed.model !== selection.resolved_model) {
-      checker.violation(where, `observed model differs from the approved resolution (${observed.model} vs ${selection.resolved_model})`);
-    }
-    if (isObject(observed.thinking) && observed.thinking.state === "fixed" && isObject(selection.thinking) && selection.thinking.state === "fixed" && observed.thinking.value !== selection.thinking.value) {
-      checker.violation(where, `observed thinking differs from the approved fixed thinking (${observed.thinking.value} vs ${selection.thinking.value})`);
-    }
-  }
+  checker.stepSources(turnKey);
+  checker.dynamicSteps(turnKey);
+  checker.replacementSteps(turnKey);
   if (checker.violations.length > 0) {
     printViolations(checker);
     return 1;
   }
-  process.stdout.write(`OK dispatch-check turn=${dispatch.turn} route=${dispatch.route} checks=${checker.checks}\n`);
+  process.stdout.write(`OK dispatch-check turn=${turnKey} route=${route} checks=${checker.checks}\n`);
+  return 0;
+}
+
+function opAmendTodolist(args) {
+  const names = ["file", "input", "approvals", "resolutions", "policy"];
+  const { flags } = parseArguments(args, names);
+  for (const name of names) requireFlag(flags, name);
+  return require("./amend_todolist").apply(flags, {
+    readLedger, evidenceFromFlags, extractLedgerBlock,
+    audit(ledger, evidence) {
+      const checker = new Checker(ledger, evidence);
+      checker.runAudit();
+      if (checker.violations.length) {
+        printViolations(checker);
+        throw new Refusal("amend-todolist: ledger audit failed");
+      }
+    },
+  });
+}
+
+function opRemainingSteps(args) {
+  const { flags } = parseArguments(args, ["file", "key"]);
+  const key = requireFlag(flags, "key");
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  const refuse = (message) => { throw new Refusal(`remaining-steps: ${message}`); };
+  if (!/^[0-9]{2,}[a-z]+$/.test(key)) throw new UsageError(`remaining-steps: invalid decision turn key: ${key}`);
+  const ledger = readLedger(index);
+  ledger.index();
+  const plan = ledger.plans.length ? ledger.plans[ledger.plans.length - 1].entry.id : undefined;
+  if (plan === undefined) refuse("the ledger has no plan");
+  const run = path.dirname(index);
+  const tableName = `${plan}-task-sources.json`;
+  let table;
+  try {
+    table = JSON.parse(fs.readFileSync(path.join(run, tableName), "utf8"));
+  } catch (err) {
+    refuse(err && err.code === "ENOENT" ? `${tableName} is missing` : `cannot read ${tableName}`);
+  }
+  if (!isObject(table) || table.plan !== plan) refuse(`${tableName} does not name plan ${plan}`);
+  if (!Array.isArray(table.items) || table.items.length === 0 || !table.items.every((row) => isObject(row)
+    && Array.isArray(row.turns) && row.turns.every((turn) => typeof turn === "string"))) {
+    refuse(`${tableName} lacks turns`);
+  }
+  if (!table.items.every((row) => typeof row.text === "string" && row.text.trim() !== "")) {
+    refuse(`${tableName} has an item without text`);
+  }
+  const planned = new Set(ledger.turns.filter(({ entry }) => entry.plan === plan && entry.kind === "planned")
+    .map(({ entry }) => entry.key));
+  for (const row of table.items) {
+    for (const turn of row.turns) {
+      if (!planned.has(turn)) refuse(`${tableName} lists turn ${turn}, which is not a planned turn of plan ${plan}`);
+    }
+  }
+  const turnByKey = new Map(ledger.turns.map(({ entry }) => [entry.key, entry]));
+  const lineage = (turnKey) => {
+    const chain = [];
+    let current = turnByKey.get(turnKey);
+    while (current && !chain.includes(current.key)) {
+      chain.push(current.key);
+      current = current.inherits ? turnByKey.get(current.inherits) : undefined;
+    }
+    return chain;
+  };
+  const okFiles = new Map();
+  for (const { entry } of ledger.attempts) {
+    if (entry.effective_status !== "ok") continue;
+    for (const turnKey of lineage(entry.turn)) {
+      okFiles.set(turnKey, [...(okFiles.get(turnKey) || []), entry.file]);
+    }
+  }
+  const lines = [];
+  let listed = 0;
+  for (const row of table.items) {
+    const done = row.turns.filter((turn) => okFiles.has(turn));
+    if (row.turns.length > 0 && done.length === row.turns.length) continue;
+    listed += 1;
+    const [first, ...rest] = row.text.split("\n");
+    lines.push(`${listed}. ${first}`, ...rest);
+    if (done.length > 0) {
+      const files = done.flatMap((turn) => okFiles.get(turn));
+      if (!files.every((file) => typeof file === "string" && file !== "")) {
+        refuse(`an ok attempt of item ${row.item} records no deliverable file`);
+      }
+      lines.push(`   Already done: ${files.map((file) => file.split(/[\\/]/).pop()).join(", ")}`);
+    }
+  }
+  if (listed === 0) refuse(`no remaining step: every item of plan ${plan} has run`);
+  const target = path.join(run, `${key}-remaining.md`);
+  const content = `${lines.join("\n")}\n`;
+  try {
+    fs.writeFileSync(target, content, { flag: "wx" });
+  } catch (err) {
+    if (!(err && err.code === "EEXIST")) refuse(`cannot write ${path.basename(target)} (${(err && err.code) || "IO"})`);
+    let same = false;
+    try {
+      same = fs.lstatSync(target).isFile() && fs.readFileSync(target).equals(Buffer.from(content, "utf8"));
+    } catch {
+      same = false;
+    }
+    if (!same) refuse(`${path.basename(target)} already exists`);
+  }
+  process.stdout.write(`OK remaining-steps file=${target} items=${listed}\n`);
   return 0;
 }
 
 const USAGE = [
   `usage: node ${SCRIPT}.js validate --file <index.md|ledger.jsonl> [--approvals f] [--resolutions f] [--policy f]`,
   `       node ${SCRIPT}.js audit --file <...> [same evidence flags]`,
-  `       node ${SCRIPT}.js dispatch-check --file <...> --dispatch <call.json> [same evidence flags]`,
+  `       node ${SCRIPT}.js amend-todolist --file <index.md> --input <request.json> --approvals <f> --resolutions <f> --policy <f>`,
+  `       node ${SCRIPT}.js remaining-steps --file <index.md> --key <decision turn key>`,
+  `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [same evidence flags]`,
 ];
 
 runCli(SCRIPT, USAGE, function main(args) {
@@ -1183,6 +1446,8 @@ runCli(SCRIPT, USAGE, function main(args) {
   const rest = args.slice(1);
   if (operation === "validate") return opValidate(rest);
   if (operation === "audit") return opAudit(rest);
+  if (operation === "amend-todolist") return opAmendTodolist(rest);
+  if (operation === "remaining-steps") return opRemainingSteps(rest);
   if (operation === "dispatch-check") return opDispatchCheck(rest);
   throw new UsageError(`unknown operation: ${operation}`);
 });

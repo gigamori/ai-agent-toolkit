@@ -71,7 +71,7 @@ been exercised on a live host is under Residual risks.
 ### The subagent route
 
 - One `subagent` call per turn, single mode (`agent` and `task`), with
-  `nested: false`: generate the complete argument object using `references/turn-assembly.md` and pass it unchanged. `task` is the assembled prompt, the binding is the approved
+  `nested: false`: generate the complete argument object using `references/turn-assembly.md`, save it, run `dispatch-check` on the saved file (Execution step 2), and pass it unchanged. `task` is the assembled prompt, the binding is the approved
   `expectedResolution` (resolve with `delegation_contract`
   `{"operation":"resolve"}` — `agent`, exactly one `request.model` or
   `request.effort`, and `requiredEffort` — approve, then pass the returned
@@ -94,7 +94,7 @@ been exercised on a live host is under Residual risks.
 - This route has no stop observer, so an `aborted` attempt on it has an
   `UNCONFIRMED` stop and Execution step 4's restart gate refuses it:
   `needs-human`. The control line's outcome goes in the run index prose (above
-  the JSONL block); its `run=` id goes in the delegation record's `call_ref`.
+  the JSONL block); the delegation record's `call_ref` follows the `call_ref` rule of the Delegation contract (delegation records).
 
 ## P1 — Delegation (CLI route)
 
@@ -242,9 +242,9 @@ default; the maximum is `MAX_TIMEOUT_MS = 2_147_483_647`.
 
 | turn mode | `timeout` (seconds) |
 |---|---|
-| `survey` | 7200 |
-| `plan` | 4800 |
-| `execute` | 4800 |
+| `survey`, `auto-survey` | 7200 |
+| `plan`, `auto-plan` | 4800 |
+| `execute`, `auto-execute` | 4800 |
 | `debug` | 1800 |
 | `review-process` | 1800 |
 | `review-dev` | 3600 |

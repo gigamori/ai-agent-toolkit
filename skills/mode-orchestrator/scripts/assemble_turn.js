@@ -3,13 +3,20 @@
 
 const fs = require("fs");
 const path = require("path");
-const fragments = require("./prompt_fragments.json");
+const { EXIT_REFUSED, Refusal, UsageError } = require("./gate_util");
 
-const modes = new Set(["survey", "plan", "execute", "debug", "review-process", "review-dev", "review-doc"]);
+const EXIT_USAGE = 64;
+const EXIT_INTERNAL = 70;
+// Loaded in main() so that a load failure is reported as an internal error.
+let fragments;
+
+const modes = new Set(["survey", "plan", "execute", "auto-survey", "auto-plan", "auto-execute", "debug", "review-process", "review-dev", "review-doc"]);
 const kinds = new Set(["planned", "recovery-debug", "recovery-reexecute", "decision-turn", "decision-rerun"]);
 const control = /[\x00-\x1f\x7f\u2028\u2029]/u;
 const absolute = (p) => typeof p === "string" && !control.test(p) && (path.posix.isAbsolute(p) || path.win32.isAbsolute(p));
-function fail(message) { throw new Error(message); }
+// fail: the input JSON is wrong (exit 64). refuse: approved text is rejected (exit 1).
+function fail(message) { throw new UsageError(message); }
+function refuse(message) { throw new Refusal(message); }
 function text(value, name) {
   if (typeof value !== "string" || !value.trim()) fail(`${name}: expected non-empty string`);
   return value;
@@ -82,13 +89,18 @@ function checkBody(value, name) {
   const hit = bare && block ? (bare.index < block.index ? bare : block) : bare || block;
   if (hit) {
     const offset = hit.index + (hit === bare ? hit[1].length : 0);
-    fail(`${name}:${masked.slice(0, offset).split("\n").length}: ${hit === block ? "project rules block" : "bare project tag"}`);
+    refuse(`${name}:${masked.slice(0, offset).split("\n").length}: ${hit === block ? "project rules block" : "bare project tag"}`);
   }
 }
+const baseMode = (mode) => mode.replace(/^auto-/, "");
+
 function prompt(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) fail("input: expected object");
   const { mode, kind, role, task, part, inputs, project, deliverable, remaining, routedModelFork } = input;
   if (!modes.has(mode)) fail("mode: invalid autonomous mode");
+  const base = baseMode(mode);
+  const hasAsk = ["plan", "survey", "execute"].includes(base);
+  if (hasAsk && !["user", "model"].includes(input.taskSource)) fail("taskSource: expected user or model");
   if (!kinds.has(kind)) fail("kind: invalid turn kind");
   if (kind === "decision-turn" && mode !== "review-dev") fail("decision-turn requires review-dev");
   if (role != null && (typeof role !== "string" || !role.trim() || control.test(role))) fail("role: expected single line");
@@ -103,6 +115,7 @@ function prompt(input) {
   if (role) pieces.push(`role: ${role}`);
   pieces.push(`mode: ${mode}`, readMode(mode), readMode("_common"), `Task: ${task}`);
   if (part != null) pieces.push(`Part: ${part}`);
+  if (hasAsk) pieces.push(input.taskSource === "user" ? fragments.approvedTask : fragments.modelTask);
   if (inputs.length) pieces.push(`Context to read: ${inputs.join(", ")}`);
   if (project !== null) {
     if (!project || typeof project !== "object" || Array.isArray(project)) fail("project: expected resolved object or null");
@@ -121,26 +134,34 @@ function prompt(input) {
     pieces.push(lines.join("\n"));
   }
   pieces.push(`Write your deliverable to: ${deliverable}`);
-  if (mode === "execute") pieces.push("Note: editing target source is the task; writing this deliverable is your mode's own change-report.");
-  else if (mode === "debug") pieces.push("Note: writing this deliverable is your mode's own root-cause report plus a proposed minimal diff and a verification command; debug never applies the diff itself. NO write/edit applies to target/source code, not to this file.");
+  if (base === "execute") pieces.push("Note: editing target source is the task; writing this deliverable is your mode's own change-report.");
+  else if (base === "debug") pieces.push("Note: writing this deliverable is your mode's own root-cause report plus a proposed minimal diff and a verification command; debug never applies the diff itself. NO write/edit applies to target/source code, not to this file.");
   else pieces.push("Note: writing this deliverable is your mode's own output document; NO write/edit applies to editing target/source code under a fix/implement/edit demand, not to this file.");
   pieces.push("If you reach an irreversible or outward-facing effect (push / publish / delete / send outside this machine) and no rule in force permits it, do not perform it; return `blocked`.");
   if (kind === "decision-turn") {
     absolutePath(remaining, "remaining");
     pieces.push(fragments.decision.replaceAll("<remaining path>", () => remaining));
     if (routedModelFork === true) pieces.push("Every side of this fork is an instruction a model wrote; if it rests on one a human wrote, return needs-human.");
-  } else if (mode.startsWith("review-")) {
+  } else if (base.startsWith("review-")) {
     pieces.push("Any finding that leaves more than one acceptable option open must name exactly one recommended option, with the reason.");
   }
-  let reply = kind === "decision-turn" ? fragments.inserted : mode === "execute" ? fragments.execute : fragments.other;
+  if (mode === "execute") pieces.push(fragments.equivalentReadings);
+  if (hasAsk) pieces.push(fragments.askRouting);
+  let reply = kind === "decision-turn" ? fragments.inserted : base === "execute" ? fragments.execute : fragments.other;
   reply = reply.replace("<the `## Decision request` clause above, verbatim>", fragments.decisionRequest)
     .replace("<the placement rules above, verbatim>", fragments.placement);
   pieces.push(reply);
   return pieces.join("\n\n");
 }
 function main() {
+  fragments = require("./prompt_fragments.json");
   if (process.argv.length !== 3) fail("usage: node assemble_turn.js <input.json>");
-  const input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  let input;
+  try {
+    input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  } catch (error) {
+    fail(`cannot read input: ${error.code ?? "not valid JSON"}`);
+  }
   const task = prompt(input);
   let result;
   if (input.harness === "pi") {
@@ -159,7 +180,16 @@ function main() {
   } else fail("harness: expected pi or cc");
   process.stdout.write(JSON.stringify(result) + "\n");
 }
+const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
 try { main(); } catch (error) {
-  process.stderr.write(`assemble_turn: ${error.message}\n`);
-  process.exitCode = 1;
+  if (error instanceof UsageError) {
+    process.stderr.write(`assemble_turn: ${oneLine(error.message)}\n`);
+    process.exitCode = EXIT_USAGE;
+  } else if (error instanceof Refusal) {
+    process.stderr.write(`assemble_turn: ${oneLine(error.message)}\n`);
+    process.exitCode = EXIT_REFUSED;
+  } else {
+    process.stderr.write(`assemble_turn: internal error: ${oneLine(error && error.stack ? error.stack : error)}\n`);
+    process.exitCode = EXIT_INTERNAL;
+  }
 }

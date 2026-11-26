@@ -144,9 +144,9 @@ done
 
 if [ -z "$DEADLINE" ]; then
   case "$MODE" in
-    survey)         DEADLINE=$DEADLINE_SURVEY ;;
-    plan)           DEADLINE=$DEADLINE_PLAN ;;
-    execute)        DEADLINE=$DEADLINE_EXECUTE ;;
+    survey|auto-survey)   DEADLINE=$DEADLINE_SURVEY ;;
+    plan|auto-plan)       DEADLINE=$DEADLINE_PLAN ;;
+    execute|auto-execute) DEADLINE=$DEADLINE_EXECUTE ;;
     debug)          DEADLINE=$DEADLINE_DEBUG ;;
     review-process) DEADLINE=$DEADLINE_REVIEW_PROCESS ;;
     review-dev)     DEADLINE=$DEADLINE_REVIEW_DEV ;;

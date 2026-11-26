@@ -204,6 +204,14 @@ dead deletes it. Nothing links back to it and no check fails when it drifts.
   the exact range of a JavaScript number, so it has to travel as a string. Observed
   2026-10-02 on Windows; the number of trials and the tool versions were not recorded.
 
+On Git Bash, the `judge_gate_test.sh` case for an MSYS citation refused
+`/tmp/...` under the default temporary mount (94 of 95 cases passed). Setting
+`TMPDIR` to a drive-prefixed scratch directory (such as `/c/.../tmp/judge`)
+made the same case pass and the same suite report 95 of 95, with no judge-code
+changes. Observed 2026-11-26 by running the suite under both configurations.
+Use a drive-prefixed `TMPDIR` when checking that case; this does not establish
+support for paths under MSYS virtual mounts.
+
 ## Claude Code transcripts — how a permission denial is serialized
 
 - The current template family puts the phrase in the transcript line's `toolUseResult`

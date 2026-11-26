@@ -1,0 +1,616 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if command -v cygpath >/dev/null 2>&1; then
+  native() { cygpath -m "$1"; }
+else
+  native() { printf '%s' "$1"; }
+fi
+export MO_SOURCES_JS="$(native "$here/task_sources.js")"
+export MO_TASKFLOW_JS="$(native "$here/taskflow_pj.js")"
+node - <<'NODE'
+const { derive } = require(process.env.MO_SOURCES_JS);
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+
+const script = process.env.MO_SOURCES_JS;
+const taskflow = process.env.MO_TASKFLOW_JS;
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-sources-'));
+process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+
+let counter = 0;
+const workdir = () => {
+  const dir = path.join(root, `case${++counter}`);
+  fs.mkdirSync(dir);
+  return dir;
+};
+const lf = (...lines) => lines.join('\n') + '\n';
+const crlf = (text) => text.replace(/\n/g, '\r\n');
+const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+const slashed = (p) => p.split(path.sep).join('/');
+const rowsOf = (n) => Array.from({ length: n }, (_, i) => ({ mode: 'auto-execute', turns: [`0${i + 1}`] }));
+
+function stage(doc, { heading = 0, count = 1, rows, input } = {}) {
+  const dir = workdir();
+  const file = path.join(dir, 'source.md');
+  fs.writeFileSync(file, doc);
+  const base = {
+    plan: 'r0', approvalRef: 'ap1', origin: 'initial',
+    source: { kind: 'document', file, heading_line: heading }, items: rows ?? rowsOf(count),
+  };
+  return { dir, file, payload: input ? input(base) : base };
+}
+
+function execute(dir, payload, { cwd = dir, name = 'input.json', plan = 'r0' } = {}) {
+  const inputFile = path.join(dir, name);
+  fs.writeFileSync(inputFile, typeof payload === 'string' ? payload : JSON.stringify(payload));
+  const done = spawnSync(process.execPath, [script, inputFile], { cwd, encoding: 'utf8' });
+  return { status: done.status, out: done.stdout, err: done.stderr, dir, output: path.join(dir, `${plan}-task-sources.json`) };
+}
+
+const drive = (doc, options) => {
+  const staged = stage(doc, options);
+  return execute(staged.dir, staged.payload);
+};
+
+function call(args, dir = workdir()) {
+  const done = spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: 'utf8' });
+  return { status: done.status, out: done.stdout, err: done.stderr, dir, output: path.join(dir, 'r0-task-sources.json') };
+}
+
+const table = (res) => JSON.parse(fs.readFileSync(res.output, 'utf8'));
+
+function ok(res) {
+  assert.equal(res.status, 0, res.err);
+  assert.equal(res.err, '');
+  assert.equal(res.out, `OK task-sources plan=r0 items=${table(res).items.length} file=${slashed(res.output)}\n`);
+  return table(res);
+}
+
+function refuse(res, pattern) {
+  assert.equal(res.status, 1, res.out);
+  assert.equal(res.out, '');
+  assert.match(res.err, /^task_sources: [^\n]+\n$/);
+  assert.match(res.err, pattern);
+  assert.equal(fs.existsSync(res.output), false);
+}
+
+function reject(res, pattern) {
+  assert.equal(res.status, 64, res.out);
+  assert.equal(res.out, '');
+  assert.match(res.err, /^task_sources: [^\n]+\nusage: node task_sources\.js <plan-sources-input\.json>\n$/);
+  assert.match(res.err, pattern);
+  assert.equal(fs.existsSync(res.output), false);
+}
+
+const texts = (t) => t.items.map((row) => row.text);
+
+test('the two characters backslash and n stay two characters', () => {
+  const res = drive(lf('# Plan', '', '1. generate the fixture', '2. local-review\\n', '3. wrap up'), { count: 3 });
+  const t = ok(res);
+  assert.equal(t.items[1].text, 'local-review\\n', 'the source holds a backslash and an n, never U+000A');
+  assert.equal(t.items[1].text.includes('\n'), false);
+  assert.equal(fs.readFileSync(res.output, 'utf8').includes('"text":"local-review\\\\n"'), true);
+});
+
+test('the table has the specified shape and key order', () => {
+  const doc = lf('# Plan', '1. alpha', '2. beta');
+  const staged = stage(doc, { heading: 1, rows: [{ mode: 'auto-plan', turns: ['01'] }, { mode: 'auto-execute', turns: ['02', '03'] }] });
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.deepEqual(t, {
+    plan: 'r0',
+    source: { kind: 'document', file: staged.file, heading_line: 1, sha256: sha(doc) },
+    items: [
+      { item: 1, text: 'alpha', mode: 'auto-plan', turns: ['01'], source: 'user', evidence: { approvalRef: 'ap1' } },
+      { item: 2, text: 'beta', mode: 'auto-execute', turns: ['02', '03'], source: 'user', evidence: { approvalRef: 'ap1' } },
+    ],
+  });
+  assert.deepEqual(Object.keys(t), ['plan', 'source', 'items']);
+  assert.deepEqual(Object.keys(t.source), ['kind', 'file', 'heading_line', 'sha256']);
+  assert.deepEqual(Object.keys(t.items[0]), ['item', 'text', 'mode', 'turns', 'source', 'evidence']);
+});
+
+test('the table is written beside the input file whatever the working directory', () => {
+  const staged = stage(lf('# Plan', '1. alpha'), { heading: 1 });
+  const elsewhere = workdir();
+  const res = execute(staged.dir, staged.payload, { cwd: elsewhere });
+  ok(res);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+});
+
+test('a CRLF copy gives the same items and sha256 as the LF text', () => {
+  const doc = lf('# Plan', '1. one', '   continued with é', '2. two', '', '## Later', '3. three');
+  const a = ok(drive(doc, { heading: 1, count: 3 }));
+  const b = ok(drive(crlf(doc), { heading: 1, count: 3 }));
+  assert.deepEqual(b.items, a.items);
+  assert.equal(b.source.sha256, a.source.sha256);
+  assert.equal(a.source.sha256, sha(doc));
+  assert.equal(JSON.stringify(b).includes('\\r'), false);
+});
+
+test('non-ASCII text is kept byte for byte', () => {
+  const doc = lf('# 計画', '', '1. 日本語の手順 — café', '   続き 🚀 naïve', '2. 二番目');
+  const t = ok(drive(doc, { heading: 1, count: 2 }));
+  assert.deepEqual(texts(t), ['日本語の手順 — café\n   続き 🚀 naïve', '二番目']);
+  assert.equal(t.source.sha256, sha(doc));
+});
+
+test('indented and lazy continuation lines belong to the item, trailing blank lines do not', () => {
+  const doc = lf('# Plan', '', '1. (effort: pro) first', '   indented continuation', 'lazy continuation',
+    '    - nested bullet', '      deeper', '', '2. second', '', '- bullet at column zero', '', '  ', '\t');
+  const t = ok(drive(doc, { heading: 1, count: 2 }));
+  assert.deepEqual(texts(t), [
+    '(effort: pro) first\n   indented continuation\nlazy continuation\n    - nested bullet\n      deeper',
+    'second\n\n- bullet at column zero',
+  ]);
+});
+
+test('a fenced block holding a column-zero numbered line stays inside its item', () => {
+  const doc = lf('# Plan', '1. run it', '   ```sh', '2. fenced numbered line', '# fenced heading', '   ```',
+    '2. second', '~~~', '3. tilde fenced', '~~~', '3. third');
+  const t = ok(drive(doc, { heading: 1, count: 3 }));
+  assert.deepEqual(texts(t), [
+    'run it\n   ```sh\n2. fenced numbered line\n# fenced heading\n   ```',
+    'second\n~~~\n3. tilde fenced\n~~~',
+    'third',
+  ]);
+});
+
+test('a fence closes only on a fence at least as long as the opener', () => {
+  const doc = lf('# Plan', '1. a', '````', '```', '2. inside', '````', '2. b');
+  assert.deepEqual(texts(ok(drive(doc, { heading: 1, count: 2 }))), ['a\n````\n```\n2. inside\n````', 'b']);
+});
+
+test('a backtick opener with a backtick in its info string is not a fence', () => {
+  const doc = lf('# Plan', '1. a', '``` `x`', '2. b');
+  assert.deepEqual(texts(ok(drive(doc, { heading: 1, count: 2 }))), ['a\n``` `x`', 'b']);
+});
+
+test('an unclosed fence runs to the end of the file', () => {
+  const doc = lf('# Plan', '1. a', '```', '2. inside', '## Not a heading');
+  assert.deepEqual(texts(ok(drive(doc, { heading: 1, count: 1 }))), ['a\n```\n2. inside\n## Not a heading']);
+});
+
+const layered = lf('# Top', '', '## Plan', 'prose', '1. a', '2. b', '### Sub', '3. c', '', '## Next', '4. d', '', '# Other', '5. e');
+
+test('a lower-level heading inside the region continues the current item', () => {
+  const t = ok(drive(layered, { heading: 3, count: 3 }));
+  assert.deepEqual(texts(t), ['a', 'b\n### Sub', 'c']);
+});
+
+test('the region stops before the next heading of the same level', () => {
+  const t = ok(drive(layered, { heading: 3, count: 3 }));
+  assert.equal(t.source.sha256, sha(lf('## Plan', 'prose', '1. a', '2. b', '### Sub', '3. c', '')));
+});
+
+test('the region stops before a higher-level heading', () => {
+  const t = ok(drive(layered, { heading: 7, count: 1 }));
+  assert.deepEqual(texts(t), ['c']);
+  assert.equal(t.source.sha256, sha(lf('### Sub', '3. c', '')));
+  const second = ok(drive(layered, { heading: 10, count: 1 }));
+  assert.deepEqual(texts(second), ['d']);
+  assert.equal(second.source.sha256, sha(lf('## Next', '4. d', '')));
+});
+
+test('a top-level heading region runs through lower headings to the next top-level heading', () => {
+  const t = ok(drive(layered, { heading: 1, count: 4 }));
+  assert.deepEqual(texts(t), ['a', 'b\n### Sub', 'c\n\n## Next', 'd']);
+  assert.equal(t.source.sha256, sha(lf(...layered.split('\n').slice(0, 12))));
+});
+
+test('a region that reaches the end of the file runs to its last line', () => {
+  const t = ok(drive(layered, { heading: 13, count: 1 }));
+  assert.deepEqual(texts(t), ['e']);
+  assert.equal(t.source.sha256, sha(lf('# Other', '5. e')));
+});
+
+test('a file without a final newline hashes exactly as written', () => {
+  const doc = '# Plan\n1. a';
+  const t = ok(drive(doc, { heading: 1, count: 1 }));
+  assert.deepEqual(texts(t), ['a']);
+  assert.equal(t.source.sha256, sha(doc));
+});
+
+test('heading_line 0 takes the whole file and every heading continues an item', () => {
+  const t = ok(drive(layered, { heading: 0, count: 5 }));
+  assert.deepEqual(texts(t), ['a', 'b\n### Sub', 'c\n\n## Next', 'd\n\n# Other', 'e']);
+  assert.equal(t.source.sha256, sha(layered));
+  assert.equal(t.source.heading_line, 0);
+});
+
+test('prose before the first item is ignored', () => {
+  const t = ok(drive(lf('intro line', '', '- not numbered', '1. a'), { count: 1 }));
+  assert.deepEqual(texts(t), ['a']);
+});
+
+test('items are numbered by position whatever the written ordinals', () => {
+  const doc = lf('# Plan', '3. three', '7) seven', '1.\ttabbed', '10.   many spaces', '1.x not an item', '1. ', '2.', 'text');
+  const t = ok(drive(doc, { heading: 1, count: 4 }));
+  assert.deepEqual(t.items.map((row) => row.item), [1, 2, 3, 4], 'positions 1..N, not the written 3, 7, 1, 10');
+  assert.deepEqual(texts(t), ['three', 'seven', 'tabbed', 'many spaces\n1.x not an item\n1. \n2.\ntext']);
+});
+
+test('hash lines that are not ATX headings do not end the region', () => {
+  const doc = lf('## Plan', '1. a', '#nospace', '####### seven', '    # indented four', '2. b');
+  assert.deepEqual(texts(ok(drive(doc, { heading: 1, count: 2 }))), ['a\n#nospace\n####### seven\n    # indented four', 'b']);
+});
+
+test('a heading indented by up to three spaces ends the region', () => {
+  const doc = lf('## Plan', '1. a', '   # higher heading', '2. late');
+  const t = ok(drive(doc, { heading: 1, count: 1 }));
+  assert.deepEqual(texts(t), ['a']);
+  assert.equal(t.source.sha256, sha(lf('## Plan', '1. a')));
+});
+
+test('an input file with a UTF-8 byte order mark is read', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  ok(execute(staged.dir, '\uFEFF' + JSON.stringify(staged.payload)));
+});
+
+const stateCases = [
+  ['a heading_line on a line that is not a heading', lf('# Plan', '1. a', '2. b'), { heading: 2, count: 2 }, /heading_line 2 is not an ATX heading outside a code fence/],
+  ['a heading_line beyond the end of the file', lf('# Plan', '1. a'), { heading: 99, count: 1 }, /heading_line 99 is not an ATX heading/],
+  ['a heading_line on a heading-looking line inside a fence', lf('# Plan', '1. a', '```', '# in fence', '```'), { heading: 4, count: 1 }, /heading_line 4 is not an ATX heading outside a code fence/],
+  ['a heading_line on a fence delimiter line', lf('# Plan', '1. a', '```', '```'), { heading: 3, count: 1 }, /heading_line 3 is not an ATX heading/],
+  ['fewer item rows than the source holds', lf('# Plan', '1. a', '2. b'), { heading: 1, count: 1 }, /items has 1 entries but the source holds 2 numbered items/],
+  ['more item rows than the source holds', lf('# Plan', '1. a', '2. b'), { heading: 1, count: 3 }, /items has 3 entries but the source holds 2 numbered items/],
+  ['a source with no numbered item', lf('# Plan', 'just prose'), { heading: 1, count: 1 }, /items has 1 entries but the source holds 0 numbered items/],
+  ['a source file that does not exist', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, file: path.join(base.source.file, 'missing.md') } }) }, /cannot read source file/],
+];
+
+const shapeCases = [
+  ['a negative heading_line', lf('# Plan', '1. a'), { heading: -1, count: 1 }, /heading_line must be an integer of 0 or more/],
+  ['a fractional heading_line', lf('# Plan', '1. a'), { heading: 1.5, count: 1 }, /heading_line must be an integer/],
+  ['a string heading_line', lf('# Plan', '1. a'), { heading: '1', count: 1 }, /heading_line must be an integer/],
+  ['an input that is a JSON array', lf('# Plan', '1. a'), { heading: 1, input: () => '[]' }, /input must be a JSON object/],
+  ['an input that is JSON null', lf('# Plan', '1. a'), { heading: 1, input: () => 'null' }, /input must be a JSON object/],
+  ['an input that is a JSON string', lf('# Plan', '1. a'), { heading: 1, input: () => '"x"' }, /input must be a JSON object/],
+  ['an item shape error beside a source file that cannot be read', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, file: path.join(base.source.file, 'missing.md') }, items: [{ mode: '', turns: ['01'] }] }) }, /item 1 needs a non-empty mode string/],
+  ['an empty turns array', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute', turns: [] }] }, /item 1 needs a non-empty turns array/],
+  ['a missing turns array', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute' }] }, /item 1 needs a non-empty turns array/],
+  ['a non-string turn key', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute', turns: [1] }] }, /empty or non-string turn key/],
+  ['an empty turn key', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute', turns: ['01', ''] }] }, /empty or non-string turn key/],
+  ['a duplicate turn key inside one item', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute', turns: ['01', '01'] }] }, /item 1 repeats turn key 01/],
+  ['a turn key under two items', lf('# Plan', '1. a', '2. b'), { heading: 1, rows: [{ mode: 'auto-execute', turns: ['01'] }, { mode: 'auto-execute', turns: ['02', '01'] }] }, /turn key 01 appears under items 1 and 2/],
+  ['an empty mode', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: '', turns: ['01'] }] }, /item 1 needs a non-empty mode string/],
+  ['a non-string mode', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 3, turns: ['01'] }] }, /item 1 needs a non-empty mode string/],
+  ['a missing mode', lf('# Plan', '1. a'), { heading: 1, rows: [{ turns: ['01'] }] }, /item 1 needs a non-empty mode string/],
+  ['an empty items array', lf('# Plan', '1. a'), { heading: 1, rows: [] }, /items must be a non-empty array/],
+  ['an items value that is not an array', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, items: 'x' }) }, /items must be a non-empty array/],
+  ['a row that is not an object', lf('# Plan', '1. a'), { heading: 1, rows: ['x'] }, /item 1 must be an object/],
+  ['a text field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, text: 'a' }) }, /input field "text" is not accepted: the item text is taken from the source/],
+  ['a text field on an item row', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute', turns: ['01'], text: 'a' }] }, /item 1 field "text" is not accepted: the item text is taken from the source/],
+  ['a next field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, next: [{ item: 1, text: 'a' }] }) }, /input field "next" is not accepted/],
+  ['a prior field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, prior: {} }) }, /input field "prior" is not accepted/],
+  ['a remaining field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, remaining: [] }) }, /input field "remaining" is not accepted/],
+  ['an approvedItems field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, approvedItems: [1] }) }, /input field "approvedItems" is not accepted/],
+  ['the origin human', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, origin: 'human' }) }, /origin must be "initial": amendments go through delegation_plan.js amend-todolist/],
+  ['the origin model', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, origin: 'model' }) }, /origin must be "initial"/],
+  ['a missing origin', lf('# Plan', '1. a'), { heading: 1, input: ({ origin, ...rest }) => rest }, /origin must be "initial"/],
+  ['an unknown source kind', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, kind: 'url' } }) }, /unknown source kind "url"/],
+  ['a source that is not an object', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: 'x' }) }, /source must be an object/],
+  ['a relative source file', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, file: 'source.md' } }) }, /source file must be an absolute path/],
+  ['a missing heading_line on a document source', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { kind: 'document', file: base.source.file } }) }, /heading_line must be an integer/],
+  ['an unknown source field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, extra: 1 } }) }, /source has an unknown field "extra"/],
+  ['an unknown input field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, extra: 1 }) }, /input has an unknown field "extra"/],
+  ['an unknown item field', lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: 'auto-execute', turns: ['01'], item: 1 }] }, /item 1 has an unknown field "item"/],
+  ['a plan with a path separator', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, plan: '../r0' }) }, /plan must be a plain name/],
+  ['an empty approvalRef', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, approvalRef: ' ' }) }, /approvalRef must be a non-empty string/],
+];
+
+for (const [name, doc, options, pattern] of stateCases) {
+  test(`refuses ${name}`, () => refuse(drive(doc, options), pattern));
+}
+
+for (const [name, doc, options, pattern] of shapeCases) {
+  test(`rejects ${name}`, () => reject(drive(doc, options), pattern));
+}
+
+test('rejects an input that is not JSON', () => {
+  reject(execute(workdir(), '{not json'), /cannot read input: not valid JSON/);
+});
+
+test('rejects an empty input file', () => {
+  reject(execute(workdir(), ''), /cannot read input: not valid JSON/);
+});
+
+test('rejects an input file that does not exist', () => {
+  const dir = workdir();
+  const res = call([path.join(dir, 'absent.json')], dir);
+  reject(res, /cannot read input: ENOENT/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('rejects an input path that is a directory', () => {
+  const dir = workdir();
+  const folder = path.join(dir, 'folder.json');
+  fs.mkdirSync(folder);
+  reject(call([folder], dir), /cannot read input: EISDIR/);
+});
+
+test('rejects a call without any argument', () => {
+  reject(call([]), /wrong number of arguments/);
+});
+
+test('rejects a call with two arguments', () => {
+  const dir = workdir();
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const inputFile = path.join(staged.dir, 'input.json');
+  fs.writeFileSync(inputFile, JSON.stringify(staged.payload));
+  const res = call([inputFile, inputFile], dir);
+  reject(res, /wrong number of arguments/);
+  assert.deepEqual(fs.readdirSync(staged.dir).sort(), ['input.json', 'source.md']);
+});
+
+test('a rejected run leaves nothing but its input behind', () => {
+  const res = drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: '', turns: ['01'] }] });
+  assert.equal(res.status, 64);
+  assert.deepEqual(fs.readdirSync(res.dir).sort(), ['input.json', 'source.md']);
+});
+
+function inject(hookSource, staged = stage(lf('# Plan', '1. a'), { heading: 1 })) {
+  const hook = path.join(staged.dir, 'hook.js');
+  fs.writeFileSync(hook, hookSource);
+  const inputFile = path.join(staged.dir, 'input.json');
+  fs.writeFileSync(inputFile, JSON.stringify(staged.payload));
+  const done = spawnSync(process.execPath, ['--require', hook, script, inputFile], { cwd: staged.dir, encoding: 'utf8' });
+  return { status: done.status, out: done.stdout, err: done.stderr, dir: staged.dir, output: path.join(staged.dir, 'r0-task-sources.json') };
+}
+
+test('an unexpected exception exits as an internal error, not as a refusal or a usage error', () => {
+  const res = inject("require('node:crypto').createHash = () => { throw new TypeError('injected defect'); };\n");
+  assert.equal(res.status, 70, res.out);
+  assert.equal(res.out, '');
+  assert.match(res.err, /^task_sources: internal error: [^\n]*injected defect[^\n]*\n$/);
+  assert.equal(fs.existsSync(res.output), false);
+});
+
+test('refuses when the output file cannot be created', () => {
+  const res = inject("const fs = require('node:fs'); const open = fs.openSync; fs.openSync = (file, flags, ...rest) => { if (flags === 'wx') throw Object.assign(new Error('denied'), { code: 'EACCES' }); return open(file, flags, ...rest); };\n");
+  refuse(res, /^task_sources: cannot create output file: EACCES\n$/);
+});
+
+test('refuses when the output file cannot be written and leaves no table behind', () => {
+  const res = inject("require('node:fs').writeFileSync = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };\n");
+  refuse(res, /^task_sources: cannot write output file: ENOSPC\n$/);
+  assert.deepEqual(fs.readdirSync(res.dir).sort(), ['hook.js', 'input.json', 'source.md']);
+});
+
+test('a plan name with a path separator writes nothing outside the input directory', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, plan: '../r0' }) });
+  execute(staged.dir, staged.payload);
+  assert.equal(fs.existsSync(path.join(root, 'r0-task-sources.json')), false);
+});
+
+test('an existing output file is refused and left byte-identical', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const target = path.join(staged.dir, 'r0-task-sources.json');
+  const before = Buffer.from('keep me\r\n\u0000\u00e9');
+  fs.writeFileSync(target, before);
+  const res = execute(staged.dir, staged.payload);
+  assert.equal(res.status, 1);
+  assert.equal(res.out, '');
+  assert.match(res.err, /^task_sources: output file already exists: .*r0-task-sources\.json\n$/);
+  assert.equal(Buffer.compare(fs.readFileSync(target), before), 0);
+});
+
+test('a second run that would write the identical table succeeds and leaves the file untouched', () => {
+  const staged = stage(lf('# Plan', '1. a', '2. b'), { heading: 1, count: 2 });
+  const first = execute(staged.dir, staged.payload);
+  ok(first);
+  const aged = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(first.output, aged, aged);
+  const written = fs.readFileSync(first.output);
+  const mtime = fs.statSync(first.output).mtimeMs;
+  const second = execute(staged.dir, staged.payload);
+  ok(second);
+  assert.equal(second.out, first.out);
+  assert.equal(Buffer.compare(fs.readFileSync(first.output), written), 0);
+  assert.equal(fs.statSync(first.output).mtimeMs, mtime, 'the identical table is returned, never rewritten');
+  assert.deepEqual(fs.readdirSync(staged.dir).sort(), ['input.json', 'r0-task-sources.json', 'source.md']);
+});
+
+function refuseExisting(res) {
+  assert.equal(res.status, 1, res.out);
+  assert.equal(res.out, '');
+  assert.match(res.err, /^task_sources: output file already exists: .*r0-task-sources\.json\n$/);
+}
+
+test('a second run over a changed source document is refused and the table is unchanged', () => {
+  const staged = stage(lf('# Plan', '1. a', '2. b'), { heading: 1, count: 2 });
+  const first = execute(staged.dir, staged.payload);
+  ok(first);
+  const written = fs.readFileSync(first.output);
+  fs.writeFileSync(staged.file, lf('# Plan', '1. a', '2. changed'));
+  refuseExisting(execute(staged.dir, staged.payload));
+  assert.equal(Buffer.compare(fs.readFileSync(first.output), written), 0);
+});
+
+test('a second run with a different approval reference, mode or turn key is refused and the table is unchanged', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const first = execute(staged.dir, staged.payload);
+  ok(first);
+  const written = fs.readFileSync(first.output);
+  const variants = [
+    { ...staged.payload, approvalRef: 'ap2' },
+    { ...staged.payload, items: [{ mode: 'auto-plan', turns: ['01'] }] },
+    { ...staged.payload, items: [{ mode: 'auto-execute', turns: ['01', '01a'] }] },
+  ];
+  for (const variant of variants) {
+    refuseExisting(execute(staged.dir, variant));
+    assert.equal(Buffer.compare(fs.readFileSync(first.output), written), 0);
+  }
+});
+
+test('an existing file that differs from the table in any byte is refused and left as it was', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const first = execute(staged.dir, staged.payload);
+  ok(first);
+  const text = fs.readFileSync(first.output, 'utf8');
+  const variants = [
+    text.slice(0, -1),
+    text + '\n',
+    text.slice(0, -1) + '\r\n',
+    JSON.stringify(JSON.parse(text), null, 2) + '\n',
+    '\uFEFF' + text,
+    '',
+  ];
+  for (const variant of variants) {
+    fs.writeFileSync(first.output, variant);
+    refuseExisting(execute(staged.dir, staged.payload));
+    assert.equal(fs.readFileSync(first.output, 'utf8'), variant, JSON.stringify(variant));
+  }
+});
+
+test('a directory at the output path is refused and left in place', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const target = path.join(staged.dir, 'r0-task-sources.json');
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'x');
+  refuseExisting(execute(staged.dir, staged.payload));
+  assert.deepEqual(fs.readdirSync(target), ['keep.txt']);
+});
+
+test('a symbolic link at the output path is refused even when its target holds the identical table', (t) => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const first = execute(staged.dir, staged.payload);
+  ok(first);
+  const real = path.join(staged.dir, 'real.json');
+  fs.renameSync(first.output, real);
+  try {
+    fs.symlinkSync(real, first.output, 'file');
+  } catch (error) {
+    t.skip(`symbolic links are unavailable: ${error.code}`);
+    return;
+  }
+  refuseExisting(execute(staged.dir, staged.payload));
+  assert.equal(fs.lstatSync(first.output).isSymbolicLink(), true);
+});
+
+test('a second run is refused when the existing table cannot be read', () => {
+  const staged = stage(lf('# Plan', '1. a'), { heading: 1 });
+  const first = execute(staged.dir, staged.payload);
+  ok(first);
+  const written = fs.readFileSync(first.output);
+  const res = inject("const fs = require('node:fs'); const read = fs.readFileSync; fs.readFileSync = (file, ...rest) => { if (String(file).endsWith('-task-sources.json')) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return read(file, ...rest); };\n", staged);
+  refuseExisting(res);
+  assert.equal(Buffer.compare(fs.readFileSync(first.output), written), 0);
+});
+
+test('a refused run leaves no table behind', () => {
+  const res = drive(lf('# Plan', '1. a', '2. b'), { heading: 1, count: 1 });
+  assert.equal(res.status, 1);
+  assert.deepEqual(fs.readdirSync(res.dir).sort(), ['input.json', 'source.md']);
+});
+
+const sid = '0123456789ab';
+const stepsTask = lf('---', 'priority: HIGH', '---', '', '# Task', '', '## Goal', '', '1. not a step', '', '## Next Steps', '',
+  'Intro prose.', '', '- (effort: pro) first', '  continuation', '    - nested', '- local-review\\n', '* star', '2) numbered', '',
+  '### Sub', 'detail', '', '## Notes', '- not a step', '', '<!-- @log:begin -->',
+  `- 2026-11-10T10:00:00+09:00 [s:${sid}]: linked`, '<!-- @log:end -->');
+
+function flowRoot(text) {
+  const base = workdir();
+  fs.mkdirSync(path.join(base, '_projects', '_state'), { recursive: true });
+  const tasks = path.join(base, '_projects', 'p', 'tasks', '1_in_progress');
+  fs.mkdirSync(tasks, { recursive: true });
+  fs.writeFileSync(path.join(base, '_projects', 'p', 'index.md'), '');
+  fs.writeFileSync(path.join(tasks, '2026-11-10_t.md'), text);
+  const done = spawnSync(process.execPath, [taskflow, '--ws', base, '--next-steps', sid, 'p'], { encoding: 'utf8' });
+  return { base, done, tasks, report: done.status === 0 ? JSON.parse(done.stdout) : null };
+}
+
+function flowRun(file, count, extra = {}) {
+  const dir = workdir();
+  return execute(dir, {
+    plan: 'r0', approvalRef: 'ap1', origin: 'initial', source: { kind: 'taskflow-next-steps', file, ...extra }, items: rowsOf(count),
+  });
+}
+
+test('taskflow-next-steps gives the items and sha256 that taskflow_pj reports for the task file', () => {
+  const { report } = flowRoot(stepsTask);
+  assert.equal(report.items.length, 4);
+  assert.equal(report.items[1], 'local-review\\n');
+  const t = ok(flowRun(report.task, 4));
+  assert.deepEqual(texts(t), report.items);
+  assert.equal(t.source.sha256, report.sha256);
+  assert.deepEqual(t.source, { kind: 'taskflow-next-steps', file: report.task, heading_line: null, sha256: report.sha256 });
+  assert.deepEqual(t.items.map((row) => [row.item, row.mode, row.turns, row.source, row.evidence]),
+    rowsOf(4).map((row, i) => [i + 1, row.mode, row.turns, 'user', { approvalRef: 'ap1' }]));
+});
+
+test('a CRLF copy of a task file gives the same items and sha256 for taskflow-next-steps', () => {
+  const { report, tasks } = flowRoot(stepsTask);
+  const copy = path.join(tasks, 'crlf-copy.md');
+  fs.writeFileSync(copy, crlf(stepsTask));
+  const t = ok(flowRun(slashed(copy), 4));
+  assert.deepEqual(texts(t), report.items);
+  assert.equal(t.source.sha256, report.sha256);
+});
+
+test('taskflow-next-steps refuses a count that differs from the Next Steps items', () => {
+  const { report } = flowRoot(stepsTask);
+  refuse(flowRun(report.task, 3), /items has 3 entries but the source holds 4 numbered items/);
+});
+
+test('taskflow-next-steps refuses a task file without a Next Steps section', () => {
+  const { tasks } = flowRoot(stepsTask);
+  const bare = path.join(tasks, 'bare.md');
+  fs.writeFileSync(bare, lf('# Task', '', '## Goal', '', '1. a'));
+  refuse(flowRun(slashed(bare), 1), /no usable Next Steps \(no-next-steps\)/);
+});
+
+test('taskflow-next-steps refuses a Next Steps section without items', () => {
+  const { tasks } = flowRoot(stepsTask);
+  const empty = path.join(tasks, 'empty.md');
+  fs.writeFileSync(empty, lf('# Task', '', '## Next Steps', '', 'prose only'));
+  refuse(flowRun(slashed(empty), 1), /no usable Next Steps \(empty-next-steps\)/);
+});
+
+test('taskflow-next-steps refuses a task file that does not exist', () => {
+  const { tasks } = flowRoot(stepsTask);
+  refuse(flowRun(slashed(path.join(tasks, 'missing.md')), 1), /cannot read source file/);
+});
+
+test('taskflow-next-steps rejects a heading_line', () => {
+  const { report } = flowRoot(stepsTask);
+  reject(flowRun(report.task, 4, { heading_line: 0 }), /source has an unknown field "heading_line"/);
+});
+
+const y = { item: 1, text: 'Fixture after generator' };
+const x = { item: 2, text: 'New local fixture' };
+const start = { plan: 'r0', items: [{ ...y, source: 'user', evidence: { approvalRef: 'ap1' } }] };
+const first = derive({ plan: 'r1', approvalRef: 'ap2', origin: 'model', prior: start, remaining: [y], next: [y, x] });
+const modelTail = { plan: 'r2', approvalRef: 'ap3', origin: 'model', prior: first, remaining: [y, x] };
+
+test('two model amendments keep copied original user scope and copied new model scope distinct', () => {
+  const second = derive({ ...modelTail, next: [{ ...x, item: 1 }, { ...y, item: 2 }] });
+  assert.deepEqual(second.items.map(row => [row.source, row.evidence]), [
+    ['model', { plan: 'r1', item: 2 }], ['user', { plan: 'r1', item: 1 }],
+  ]);
+});
+
+test('duplicate text cannot multiply approval', () => {
+  const second = derive({ ...modelTail, next: [y, { ...y, item: 2 }] });
+  assert.deepEqual(second.items.map(row => row.source), ['model', 'model']);
+});
+
+test('missing or mismatched prior provenance stops before assembly', () => {
+  assert.throws(() => derive({ ...modelTail, next: [x], prior: undefined }), /missing or invalid prior plan/);
+  assert.throws(() => derive({ ...modelTail, next: [x], remaining: [{ ...y, text: 'mismatch' }] }), /does not match/);
+});
+
+test('a model cannot add an auto grant, model binding or project on a changed item', () => {
+  for (const row of [{ ...x, mode: 'auto-plan' }, { ...x, text: 'New (model: pinned)' }, { ...x, text: 'New (pj: work)' }]) {
+    assert.throws(() => derive({ ...modelTail, next: [row], remaining: [y] }), /unchanged, unique/);
+  }
+  const explicit = { ...x, mode: 'auto-plan', text: 'Use auto-plan for the local fixture' };
+  const human = derive({ ...modelTail, origin: 'human', next: [explicit], approvedItems: [2] });
+  assert.equal(human.items[0].source, 'user');
+});
+NODE

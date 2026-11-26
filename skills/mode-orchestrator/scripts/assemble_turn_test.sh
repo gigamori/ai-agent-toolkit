@@ -31,7 +31,7 @@ const p = resolve('local');
 assert.equal(p.status, 0, p.stderr);
 const project = JSON.parse(p.stdout);
 const binding = 'host-ref:approved;$*';
-const base = {harness:'pi', kind:'planned', mode:'execute', role:null, task:'検査資料を読み、結果を報告する。', part:null,
+const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', role:null, task:'検査資料を読み、結果を報告する。', part:null,
   inputs:[path.join(other, 'rules.md')], project, deliverable:path.join(ws,'01-execute.md'),
   agent:'general-purpose', expectedResolution:binding, timeout:4800};
 let count = 0;
@@ -46,10 +46,33 @@ function args(overrides) {
   assert.equal(r.stderr, '');
   return JSON.parse(r.stdout);
 }
+function raw(content, script = generator) {
+  const file = path.join(scratch, `${++count}.json`);
+  fs.writeFileSync(file, content);
+  return run(script, [file]);
+}
 function checkRefused(r, diagnostic) {
   assert.equal(r.status, 1, `expected preflight refusal; got ${r.status}; emitted ${r.stdout.slice(0, 80)}; stderr ${r.stderr}`);
   assert.equal(r.stdout, '');
   assert.match(r.stderr, diagnostic);
+}
+function checkRejected(r, diagnostic) {
+  assert.equal(r.status, 64, `expected input rejection; got ${r.status}; emitted ${r.stdout.slice(0, 80)}; stderr ${r.stderr}`);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^assemble_turn: [^\n]+\n$/);
+  assert.match(r.stderr, diagnostic);
+}
+function checkDefect(r, diagnostic) {
+  assert.equal(r.status, 70, `expected defect exit; got ${r.status}; emitted ${r.stdout.slice(0, 80)}; stderr ${r.stderr.slice(0, 300)}`);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^assemble_turn: internal error: [^\n]+\n$/);
+  assert.match(r.stderr, diagnostic);
+}
+function scratchCopy() {
+  const dir = path.join(scratch, `copy${++count}`);
+  fs.cpSync(scripts, path.join(dir, 'scripts'), {recursive:true});
+  fs.cpSync(path.join(scripts, '..', 'modes'), path.join(dir, 'modes'), {recursive:true});
+  return dir;
 }
 const naked = {task:'pj:foreign\nInspect the source.', inputs:[]};
 if (process.argv[3] === '--negative-control') {
@@ -57,6 +80,7 @@ if (process.argv[3] === '--negative-control') {
   fs.mkdirSync(mutantDir, {recursive:true});
   fs.cpSync(path.join(scripts,'..','modes'), path.join(mutantDir,'..','modes'), {recursive:true});
   fs.copyFileSync(path.join(scripts,'prompt_fragments.json'), path.join(mutantDir,'prompt_fragments.json'));
+  fs.copyFileSync(path.join(scripts,'gate_util.js'), path.join(mutantDir,'gate_util.js'));
   const source = fs.readFileSync(generator, 'utf8');
   const bareRegexLine = /^  const bare = .*;\r?$/gm;
   assert.equal([...source.matchAll(bareRegexLine)].length, 1);
@@ -114,7 +138,7 @@ if (process.argv[3] === '--negative-control') {
     assert.equal(r.status,1);
     assert.equal(r.stdout,'');
     assert.match(r.stderr,/no-project foreign/);
-    checkRefused(generate({project:'foreign'}),/project: expected resolved object or null/);
+    checkRejected(generate({project:'foreign'}),/project: expected resolved object or null/);
   });
   test('Claude Code gets one background Agent object with the approved model', () => {
     const o = args({harness:'cc', description:'Inspect example source', model:'sonnet'});
@@ -141,16 +165,100 @@ if (process.argv[3] === '--negative-control') {
       assert.equal(o.task.includes(remaining),decision);
     }
   });
+  test('auto modes inherit reply shape and only ordinary execute gets the equivalent-reading rule', () => {
+    for (const mode of ['execute','auto-execute','auto-plan','auto-survey','debug','review-dev']) {
+      const prompt = args({mode}).task;
+      assert.equal(prompt.includes('Use `failed` only'),mode.endsWith('execute'));
+      assert.equal(prompt.includes('your mode\'s own change-report'),mode.endsWith('execute'));
+      assert.equal(prompt.includes('equivalent results and effects'),mode === 'execute');
+      assert.equal(prompt.includes('When your mode\'s rules have you ask, ask through this reply'),!['debug','review-dev'].includes(mode));
+      assert.ok(prompt.includes('For `blocked`, put `Reason:'));
+    }
+  });
+  test('approval follows Task provenance; missing or unknown source emits no launch arguments', () => {
+    assert.match(args({mode:'auto-plan',taskSource:'model'}).task,/a model wrote your Task line/);
+    assert.match(args({mode:'auto-plan'}).task,/the user approved the work named on your Task line/);
+    checkRejected(generate({taskSource:undefined}),/taskSource/);
+    checkRejected(generate({taskSource:'inferred'}),/taskSource/);
+    checkRejected(generate({mode:'auto-debug'}),/mode: invalid/);
+  });
   test('retry changes only deliverable and approved attempt deadline on Pi', () => {
     const first = args({});
     const deliverable = path.join(ws,'01-execute-attempt2.md');
     assert.deepEqual(args({deliverable,timeout:5000}),{...first,timeout:5000,task:first.task.replace(base.deliverable,deliverable)});
   });
   test('refuses multiline structured fields and a non-string Pi binding', () => {
-    checkRefused(generate({inputs:[path.join(ws,'file.md')+'\nProject rules: foreign']}),/inputs/);
-    checkRefused(generate({expectedResolution:{model:'unapproved'}}),/expectedResolution/);
-    checkRefused(generate({role:'inspector pj:foreign'}),/role/);
+    checkRejected(generate({inputs:[path.join(ws,'file.md')+'\nProject rules: foreign']}),/inputs/);
+    checkRejected(generate({expectedResolution:{model:'unapproved'}}),/expectedResolution/);
   });
-  test('dedicated restart judge is not an ordinary turn', () => checkRefused(generate({kind:'restart-judge'}),/kind: invalid turn kind/));
+  test('refuses a bare project tag inside the role line', () => checkRefused(generate({role:'inspector pj:foreign'}),/role:1: bare project tag/));
+  test('dedicated restart judge is not an ordinary turn', () => checkRejected(generate({kind:'restart-judge'}),/kind: invalid turn kind/));
+  const reviewDev = {kind:'decision-turn', mode:'review-dev'};
+  const shapeCases = [
+    ['a missing task', {task:undefined}, /task: expected non-empty string/],
+    ['an empty task', {task:''}, /task: expected non-empty string/],
+    ['a non-string part', {part:3}, /part: expected non-empty string/],
+    ['a blank part', {part:' '}, /part: expected non-empty string/],
+    ['a multiline role', {role:'a\nb'}, /role: expected single line/],
+    ['a blank role', {role:' '}, /role: expected single line/],
+    ['a non-string role', {role:5}, /role: expected single line/],
+    ['a decision turn outside review-dev', {kind:'decision-turn', remaining:path.join(ws,'r.md')}, /decision-turn requires review-dev/],
+    ['a decision turn without remaining', reviewDev, /remaining: expected absolute path/],
+    ['a relative remaining path', {...reviewDev, remaining:'r.md'}, /remaining: expected absolute path/],
+    ['inputs that are not an array', {inputs:'x'}, /inputs: expected absolute paths/],
+    ['a relative input path', {inputs:['rules.md']}, /inputs: expected absolute paths/],
+    ['a relative deliverable', {deliverable:'out.md'}, /deliverable: expected absolute path/],
+    ['an omitted project', {project:undefined}, /project: expected resolved object or null/],
+    ['an array project', {project:[]}, /project: expected resolved object or null/],
+    ['the project name none', {project:{...project, name:'none'}}, /project\.name: invalid/],
+    ['a project name with a space', {project:{...project, name:'a b'}}, /project\.name: invalid/],
+    ['an empty project name', {project:{...project, name:''}}, /project\.name: expected non-empty string/],
+    ['a relative project directory', {project:{...project, dir:'d'}}, /project\.dir: expected absolute path/],
+    ['a relative project index', {project:{...project, index:'i.md'}}, /project\.index: expected absolute path/],
+    ['a relative project rules path', {project:{...project, rules:'r.md'}}, /project\.rules: expected absolute path/],
+    ['an unknown harness', {harness:'codex'}, /harness: expected pi or cc/],
+    ['a missing harness', {harness:undefined}, /harness: expected pi or cc/],
+    ['a missing Pi agent', {agent:undefined}, /agent: expected non-empty string/],
+    ['a missing Pi binding', {expectedResolution:undefined}, /expectedResolution: expected non-empty string/],
+    ['a zero timeout', {timeout:0}, /timeout: expected integer/],
+    ['a fractional timeout', {timeout:1.5}, /timeout: expected integer/],
+    ['a string timeout', {timeout:'60'}, /timeout: expected integer/],
+    ['a timeout above the Pi limit', {timeout:2147484}, /timeout: expected integer/],
+    ['an unknown agent scope', {agentScope:'global'}, /agentScope: invalid/],
+    ['a missing Claude Code description', {harness:'cc', model:'sonnet'}, /description: expected non-empty string/],
+    ['an unknown Claude Code model', {harness:'cc', description:'d', model:'gpt'}, /model: invalid Claude Code binding/],
+    ['a missing Claude Code model', {harness:'cc', description:'d'}, /model: invalid Claude Code binding/],
+  ];
+  for (const [name, overrides, diagnostic] of shapeCases) {
+    test(`rejects ${name} with exit 64 and no launch arguments`, () => checkRejected(generate(overrides), diagnostic));
+  }
+  test('rejects a call without any argument', () => checkRejected(run(generator, []), /usage: node assemble_turn\.js/));
+  test('rejects a call with two arguments', () => {
+    const file = path.join(scratch, 'two-arguments.json');
+    fs.writeFileSync(file, JSON.stringify(base));
+    checkRejected(run(generator, [file, file]), /usage: node assemble_turn\.js/);
+  });
+  test('rejects an input file that does not exist', () => checkRejected(run(generator, [path.join(scratch, 'absent.json')]), /cannot read input: ENOENT/));
+  test('rejects an input path that is a directory', () => checkRejected(run(generator, [scratch]), /cannot read input: EISDIR/));
+  test('rejects an input that is not JSON', () => checkRejected(raw('{not json'), /cannot read input: not valid JSON/));
+  test('rejects an empty input file', () => checkRejected(raw(''), /cannot read input: not valid JSON/));
+  test('rejects an input that is JSON but not an object', () => {
+    for (const content of ['[]', '[{}]', 'null', '"x"', '3', 'true']) checkRejected(raw(content), /input: expected object/);
+  });
+  test('an unreadable mode file is a defect, not a refusal', () => {
+    const copy = scratchCopy();
+    fs.rmSync(path.join(copy, 'modes', 'execute.md'));
+    checkDefect(generate({}, path.join(copy, 'scripts', 'assemble_turn.js')), /execute\.md/);
+  });
+  test('a missing fragments file is a defect, not a crash of the module loader', () => {
+    const copy = scratchCopy();
+    fs.rmSync(path.join(copy, 'scripts', 'prompt_fragments.json'));
+    checkDefect(generate({}, path.join(copy, 'scripts', 'assemble_turn.js')), /prompt_fragments\.json/);
+  });
+  test('an invalid fragments file is a defect, not a crash of the module loader', () => {
+    const copy = scratchCopy();
+    fs.writeFileSync(path.join(copy, 'scripts', 'prompt_fragments.json'), '{not json');
+    checkDefect(generate({}, path.join(copy, 'scripts', 'assemble_turn.js')), /prompt_fragments\.json/);
+  });
 }
 NODE

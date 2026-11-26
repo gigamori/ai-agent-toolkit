@@ -45,7 +45,7 @@ path/to/plan.md に mode-orchestrator を使って
 
 ## Mode
 
-**Autonomous**（subagent ターンとして実行）: `survey`, `plan`, `execute`, `debug`, `review-process`, `review-dev`, `review-doc`。エイリアス: `verify` → `debug`, `implement` → `execute`。
+**Autonomous**（subagent ターンとして実行）: `survey`, `plan`, `execute`, `debug`, `review-process`, `review-dev`, `review-doc`、および明示指定のみの `auto-plan`, `auto-survey`, `auto-execute`。エイリアス: `verify` → `debug`, `implement` → `execute`。
 
 **Interactive**（実行しない — ネイティブ実行の提案として提示）: `ask`, `discuss`, `brainstorm`, `organize`, `explain`。これらは autonomous subagent には提供できない、人間とのライブなやり取りを必要とする。
 
@@ -166,6 +166,8 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 ## Decision ループ
 
+ステップに `auto-plan`・`auto-survey`・`auto-execute` を明示すると、そのモードが許す範囲の判断を子に委任する。計画承認は Task 行に書いた作業（先行設計に沿った実装を含む）だけを対象とし、モデルが追加した作業や範囲外の変更は承認しない。`--decider` は子が実際に返した分岐だけに効く。停止時はステップと理由を本文に示し、子が理由を返さなければ未報告と明記する。延期を明示した裁定と有効な差し替え計画があれば、旧ステップを再実行せず差し替える。
+
 ターンは失敗ではなく**分岐**で止まることもある — 自分では解決してはいけない曖昧さ、優劣の付かない2つのアーキテクチャ、推奨を1つに絞れないレビュー所見。その受け皿が無ければ、そうしたターンの出口は `needs-human` しかなく、run 全体が終わる。
 
 このときターンは status `needs-decision` を返し、deliverable に **Decision request** を4フィールドで書く:
@@ -188,7 +190,7 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 挿入されたターンが裁定した場合、orchestrator は Work state と選択肢が列挙内かどうかを、そのターンの `adjudication:` 行から読む。あなたが裁定した場合は、request とあなたの回答から読む。挿入されたターンの `ok` の返答に、正しい形の `adjudication:` 行が無い、`tail=` が tail ファイルの有無と食い違う、または orchestrator が分岐の振り分けのために request 自体を読んでいた場合に、行の `work-state` が request の Work state と食い違う — このどれかなら、run は `needs-human` で停止し、どれに当たったかを述べる。推測はしない。
 
-決定が **amendment** を伴う場合、再生成されるのは**未実行部分の turn plan だけ**（完了済みターンは不変）で、改訂後の残りは改めて Step 0 ゲートを通す。元の plan は run index に残るので、承認した内容からの drift は常に見える。差し替えの元は2つのうちのどちらかになる: あなたの回答を載せた decision record の `## Amended todolist tail` 節、または、挿入されたターンが裁定し、その `adjudication:` 行が `tail=written` なら、そのターンの tail ファイル。orchestrator はそれをハッシュし、親を decision record またはその decision turn とする amendment を記録する。
+決定が **amendment** を伴う場合、再生成されるのは**未実行部分の turn plan だけ**（完了済みターンは不変）で、改訂後の残りは改めて Step 0 ゲートを通す。元の plan は run index に残るので、承認した内容からの drift は常に見える。差し替えの元は2つのうちのどちらかになる: あなたの回答を載せた decision record の `## Amended todolist tail` 節、または、挿入されたターンが裁定し、その `adjudication:` 行が `tail=written` なら、そのターンの tail ファイル。orchestrator は承認済みの tail を台帳ヘルパーに渡し、監査に通った場合だけ改訂を確定する。監査に失敗した場合は従来の計画と試行記録を保ち、延期されたターンも改訂候補のターンも委譲しない。
 
 新しい plan の承認は、誰が裁定したかに従う。あなたの回答がそのまま承認になる。挿入されたターンの tail には、置き換えられる plan の承認からの *derived* 承認が付き、新しい plan はその plan の contingency policy をそのまま引き継ぐので、そのターンは cap・許可するターン種別・ツール制約を広げられない。その tail の項目が `(model: …)` や `(pj: …)` を持てるのは、番号を除いて残りステップのファイルからそのまま写した項目に限る。モデルが書いた tail から新しい model・project の要求が生まれないようにするためで、そうでなければ run は `needs-human` で停止する。挿入された decision ターンによる amendment は **1 run につき 2 回まで**。次の 1 回は承認待ちで停止し、そのターンの deliverable のパスと tail のパスを示す。あなたが承認すれば、その amendment はあなたの plan として続き、無人では続けられない run は `needs-human` で終わる。あなた自身の回答による amendment は数えない。
 

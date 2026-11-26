@@ -76,7 +76,8 @@ which the role-mode hook would capture.
 ## Modes
 
 **Autonomous** (executed as a subagent turn): `survey`, `plan`, `execute`,
-`debug`, `review-process`, `review-dev`, `review-doc`. Aliases: `verify` → `debug`,
+`debug`, `review-process`, `review-dev`, `review-doc`, and explicit-only
+`auto-plan`, `auto-survey`, `auto-execute`. Aliases: `verify` → `debug`,
 `implement` → `execute`.
 
 **Interactive** (never executed — surfaced as a suggestion to run natively):
@@ -323,6 +324,14 @@ Failure report to diagnose.
 
 ## Decision loop
 
+Explicitly naming `auto-plan`, `auto-survey`, or `auto-execute` on a step lets
+that turn decide within the selected mode's delegation scope. The approved Task
+line covers exactly the work it names (including implementing an earlier design
+for it), not additional work; a model-written change does not confer approval.
+`--decider` applies only to forks the child actually sends back. A stop names the
+step and known reason, or says the child supplied none. Declining or deferring a
+step does not re-run it if an explicit, validated replacement plan can proceed.
+
 A turn can also stop on a **fork** rather than a failure: an ambiguity it is
 forbidden to resolve on its own, two architectures with no clear winner, a
 review finding with no single defensible recommendation. Without somewhere to
@@ -400,8 +409,10 @@ the drift from what you approved stays visible. The replacement comes from one
 of two places: the `## Amended todolist tail` section of the decision record
 that carries your answer, or, where an inserted turn decided and its
 `adjudication:` line reads `tail=written`, that turn's tail file. The
-orchestrator hashes it and records an amendment whose parent is your decision
-record or the decision turn.
+orchestrator passes the approved tail to the ledger helper, which publishes the
+replacement only after a full audit. If validation fails, the prior plan and
+attempts remain recorded, and neither the deferred turn nor the proposed tail
+is dispatched.
 
 The new plan's approval follows who decided. Your answer is its approval. An
 inserted turn's tail gets a *derived* approval from the approval of the plan it

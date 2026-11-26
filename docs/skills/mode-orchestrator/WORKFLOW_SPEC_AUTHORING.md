@@ -45,6 +45,10 @@ on its Task line, visible in the todolist itself, with no file input.
 
 ## Binding and precedence
 
+A workflow row can name `auto-plan`, `auto-survey`, or `auto-execute`. Sequence
+matching compares base modes (`auto-X` matches `X`); a row is not permission to
+infer an auto mode for a step. The designated step or invocation must name it.
+
 A numbered todolist step may carry at most one `(model: VALUE)`, one
 `(effort: basic|pro|ultra)`, one `(workflow-step: ID)`, and one `(pj: NAME|none)`
 (its taskflow project; see `USER_GUIDE.md`) anywhere on its first

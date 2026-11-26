@@ -195,12 +195,11 @@ directory, referenced by `*_ref` fields — never inlined into the index:
   new run writes no `permission` record. A recorded run may still carry
   `permission` records and the route states `permitted | unsupported |
   denied | unknown | allow | deny`: they are read, resolved by `policy_ref`
-  and not inspected. The dispatch input's `observed.policy_state` is likewise
-  read and not inspected, and so are `plan.digest`, `target_digest` and
+  and not inspected. So are `plan.digest`, `target_digest` and
   `snapshot_keys` in a recorded run; a new run writes none of them.
 - Route names: a new run writes `native-subagent` for the native route in
-  `dispatch_plan.route`, `delegation.route`, the dispatch input and its
-  `route-policy`. Recorded runs also used `native` and `subagent`; those three
+  `dispatch_plan.route`, `delegation.route`, the route `dispatch-check` derives
+  and its `route-policy`. Recorded runs also used `native` and `subagent`; those three
   are the native routes, and any other route — CLI, shell, anything else — is
   rejected on every turn, delegation and dispatch, whatever the policy record
   says. A delegation's `policy_ref` names a `route-policy` (or, in a recorded
@@ -223,6 +222,17 @@ vocabulary children return is unchanged.
 | `decision` | `key`, `parent`, `decider`, `file` — human adjudication only, as before |
 | `amendment` | `key`, `plan`, `replaces`, `after_turn`, `parent`, `cause`, `source_file`, `source_sha256`, `supersedes`, `replacements` |
 
+- `step`: for a planned turn, the number of its source item (an integer),
+  never the item's text, which stays in the plan's `<plan>-task-sources.json`.
+  `amend-todolist` writes it. `audit` compares it with that table when the
+  table sits beside the ledger: the turn must be listed under exactly that
+  item. `dispatch-check` makes the same comparisons for the turn it is about
+  to send, and for that turn only. For a replacement turn of a `todolist` amendment, an integer `step`
+  must also equal its `amendment_item`. The `step` of a dynamic turn
+  (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`)
+  is the `step` of its originating turn (its key without the suffix letters),
+  copied, never retyped from the todolist; `audit` compares an integer one with
+  it. A string `step` (earlier runs) is not checked, nor is a rebind turn's.
 - `selection`: `source` (`runtime` / `environment` / `skill`), `request`
   (original wording), `scope_ref` (origin and scope reference),
   `resolution_ref` (resolutions.jsonl key), `resolved_model`,
@@ -261,6 +271,15 @@ vocabulary children return is unchanged.
   is prose in the run index. A call that never started still appends its
   delegation record with the actual call evidence; `call_ref` names the start
   state and its classification grounds.
+- `call_ref` of a call that started on Pi contains exactly one `run=<id>`
+  token, `<id>` being the run id the host reported for that call; any other
+  characters in it are ignored by whoever reads it. A `call_ref` with no
+  `run=` token, or with two or more, cannot be matched to a call. A call that
+  never started carries its start state and classification grounds and no
+  `run=` token. Claude Code's `call_ref` is a reference to the call or its
+  transcript and keeps its own form. `audit` does not inspect `call_ref`: the
+  ledger holds no host record to compare it with, so a missing `run=` is
+  found only by an observer reading the host's own record.
 
 ## 6. Host result → run control
 
@@ -327,6 +346,19 @@ Started or start-unknown work is never re-read as unstarted. A successor plan
 that is not approved launches nothing. Re-planning never lifts a refusal at the
 call boundary — that stops the run.
 
+For adjudicated `todolist` amendments, commit the replacement plan only through
+`amend-todolist` (see `turn-assembly.md`). It derives `supersedes` and the ordered
+`{key, amendment_item}` objects from the proposed work and emits each item ID as
+the same string on its turn. Item text comes from the tail, and the unexecuted
+rows that new items may inherit provenance from come from the previous plan's
+source table; the caller supplies neither. It audits the full candidate against the three
+evidence files before publishing; rejection does not replace `index.md` and
+admits no dispatch. The audit also requires the replacement plan's approval to
+be a fresh record, used by no other plan, whose `event_ref` names the
+amendment's `parent` and `source_sha256`. Successful publication is not
+permission: run the usual per-turn and native launch checks afterward.
+Model/route rebinding is unchanged.
+
 Amendment lineage and loop lineage are separate fields: `amendment_ref` /
 `amendment_item` carry where a replacement came from; `parent` / `inherits`
 carry the loop relations of the work itself. A dynamic turn's `parent` is
@@ -335,7 +367,7 @@ never overwritten with an amendment key.
 A one-to-one model/route rebind's new turn carries `rebinds: <previous key>`
 (`rebinds: null` on first appearance). The chain is acyclic, stays within one
 kind and one work identity, and rejects branching concurrent successors or
-merges into different work. `kind`, mode/role, the step's own work text, the
+merges into different work. `kind`, mode/role, the `step` value, the
 loop relations (`parent` / `inherits`), and the continuation rules are kept.
 The replacement map is fixed for the whole tail first; a `parent` /
 `inherits` / `inputs` reference into the replaced tail is rewritten to the
@@ -370,18 +402,46 @@ turn>`.
 
 ## 8. What the helper checks — and what it cannot
 
-`scripts/delegation_plan.js` reads only the data named above. `validate`
+`scripts/delegation_plan.js` reads only the data named above; `audit` also
+reads the run directory's `<plan>-task-sources.json` files, read-only, when
+present. `validate`
 checks block structure, v2-only vocabulary, exact field sets (unlisted keys
 rejected), reference integrity, kind/lineage rules, budget ownership, approval
 bindings and the insertion-approval rules. `audit`
 adds the delegation/attempt conversion rules of §6, the report-contradiction
-stop, stale-plan handling and budget non-double-count. `validate` and `audit`
+stop, stale-plan handling, budget non-double-count and the `step` checks (a
+planned turn against the source table and its `amendment_item`, a dynamic turn
+against its originating turn); `dispatch-check` runs the same `step` checks for the
+turn it is checking. `validate` and `audit`
 run with the run's three evidence files: a rule whose evidence file is not
 provided is a violation naming the missing file, never a silent skip.
-`dispatch-check` checks one planned call against the approved resolution —
-binding shape, model/effort/resolution agreement, an optionally reported
-observed state, and it refuses a key an amendment has superseded or a turn
-sitting on a stale-plan attempt.
+`dispatch-check` checks one planned call against the approved resolution. It
+reads the call from the saved `assemble_turn.js` output
+(`--turn <key> --call <file>`) and derives the route and the binding from it
+(Pi: `expectedResolution` as `resolution_ref`; Claude Code: `model`), so it
+checks the arguments that are about to be sent. It checks binding shape and
+model / resolution agreement and route availability, refuses a key an
+amendment has superseded or a turn sitting on a stale-plan or blocked
+attempt, refuses a turn whose own `step` fails the `step` checks above, and
+refuses a `decision-turn` whose `<key>-remaining.md` is not in the run
+directory. For a rebound `decision-turn` the file is the one of the first turn
+of its `rebinds` chain: a rebind is not a new insertion and keeps the work, so
+it has no remaining file of its own. It runs immediately before every
+attempt's native call.
+
+Exit codes of `amend-todolist`, `remaining-steps`, `dispatch-check`,
+`task_sources.js` and `assemble_turn.js`: `64` means nothing was evaluated — the command line, or a
+file the caller wrote for this call (request, input, call), is missing,
+unreadable, not JSON or has wrong fields — and the caller may correct that
+file and run again; `1` means the helper read run state (ledger, evidence,
+source table, source document, tail) or the approved text it was given and
+refused (`assemble_turn.js` refuses a bare project tag in a task), or a
+publish failed, and the run stops; `70` is a defect and the run stops.
+`task_sources.js` and `remaining-steps` never overwrite a file they
+wrote: run again with unchanged state they find the same bytes and report OK;
+any other existing file is a refusal. Existing content of a ledger, source
+table, evidence file, tail or source document is never changed by hand; the
+parent only appends the records this contract asks for.
 
 It proves the integrity of the data it is given. It does not prove: that a
 policy record reflects the host's real policy; that an approval event
