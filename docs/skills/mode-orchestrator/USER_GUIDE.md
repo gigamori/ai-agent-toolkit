@@ -536,7 +536,10 @@ in the todolist. To add a spec for another task type, see
 
 - **`dev`** (`workflows/dev.md`), for development / implementation work
   (investigate → design → review → build → name the class → test → review →
-  sync docs).
+  sync docs). Its Defect-fix clauses — a regression test that fails before the
+  fix and passes after, whose pre-fix failure the review re-derives — reach a
+  turn only when the todolist copies them into the text of a step that fixes a
+  defect.
 - **`research`** (`workflows/research.md`), for evidence-led research on a
   bounded question (method → gather → validate → reason → draft → challenge,
   with an optional second round for gaps the first one found). It also carries

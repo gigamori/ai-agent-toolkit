@@ -28,6 +28,67 @@ Development / implementation work: investigate → design → build → name the
 `docs-sync-judgement` pins `ultra` because cross-doc consistency and EN/JA
 equivalence are judgement-heavy.
 
+## Defect-fix clauses
+
+Whoever writes the todolist copies each block verbatim into the text of the
+matching step when that step fixes a defect; a step that fixes none carries none.
+The orchestrator never adds a clause to a step it was given, so a turn receives a
+clause only on its Task line.
+
+### implement
+
+```
+Defect fix — regression test:
+- A test already failing on this defect is the regression test; leave it
+  unchanged. Otherwise add one test for the defect path to the existing
+  harness: no new framework, no wider coverage.
+- Before you first edit or create each non-test file, copy an existing one to
+  a folder beside your deliverable or list a created one; name the folder and
+  any created files in your change-report. Run the test before editing and
+  after the fix; record each command, exit code and deciding line. The pre-fix
+  failure must be the defect's own assertion, not a load, import or setup
+  error; it is expected, not a failed check, and only a post-fix check can
+  make this turn `failed`. If your inputs show this fix was already attempted
+  (a re-run; uncommitted changes alone do not show it), do not revert that
+  attempt or save it as a pre-fix copy; say the pre-fix run was not repeated.
+- Skip the test only when (1) no harness exists and adding one was not asked
+  for, (2) the path needs external services, credentials, live UI or
+  hardware unavailable here, or (3) verifying would cost far more than the
+  change risks. If you skip it, or a bounded attempt cannot make it fail
+  before the fix (then do not add it), record why, what you tried or verified
+  instead, and what stays UNVERIFIED; if you never observed the defect, label
+  the cause "inference (not reproduced)". Neither is grounds for
+  `needs-human`: continue.
+```
+
+### implementation-review
+
+```
+Defect fix — re-derive the red: in a plain copy beside your deliverable (not
+a git worktree), holding what the regression test needs from the current
+working tree — earlier steps' uncommitted changes included; HEAD is not the
+pre-fix state — put back the pre-fix files and remove the created files the
+implement change-report names, keep the test as it stands now, and run it.
+Send its output to a file; read only the exit code and the deciding line.
+Never revert or switch the working tree; leave the copy in place. Report as
+findings: the test passes there; it fails there only by a load, import or
+setup error, not the defect's own assertion; or there is no regression test
+for a reason other than (1) no harness, (2) unavailable external
+dependencies, (3) disproportionate cost, or a recorded attempt that could
+not make it fail. If no pre-fix copy is named, or the copy cannot be built
+or run, say so and mark the red UNVERIFIED.
+```
+
+### remediate
+
+```
+Defect fix: if the implement change-report records a regression test, run it
+again after your change; it must pass. If you changed the test, also
+re-derive its red against the pre-fix files the implement change-report
+names, in a plain copy beside your deliverable, never in the working tree,
+and record both.
+```
+
 ## Failure policy
 
 - Recovery cycle cap: 2 per originating execute turn.
@@ -38,3 +99,4 @@ equivalence are judgement-heavy.
 - A `review-dev` finding needs a following `execute` remediation turn.
 - Class disposition is unconditional and names sites; it does not bulk-fix them.
 - Docs judgement and application stay separate; pin `ultra` only when a specific step needs it.
+- In a defect fix, name the `implement` step among the inputs of its `implementation-review` and `remediate` steps: their Defect-fix clauses read its change-report.

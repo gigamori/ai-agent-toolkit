@@ -245,7 +245,7 @@ inferred effort を使う。明示 model と effort は常に binding より優�
 
 本スキルは spec を 2 つ同梱する。`--workflow=<name>` または todolist 内での名指しで有効化する。別のタスク種別の spec を追加するには `WORKFLOW_SPEC_AUTHORING.md` を参照。
 
-- **`dev`**（`workflows/dev.md`）: 開発／実装作業向け（調査 → 設計 → レビュー → 実装 → クラス名指し → テスト → レビュー → docs 同期）。
+- **`dev`**（`workflows/dev.md`）: 開発／実装作業向け（調査 → 設計 → レビュー → 実装 → クラス名指し → テスト → レビュー → docs 同期）。欠陥修正用の文面（`Defect-fix clauses` 節。修正前に失敗し修正後に通る回帰テストと、review による修正前の失敗の再確認）も持つが、それがターンに届くのは todolist が欠陥を直す step の本文に写したときだけ。
 - **`research`**（`workflows/research.md`）: 範囲の定まった問いに対する証拠ベースの調査向け（method → gather → validate → reason → draft → challenge。1 回目で見つかった欠落を埋める 2 回目は任意）。ターン向けの証拠・範囲の方針も持つが、それがターンに届くのは todolist が spec ファイルをそのターンの入力として渡したときだけ。
 
 ## run ディレクトリと成果物

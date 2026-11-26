@@ -32,11 +32,16 @@ classification or an explicit bound pin.
 A spec may carry sections beyond the four above that a turn must follow, as
 `research` does with its Turn policy. The orchestrator reads a spec only for its
 sequence, effort pins and failure-policy caps, and never injects spec text into a
-turn's prompt. Such a section therefore reaches a turn only when the todolist
+turn's prompt. Such a section therefore reaches a turn as spec text only when the todolist
 passes the spec file, or an artifact holding the section, to that turn as an
 input. A spec that relies on this says so in its Authoring guidance, and has
 each todolist step name its step id in its text so the turn knows which sections
 apply to it.
+
+A short clause meant for particular steps can instead be copied: the spec holds
+it verbatim, and the todolist author copies it into the text of each step it
+applies to, as `dev` does with its Defect-fix clauses. It then reaches the turn
+on its Task line, visible in the todolist itself, with no file input.
 
 ## Binding and precedence
 
