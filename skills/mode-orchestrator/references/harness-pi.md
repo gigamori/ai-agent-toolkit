@@ -46,7 +46,8 @@ Once per run, before the first delegation, call the read-only
 `delegation_contract` tool with `{"operation":"observe"}`. It returns the
 native route's `available|unavailable` with a reason string (delegation disabled by
 configuration, profile invalid, tool absent), the constraints it enforces,
-and the per-effort setting states. `unavailable` is `blocked` before any
+the per-effort setting states, and on current builds `requestFields`.
+`unavailable` is `blocked` before any
 delegation, quoting the reason. No permission is read or computed: whether
 a `tool_call` handler (taskflow's, for one) is registered, or an extension
 failed to load, decides nothing — a refusal is decided per call at the
@@ -62,20 +63,46 @@ worse than before). The CLI entry of any answer is ignored. A tool being
 present is never itself a ground, and no live agent is launched to
 discover any of this.
 
-Effort, tool restriction and working directory decide nothing here: this skill
-passes none of them for a turn on either route. Record the route and the
-reason in the run index prose (above the JSONL block), at the first delegation and again whenever a later turn
-takes the other route. How far the subagent route under this contract has
-been exercised on a live host is under Residual risks.
+Route selection does not choose effort, tools, or cwd. Record the route and
+reason in the run index prose (above the JSONL block). How far the subagent
+route under this contract has been exercised on a live host is under Residual
+risks.
+
+### Resolve model and thinking before approval
+
+Choose the source under the Delegation contract, then build `request` for
+`delegation_contract` `resolve`:
+
+| Model source | Runtime thinking present | No runtime thinking |
+|---|---|---|
+| runtime | `{model, thinking}` | `{model}` (host-inherited) |
+| environment (`configured`) | `{effort, thinking}` | `{effort}` (candidate thinking) |
+| skill | `{model, thinking}` | `{model, thinking}` from the chosen profile row, or `{model}` if its thinking cell is `-` |
+
+For any request containing `thinking`, first require the run's `observe`
+result to include `thinking` in `requestFields`. Otherwise stop planning as
+`blocked`: `host build predates request.thinking; update it`. This applies
+to both runtime and skill requests. A thinking request needs the explicit
+model channel. Use the host's `blocked`, `invalid` or `unavailable` reason
+if resolution fails; do not clamp the level or retry without thinking.
+
+On `resolved`, check that `binding.thinking.policy` is `fixed` and
+`binding.thinking.level` equals the requested level whenever `request`
+contains `thinking`. A missing or mismatched binding is `blocked` before
+approval, even if the host returned a reference. Use the checked binding
+and the opaque returned `resolutionRef` in the plan. For example, a configured
+`basic` profile and `(thinking: high)` send `{effort: "basic", thinking:
+"high"}`; do not select a candidate model yourself.
 
 ### The subagent route
 
 - One `subagent` call per turn, single mode (`agent` and `task`), with
   `nested: false`: generate the complete argument object using `references/turn-assembly.md`, save it, run `dispatch-check` on the saved file (Execution step 2), and pass it unchanged. `task` is the assembled prompt, the binding is the approved
   `expectedResolution` (resolve with `delegation_contract`
-  `{"operation":"resolve"}` — `agent`, exactly one `request.model` or
-  `request.effort`, and `requiredEffort` — approve, then pass the returned
-  `resolutionRef` and omit `model`/`effort`; give the call the same `agent` and
+  `{"operation":"resolve"}` — `agent`, `request` as above and
+  `requiredEffort` when classified — approve, then pass the returned
+  `resolutionRef` alone as the selection; no `model`, `effort` or `thinking`
+  on `subagent`. Give the call the same `agent` and
   `agentScope` as the resolve), and the top-level `timeout` is the turn's value from P2's table,
   counted from the call. A build without the published contract has no pinning field, and
   the run has already stopped at Route selection: a call is never made with an
@@ -331,9 +358,9 @@ the session path in the run index.
    `issue`, so launch the judge in the very next call, through the subagent
    route ("The subagent route" above): one `subagent` call whose `task` is the
    already-written launch message (the content of `<S>-judge-launch-prompt.md`),
-   binding the `ultra` policy class's model — resolved and approved before
-   `issue` under the delegation contract's source priority, the profile row
-   being the default — by passing the approved `resolutionRef` as
+   binding the `ultra` policy class's model and thinking — resolved and
+   approved before `issue` under the same source and realization rules above,
+   the profile row being the default — by passing the approved `resolutionRef` as
    `expectedResolution`, with `timeout` the printed timeout. Never the CLI. If
    the model resolution, approval or launch preparation is not complete before
    `issue`, do not issue: stop. No file-writing call is placed between `issue`
@@ -391,9 +418,10 @@ availability, not permission.
 
 ## Residual risks specific to this harness
 
-- Capabilities are not checked before the first call. A shortfall surfaces at
-  that call, after the plan was approved, and a host that does not enforce
-  recursion suppression or disabled skills lets the child recurse or load them.
+- The call's own behavior is not checked before the first call. A shortfall
+  in enforcement of recursion suppression or skill disablement surfaces only
+  at or after launch. The planning-time thinking capability check above is
+  separate.
 - `timeout` kills a legitimately slow turn exactly as hard as a hung one; there
   is no `STALL`-style middle ground. Size generously per mode.
 - Both recursion layers live on the same command line; a delegation written

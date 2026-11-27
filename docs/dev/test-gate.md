@@ -56,6 +56,7 @@ bash skills/mode-orchestrator/scripts/stop_observe_test.sh
 bash skills/mode-orchestrator/scripts/judge_gate_test.sh
 bash skills/mode-orchestrator/scripts/delegation_plan_test.sh
 bash skills/mode-orchestrator/scripts/taskflow_pj_test.sh
+bash skills/mode-orchestrator/scripts/task_sources_test.sh
 bash skills/mode-orchestrator/scripts/assemble_turn_test.sh
 ```
 
@@ -64,8 +65,9 @@ bash skills/mode-orchestrator/scripts/assemble_turn_test.sh
 its content — bound models are freely editable — via one-edge mutation
 controls on the title line, blank-line positions, the exact header and
 divider, exactly three effort rows in order `basic`/`pro`/`ultra`, exactly
-four columns, each CC/Pi cell being a single bare token, the absence of an
-unsupported field, and the no-fallback rule being present and terminal. A
+five columns, each CC/Pi model cell being a single bare token, each `Pi thinking`
+cell being one supported level or `-` (including controls for an empty cell and
+unknown level), the absence of an unsupported field, and the no-fallback rule being present and terminal. A
 CC/Pi cell swap and a wrong-but-well-formed model name in a cell are both
 unpinnable once cell values are freely bound; that class is abandoned, not
 replaced, and is covered by review only.

@@ -5,7 +5,7 @@ execution spec is `SKILL.md` under `skills/mode-orchestrator/` (not here).
 
 | Doc | Audience | Purpose |
 |---|---|---|
-| [USER_GUIDE.md](USER_GUIDE.md) | End users | How to use the skill: flags, modes, effort/model selection, explicit workflow-step binding, optional taskflow project context, canonical index JSONL, failure loop, decision loop (`needs-decision` and `--decider`), turn watchdog and its thresholds, workflow specs, artifacts. |
+| [USER_GUIDE.md](USER_GUIDE.md) | End users | How to use the skill: flags, modes, effort, model and thinking selection, explicit workflow-step binding, optional taskflow project context, canonical index JSONL, failure loop, decision loop (`needs-decision` and `--decider`), turn watchdog and its thresholds, workflow specs, artifacts. |
 | [USER_GUIDE_ja.md](USER_GUIDE_ja.md) | End users (JA) | Japanese version of the user guide. |
 | [WORKFLOW_SPEC_AUTHORING.md](WORKFLOW_SPEC_AUTHORING.md) | Spec authors | How to author a `workflows/<name>.md` spec: required sections, optional turn-facing policy, explicit workflow-step binding, effort precedence, and adding a task type. |
 | [AUTHORING_CONTRACT.md](AUTHORING_CONTRACT.md) | Skill maintainers | Dual-harness (Claude Code / Pi) integrity obligations, execution-profile and external adaptive-audit gates, relationship to xml-wf (including the restart gate the two skills align), the Pi CLI launch contract (this skill's alone), `modes/` propagation pointer, the optional taskflow project dependency and the reasons for its prompt conditions, and how to actually pin the skill version when measuring a prompt change on Pi. |
@@ -15,8 +15,8 @@ Runtime files (read during execution) live inside the skill dir:
 `references/` (harness-specific delegation and time-bound mechanics — `SKILL.md`
 Step -1 resolves Claude Code vs. Pi and reads `harness-cc.md` or
 `harness-pi.md` accordingly), `scripts/watchdog.sh` (Claude Code only —
-started per turn to bound it in wall-clock time; Pi uses the `bash` tool's
-native `timeout` instead, see `references/harness-pi.md`), and
+started per turn to bound it in wall-clock time; Pi uses a native `subagent` call's
+`timeout` instead, see `references/harness-pi.md`), and
 `scripts/deny_scan.sh` (Claude Code only — run after each turn's status line,
 and again inside the restart gate for an aborted attempt, to detect permission
 denials the turn did not report; Pi publishes no scannable denial evidence, so no

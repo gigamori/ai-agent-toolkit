@@ -30,7 +30,7 @@ validate_profile() {
   for index in "${!lines[@]}"; do
     line="${lines[$index]}"
     lower=${line,,}
-    if [[ "$lower" == *provider* || "$lower" == *vendor* || "$lower" == *thinking* || "$lower" == *candidate* ]]; then
+    if [[ "$lower" == *provider* || "$lower" == *vendor* || "$lower" == *candidate* ]]; then
       fail "profile contains an unsupported field"
     fi
     if [[ "$lower" == *fallback* && "$line" != 'No cross-effort fallback.' ]]; then
@@ -47,20 +47,23 @@ validate_profile() {
   (( ${#table_rows[@]} == 5 )) || fail "table must contain a header, divider, and exactly three effort rows"
   [[ "${lines[0]:-}" == '# Execution profiles' ]] || fail "profile title is invalid"
   [[ -z "${lines[1]:-}" && -z "${lines[7]:-}" ]] || fail "profile spacing is invalid"
-  [[ "${lines[2]:-}" == '| effort | use | CC | Pi |' ]] || fail "header must be exactly effort, use, CC, Pi"
-  [[ "${lines[3]:-}" == '|---|---|---|---|' ]] || fail "table divider is invalid"
+  [[ "${lines[2]:-}" == '| effort | use | CC | Pi | Pi thinking |' ]] || fail "header must be exactly effort, use, CC, Pi, Pi thinking"
+  [[ "${lines[3]:-}" == '|---|---|---|---|---|' ]] || fail "table divider is invalid"
   [[ "${lines[4]:-}" == '| basic |'* ]] || fail "effort rows must appear in order basic, pro, ultra"
   [[ "${lines[5]:-}" == '| pro |'* ]] || fail "effort rows must appear in order basic, pro, ultra"
   [[ "${lines[6]:-}" == '| ultra |'* ]] || fail "effort rows must appear in order basic, pro, ultra"
 
-  local idx nf cc pi
+  local idx nf cc pi thinking
   for idx in 4 5 6; do
     nf=$(awk -F'|' '{print NF}' <<< "${lines[$idx]}")
-    (( nf == 6 )) || fail "each effort row must have exactly four columns"
+    (( nf == 7 )) && [[ "${lines[$idx]}" == *'|' ]] || fail "each effort row must have exactly five columns"
     cc=$(awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $4); print $4}' <<< "${lines[$idx]}")
     pi=$(awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $5); print $5}' <<< "${lines[$idx]}")
     check_bare_token "$cc"
     check_bare_token "$pi"
+    thinking=$(awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $6); print $6}' <<< "${lines[$idx]}")
+    [[ -n "$thinking" ]] || fail "Pi thinking cell must not be empty"
+    [[ "$thinking" =~ ^(off|minimal|low|medium|high|xhigh|max|-)$ ]] || fail "Pi thinking cell must be a supported level or -"
   done
 
   (( fallback_index >= 0 )) || fail "profile must contain the required no-fallback rule"
@@ -98,8 +101,12 @@ sed '8s/^$/NOTE/' "$file" > "$candidate"
 expect_rejection "blank spacing before fallback" "profile spacing is invalid" "$candidate"
 
 candidate="$tmp/header-reorder.md"
-sed 's/| effort | use | CC | Pi |/| effort | use | Pi | CC |/' "$file" > "$candidate"
-expect_rejection "header reorder" "header must be exactly effort, use, CC, Pi" "$candidate"
+sed '3s/.*/| effort | use | Pi | CC | Pi thinking |/' "$file" > "$candidate"
+expect_rejection "header reorder" "header must be exactly effort, use, CC, Pi, Pi thinking" "$candidate"
+
+candidate="$tmp/legacy-header.md"
+sed '3s/.*/| effort | use | CC | Pi |/' "$file" > "$candidate"
+expect_rejection "legacy four-column header" "header must be exactly effort, use, CC, Pi, Pi thinking" "$candidate"
 
 candidate="$tmp/divider-invalid.md"
 sed '4s/.*/|----|---|---|---|/' "$file" > "$candidate"
@@ -119,7 +126,11 @@ expect_rejection "row order" "effort rows must appear in order basic, pro, ultra
 
 candidate="$tmp/extra-column.md"
 sed '7s/|$/| extra |/' "$file" > "$candidate"
-expect_rejection "extra column" "each effort row must have exactly four columns" "$candidate"
+expect_rejection "extra column" "each effort row must have exactly five columns" "$candidate"
+
+candidate="$tmp/no-terminal-pipe.md"
+sed '7s/|$/extra/' "$file" > "$candidate"
+expect_rejection "missing closing pipe" "each effort row must have exactly five columns" "$candidate"
 
 candidate="$tmp/candidate-list.md"
 sed '5s/haiku/haiku, sonnet/' "$file" > "$candidate"
@@ -129,9 +140,22 @@ candidate="$tmp/provider-field.md"
 sed 's/| effort | use | CC | Pi |/| effort | use | CC | Pi | provider |/' "$file" > "$candidate"
 expect_rejection "provider field" "profile contains an unsupported field" "$candidate"
 
-candidate="$tmp/thinking-field.md"
-sed 's/| effort | use | CC | Pi |/| effort | use | CC | Pi | thinking |/' "$file" > "$candidate"
-expect_rejection "thinking field" "profile contains an unsupported field" "$candidate"
+for level in off minimal low medium high xhigh max -; do
+  candidate="$tmp/valid-thinking.md"
+  sed "5s/|[^|]*|$/| $level |/" "$file" > "$candidate"
+  validate_profile "$candidate"
+  printf 'passed positive control: Pi thinking %s\n' "$level"
+done
+
+for level in inherit ultra HIGH 'low high'; do
+  candidate="$tmp/invalid-thinking.md"
+  sed "5s/|[^|]*|$/| $level |/" "$file" > "$candidate"
+  expect_rejection "invalid Pi thinking $level" "Pi thinking cell must be a supported level or -" "$candidate"
+done
+
+candidate="$tmp/empty-thinking.md"
+sed '5s/|[^|]*|$/| |/' "$file" > "$candidate"
+expect_rejection "empty Pi thinking cell" "Pi thinking cell must not be empty" "$candidate"
 
 candidate="$tmp/missing-no-fallback.md"
 sed '$d' "$file" > "$candidate"

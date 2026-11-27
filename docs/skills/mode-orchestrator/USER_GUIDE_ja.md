@@ -36,7 +36,7 @@ path/to/plan.md に mode-orchestrator を使って
 | フラグ | 効果 |
 |---|---|
 | _(なし)_ | turn plan を提示し、実行前に承認を待つ。 |
-| `--auto` | 承認ゲートを飛ばし、plan が確定済みの内容について全ターンを承認なしで実行する。実行時に新たに導出した model 解決（自然言語・略称・別名・接頭辞・系列）は利用者の明示承認が必要 — headless では開始前に停止して解決内容を見せる。 |
+| `--auto` | 承認ゲートを飛ばし、plan が確定済みの内容について全ターンを承認なしで実行する。実行時に新たに導出した model・thinking の解決（自然言語・略称・別名・接頭辞・系列）は利用者の明示承認が必要 — headless では開始前に停止して解決内容を見せる。 |
 | `--roles` / `--roles=always` | 各ターンに適合する role を推論して付与する。デフォルト: role は推論しないが、todolist に明示された role は honor する。 |
 | `--workflow=<name>` | workflow spec（`workflows/<name>.md`）をタスク種別のガイダンスとして読み込む。todolist 内で spec 名を宣言しても同様に honor される。デフォルト: spec なし — todolist の指定どおりに実行。 |
 | `--decider=llm` | `needs-decision` の分岐を挿入されたターンに裁定させる。デフォルトは `human` — run はステップ境界で止まり、質問を提示する。ただしモデルが書いた指示どうしの分岐は、どちらの値でも挿入されたターンが裁定する。後述の decision ループを参照。 |
@@ -51,7 +51,7 @@ path/to/plan.md に mode-orchestrator を使って
 
 mode は hybrid で決定: ステップが mode を名指ししていれば honor、なければステップ内容から適合 mode を推論する。
 
-## ターンごとの effort と model
+## ターンごとの effort・model・thinking
 
 `references/execution-profiles.md` は `basic`、`pro`、`ultra` を harness ごとの
 model へ対応付ける。これは必須の skill 既定 binding であり、3つの model 要求元の
@@ -62,10 +62,10 @@ orchestrator はどのターンを委譲する前にも、その経路が利用�
 呼出し時の拒否は事後に分類する（`blocked`）。
 
 番号付き todolist の各ステップには、ordinal の後の最初の物理行のどこかに
-`(model: VALUE)` を最大1つ、`(effort: basic|pro|ultra)` を最大1つ、
+`(model: VALUE)`、`(effort: basic|pro|ultra)`、`(thinking: LEVEL)` を各最大1つ、
 `(workflow-step: ID)` を最大1つ、`(pj: NAME|none)` を最大1つ（後述の
 「taskflow プロジェクト対応（任意）」を参照）置ける。継続行は task text である。空の値、
-重複キー、不正な effort、active workflow に無い ID、active workflow 内の重複 ID、
+重複キー、不正な effort または thinking level、active workflow に無い ID、active workflow 内の重複 ID、
 または解決できない project は、承認または delegation の前に
 run を `blocked` にする。認識された metadata は残りの instruction を分類する前に除去し、
 そのステップから分割された全ターンへコピーする。分割した責務ごとに異なる明示値が必要なら、
@@ -96,10 +96,25 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 
 `--auto` なしで応答者がいない run は、plan の提示で終わる。
 
-`--auto` の下では、使われる全 model 解決が指定内容との exact match である間だけ、
-plan はターンごとの確認なしで走る。実行時に自然言語・略称・別名・接頭辞・系列から
-新たに解決した model は、適用範囲と解決先の明示的承認を常に必要とする — headless なら
-run は開始前に停止し、解決内容を見せる。
+### thinking の指定
+
+Pi では起動時に run 全体・effort 別・ステップ別の thinking を指定できる。
+番号付きステップなら `(thinking: high)` のように書く。値は `off`、`minimal`、`low`、
+`medium`、`high`、`xhigh`、`max`。`basic`、`pro`、`ultra` は `(effort: …)` に書く。
+起動時の直接指定は文書の metadata に優先する。計画には model と別に thinking の値、
+出所、元の文言、適用範囲が出る。固定値の出所は台帳の `selection.thinking` に残る。
+
+thinking 未指定時、実行時指定の model は親から継承し、環境設定の model は選ばれた候補の
+thinking を使う。skill の `Pi thinking` 既定値は `basic`=`medium`、`pro`=`high`、
+`ultra`=`xhigh` で、同じ行の skill model が選ばれた場合だけ適用する。セルが `-` なら親から
+継承する。thinking 要求（`-` でない skill セルを含む）には `request.thinking` 対応の Pi と
+explicit model channel が必要。古いホストや非対応の level は、黙って継承や値の丸めをせず
+計画段階で停止する。Claude Code は Pi 列を使わず、Agent 呼出しで thinking を指定できない
+ため、実行時の thinking 要求があれば承認前に `blocked` にする。
+
+`--auto` でも model と thinking の両方が exact match でなければ実行しない。起動時の
+「深く考えて」などの自然言語や model の略称・別名・接頭辞・系列は、解決先と適用範囲を
+明示承認する必要がある。headless なら開始前に `needs-human` で停止し、解決内容を見せる。
 
 ## taskflow プロジェクト対応（任意）
 
@@ -192,7 +207,7 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 決定が **amendment** を伴う場合、再生成されるのは**未実行部分の turn plan だけ**（完了済みターンは不変）で、改訂後の残りは改めて Step 0 ゲートを通す。元の plan は run index に残るので、承認した内容からの drift は常に見える。差し替えの元は2つのうちのどちらかになる: あなたの回答を載せた decision record の `## Amended todolist tail` 節、または、挿入されたターンが裁定し、その `adjudication:` 行が `tail=written` なら、そのターンの tail ファイル。orchestrator は承認済みの tail を台帳ヘルパーに渡し、監査に通った場合だけ改訂を確定する。監査に失敗した場合は従来の計画と試行記録を保ち、延期されたターンも改訂候補のターンも委譲しない。
 
-新しい plan の承認は、誰が裁定したかに従う。あなたの回答がそのまま承認になる。挿入されたターンの tail には、置き換えられる plan の承認からの *derived* 承認が付き、新しい plan はその plan の contingency policy をそのまま引き継ぐので、そのターンは cap・許可するターン種別・ツール制約を広げられない。その tail の項目が `(model: …)` や `(pj: …)` を持てるのは、番号を除いて残りステップのファイルからそのまま写した項目に限る。モデルが書いた tail から新しい model・project の要求が生まれないようにするためで、そうでなければ run は `needs-human` で停止する。挿入された decision ターンによる amendment は **1 run につき 2 回まで**。次の 1 回は承認待ちで停止し、そのターンの deliverable のパスと tail のパスを示す。あなたが承認すれば、その amendment はあなたの plan として続き、無人では続けられない run は `needs-human` で終わる。あなた自身の回答による amendment は数えない。
+新しい plan の承認は、誰が裁定したかに従う。あなたの回答がそのまま承認になる。挿入されたターンの tail には、置き換えられる plan の承認からの *derived* 承認が付き、新しい plan はその plan の contingency policy をそのまま引き継ぐので、そのターンは cap・許可するターン種別・ツール制約を広げられない。その tail の項目が `(model: …)`、`(thinking: …)`、`(pj: …)` を持てるのは、番号を除いて残りステップのファイルからそのまま写した項目に限る。モデルが書いた tail から新しい model・thinking・project の要求が生まれないようにするためで、そうでなければ run は `needs-human` で停止する。挿入された decision ターンによる amendment は **1 run につき 2 回まで**。次の 1 回は承認待ちで停止し、そのターンの deliverable のパスと tail のパスを示す。あなたが承認すれば、その amendment はあなたの plan として続き、無人では続けられない run は `needs-human` で終わる。あなた自身の回答による amendment は数えない。
 
 ターンごとの **decision 上限**は 2 回の挿入（workflow spec で上書き可）。数えるのは**挿入されたターン**で、`--decider=llm` ではすべてのフォーク、`human` では挿入ターンに回されたフォークが対象になる — あなたが裁定するフォークは何も挿入せず、上限も存在しない（同じターンが3つ目・4つ目のフォークを持ってきても、そのつど提示される）。上限の目的は無人の run が堂々巡りで裁定し続けるのを止めることであり、毎回あなたの回答を要する run はそもそも堂々巡りできない。ここに上限を置いても安全は増えず、正当な3つ目のフォークが「上限到達」で返ってくるだけになる。上限に達したら `blocked` ではなく `needs-human` で停止する — 2回裁定しても収束しないのは判断過負荷であり、欠けているのは能力ではなくあなたの判断だから。decision 上限とリカバリのサイクル上限は**別々に**数え、どちらも接尾辞列を所有する起点ターンが持つ。**その列に加わるターンは、再実行であれ挿入された debug ターンであれ挿入された decision ターンであれ、すべて起点の残量から使う**（自分用の上限を新たに持たない）。そうでないと、ターンを1つ挿入するだけで毎回新しい上限が湧いてしまう。3つ目の数え方として、ターン単位ではなく run 単位で、挿入された decision ターンによる amendment を数える（上記）。これは前の2つとは別に数える。
 

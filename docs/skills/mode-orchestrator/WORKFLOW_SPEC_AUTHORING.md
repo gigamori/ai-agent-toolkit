@@ -50,10 +50,11 @@ matching compares base modes (`auto-X` matches `X`); a row is not permission to
 infer an auto mode for a step. The designated step or invocation must name it.
 
 A numbered todolist step may carry at most one `(model: VALUE)`, one
-`(effort: basic|pro|ultra)`, one `(workflow-step: ID)`, and one `(pj: NAME|none)`
+`(effort: basic|pro|ultra)`, one `(thinking: LEVEL)`, one `(workflow-step: ID)`,
+and one `(pj: NAME|none)`
 (its taskflow project; see `USER_GUIDE.md`) anywhere on its first
 physical line after the ordinal. Metadata on continuation lines is ordinary task
-text. Empty values, duplicate keys, invalid effort, an ID absent from the
+text. Empty values, duplicate keys, invalid effort or thinking level, an ID absent from the
 active workflow, duplicate workflow row IDs, and a project that cannot be
 resolved are setup faults. Recognized metadata is removed before the
 instruction is classified and applies to every turn split from that numbered step.
@@ -72,6 +73,10 @@ position, matching mode, and semantic similarity never create a binding.
    default, `references/execution-profiles.md`, which resolves a selected
    effort to the exact harness model. A resolved model makes the turn's
    effort `null`.
+5. Thinking is independent of effort and not a workflow-spec field. Use
+   `(thinking: LEVEL)` on a numbered step for a Pi runtime request, and
+   separate numbered steps when explicit levels differ. See `USER_GUIDE.md`
+   for levels and host requirements.
 
 A missing or malformed profile, missing harness cell, or
 invalid workflow pin is `blocked`. It never uses a harness default or an effort

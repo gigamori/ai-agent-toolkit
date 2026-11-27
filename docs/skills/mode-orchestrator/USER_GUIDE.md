@@ -65,7 +65,7 @@ Nothing to do for an ordinary interactive run.
 | Flag | Effect |
 |---|---|
 | _(none)_ | Present the turn plan and wait for your approval before executing. |
-| `--auto` | Skip the approval gate; run all turns without per-plan confirmation — for what the plan already pins. A model resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. |
+| `--auto` | Skip the approval gate; run all turns without per-plan confirmation — for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. |
 | `--roles` / `--roles=always` | Infer and attach a fitting role to every turn. Default: no inferred roles, but a role explicitly stated in the todolist is honored. |
 | `--workflow=<name>` | Load a workflow spec (`workflows/<name>.md`) as task-type guidance. A spec name declared inside the todolist is honored the same way. Default: no spec — run exactly as the todolist dictates. |
 | `--decider=llm` | Delegate `needs-decision` forks to an inserted turn that decides. Default `human` — the run pauses at the step boundary and shows you the question, except a fork between instructions a model wrote, which an inserted turn decides under either value. See the decision loop below. |
@@ -87,7 +87,7 @@ exchange an autonomous subagent cannot provide.
 Mode is chosen hybrid: if a step names a mode it is honored; otherwise the fitting
 mode is inferred from the step's content.
 
-## Per-turn effort and model
+## Per-turn effort, model, and thinking
 
 `references/execution-profiles.md` maps `basic`, `pro`, and `ultra` to one model
 per harness. It is the mandatory skill-default binding — the last of three
@@ -101,10 +101,11 @@ more authority than the parent because the route carries the host's guards
 into it, and a refusal at a call is classified afterwards (`blocked`).
 
 A numbered todolist step may carry at most one `(model: VALUE)`, one
-`(effort: basic|pro|ultra)`, one `(workflow-step: ID)`, and one `(pj: NAME|none)`
+`(effort: basic|pro|ultra)`, one `(thinking: LEVEL)`, one `(workflow-step: ID)`,
+and one `(pj: NAME|none)`
 (see "Taskflow project context (optional)" below) anywhere on its first
 physical line after the ordinal. Continuation lines are task text. Empty values,
-duplicate keys, an invalid effort, an ID absent from the active workflow block,
+duplicate keys, an invalid effort or thinking level, an ID absent from the active workflow block,
 a duplicate active workflow ID, or a project that cannot be resolved block the
 run before approval or delegation. Recognized metadata is removed before the
 remaining instruction is classified, and copied to every turn split from that step.
@@ -139,11 +140,31 @@ and a broken profile is never hidden by a higher source.
 
 Without `--auto`, a run with nobody to answer ends at the presented plan.
 
-Under `--auto`, the plan runs without per-turn confirmation only while every
-model resolution it uses is an exact match of what you specified. A model
-resolved at run time from natural language, an abbreviation, an alias, a
-prefix, or a series always needs your explicit approval of scope and target —
-headless, the run stops before starting and shows you the resolution.
+### Requesting thinking
+
+On Pi, set thinking for the whole run, a given effort, or a given step in the
+launch prompt. For a numbered step, use metadata such as `(thinking: high)`.
+Levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, not
+`basic`, `pro`, or `ultra` (those belong in `(effort: …)`). A direct launch
+request outranks document metadata. The plan shows the level, source, original
+wording and scope independently of the model. Fixed thinking provenance is
+recorded in the turn's `selection.thinking`.
+
+Without a thinking request, a runtime-selected model inherits the parent's
+thinking; an environment-selected model uses its configured candidate's
+thinking. The skill's Pi cells default to `medium`, `high`, `xhigh` for
+`basic`, `pro`, `ultra` respectively, only when the matching skill model is
+used. A `-` in that cell means inherit from the parent. A thinking request
+(including a non-`-` skill cell) requires a Pi host that publishes
+`request.thinking` and has the explicit model channel configured. An older
+host or an unsupported level blocks planning rather than silently inheriting
+or clamping. Claude Code ignores the Pi column and blocks any runtime thinking
+request before approval: its Agent call cannot set thinking per call.
+
+Under `--auto`, both model and thinking resolutions must qualify as exact.
+Interpretation (e.g. “think deeply” at launch, or a model alias, abbreviation,
+prefix or series) always needs explicit approval of scope and target. Headless,
+that run stops `needs-human` before starting and shows you the resolution.
 
 ## Taskflow project context (optional)
 
@@ -418,7 +439,7 @@ The new plan's approval follows who decided. Your answer is its approval. An
 inserted turn's tail gets a *derived* approval from the approval of the plan it
 replaces, and the new plan keeps that plan's contingency policy, so the turn
 cannot widen a cap, an allowed turn kind or a tool constraint. An item in its tail may carry
-`(model: …)` or `(pj: …)` only if it was copied unchanged, apart from its
+`(model: …)`, `(thinking: …)`, or `(pj: …)` only if it was copied unchanged, apart from its
 number, from the remaining-steps file, so a model's tail cannot start a new
 model or project requirement; otherwise the run stops as `needs-human`. At most
 **2** amendments from inserted decision turns are made per run. The next one

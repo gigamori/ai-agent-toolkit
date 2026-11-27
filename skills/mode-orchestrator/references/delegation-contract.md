@@ -95,14 +95,38 @@ skill default**.
   counts as this source only when the environment publishes it as an explicit
   selection rule that can be pre-resolved.
 - `skill` — `references/execution-profiles.md`, the mandatory default. Its
-  shape (basic/pro/ultra, CC/Pi columns, single tokens, no cross-effort
-  fallback) does not change. A malformed profile is `blocked`; a higher
-  source never hides a broken profile.
+  rows are `basic` / `pro` / `ultra`, with one bare model token in each of
+  `CC` and `Pi`. Each `Pi thinking` cell is one level from §2.1 or `-` (no
+  request). A malformed profile is `blocked`; a higher source never hides a
+  broken profile. No cross-effort fallback.
 
 An explicit model that makes effort unnecessary records `effort: null`.
 "Everything with X" in a runtime request is not overridden by a mode name or
 an inferred effort. Mode, role and effort are work classifications; a model
 name, a thinking setting and a source are not identified with them.
+
+### 2.1 Thinking request sources
+
+Choose runtime thinking independently of the model source. Use the model
+request rules above for whole-run, per-effort and per-step scope, direct
+launch wording over designated document metadata, conflict clarification,
+and exclusion of quotations, prior runs and artifact mentions. Keep the
+winning wording verbatim and its scope in the resolution's `grounds` as
+well as the thinking provenance in §5. Do not infer a request from the work's
+mode, effort or difficulty.
+
+The level vocabulary is `off|minimal|low|medium|high|xhigh|max`. Step
+metadata requires one exact level token. At launch, a natural-language
+request can be resolved to this vocabulary, but mark it `nl-interpret`, not
+`exact`; show the original wording, scope and proposed level for approval (§4).
+
+Without a runtime thinking request, take thinking only from the selected
+model source: the host's selected environment candidate carries its own
+thinking; the skill's Pi model pairs with that row's `Pi thinking` cell; a
+runtime model does not take thinking from either lower source. See the harness
+reference for realization, including when a request must stop the plan.
+Thinking follows the same binding through recovery, decision, retry and
+rebind as its model; any resolution made anew applies these same rules.
 
 ## 3. Resolution
 
@@ -120,7 +144,8 @@ never-newest rule is added.
 - Thinking is recorded separately from effort, with state `fixed` (a value) /
   `host-inherited` / `undisclosed`. No value is invented for an undisclosed
   state. A request for thinking whose realization cannot be confirmed is not
-  recorded as satisfied.
+  recorded as satisfied. Record the host's confirmed effective binding;
+  a request the harness cannot carry or confirm is `blocked` before approval.
 - On a route change, the model name is not the only thing carried: effective
   thinking, tool constraints, skill disablement and cwd are maintained too. A
   route that inherits parent thinking under an explicit model is not treated
@@ -140,8 +165,9 @@ Approval ties a plan to a user event. Three kinds:
 - `auto-invocation` — the user's actual `--auto` invocation instruction; its
   `event_ref` quotes that text, `--auto` included.
   Legal only when every resolution the plan uses is `exact`: the
-  user-designated model reference matches, with no candidate choice, version
-  selection, or semantic interpretation. A mechanical or unique resolution is
+  model resolution qualifies as exact and any runtime thinking is an exact
+  level token, with no semantic interpretation. A non-exact match on either
+  axis makes the combined resolution non-exact. A mechanical or unique resolution is
   not a user approval; neither is an LLM-written `approved: true`. Under
   `--auto`, a resolution derived from natural language, an abbreviation, an
   alias, a prefix, or a series still requires an explicit approval of scope
@@ -183,7 +209,8 @@ directory, referenced by `*_ref` fields — never inlined into the index:
   `caps`).
 - `resolutions.jsonl` — `resolution` records: `key`, `turn`, `request`,
   `source`, `observed_state`, `candidates`, `match`, `resolved_model`,
-  `granularity`, `thinking` (`{state, value?}`), `grounds`.
+  `granularity`, `thinking` (`{state, value?}`), `grounds` (include thinking
+  source, original wording and scope when requested or fixed).
   `observed_state` is the state of the environment's child-agent model
   setting, carried by an `environment` source (`configured`) or a `skill`
   source (`absent` or `unset`); a harness that has no such setting records
@@ -236,14 +263,20 @@ vocabulary children return is unchanged.
 - `selection`: `source` (`runtime` / `environment` / `skill`), `request`
   (original wording), `scope_ref` (origin and scope reference),
   `resolution_ref` (resolutions.jsonl key), `resolved_model`,
-  `granularity`, `thinking`. An `environment` selection's
+  `granularity`, `thinking` (`{state, value?, source?, request?}`). For new
+  runs a `fixed` selection has both `source` (`runtime|environment|skill`)
+  and `request`: the verbatim runtime wording, the published candidate
+  setting, or `(default profile)` respectively. The thinking source can differ
+  from the model source. A recorded v2 run can lack these two nested fields;
+  the checker validates them when present. An `environment` selection's
   `observed_state` lives in its resolution record.
 - `dispatch_plan`: `route` and the planned selection arguments (`args`), the
   same one-of shape as `actual_selection_args`.
 - `actual_selection_args`: what the call actually carried — `model` only,
   `effort` only, or a published fixed resolution reference (`resolution_ref`
   only: the host's reference, not the resolutions.jsonl key). Never back-filled from a planned value. `model` and `effort` are
-  never sent together.
+  never sent together. Fixed thinking of source `runtime` or `skill` requires
+  a `resolution_ref` in both `dispatch_plan.args` and `actual_selection_args`.
 - `effort_source`: `step-model` / `step-effort` / `workflow-effort` /
   `inferred-effort` / `policy-effort` / `inherited`. The v1 `source` field
   becomes `effort_source`; model provenance lives in `selection`. No
@@ -315,8 +348,8 @@ missing is not re-read as "undisclosed from the start" — the contract cannot
 be confirmed, so the run stops. When the host cannot prove not-started, the
 run does not re-inject on a zero-effect guess.
 
-**Restart-judge rules.** Before `issue`: if native availability, model resolution,
-approval or launch preparation cannot be completed, do not issue — stop.
+**Restart-judge rules.** Before `issue`: if native availability, model and
+thinking resolution, approval or launch preparation cannot be completed, do not issue — stop.
 Policy or capability shortfall is `blocked`; a concrete human decision wait is
 `needs-human`. After `issue`: the actual call is tracked by its delegation
 record (`owner_kind: restart-judge`) and prose in the existing judge record;
@@ -420,7 +453,9 @@ reads the call from the saved `assemble_turn.js` output
 (`--turn <key> --call <file>`) and derives the route and the binding from it
 (Pi: `expectedResolution` as `resolution_ref`; Claude Code: `model`), so it
 checks the arguments that are about to be sent. It checks binding shape and
-model / resolution agreement and route availability, refuses a key an
+model / resolution agreement and route availability. For fixed runtime or
+skill thinking, it requires a resolution ref both in the plan and the saved
+call; `audit` also checks the recorded actual arguments. It refuses a key an
 amendment has superseded or a turn sitting on a stale-plan or blocked
 attempt, refuses a turn whose own `step` fails the `step` checks above, and
 refuses a `decision-turn` whose `<key>-remaining.md` is not in the run

@@ -1305,6 +1305,24 @@ const scenarios = {
     findTurn(built.ledger, "03").dispatch_plan.args = { resolution_ref: "host-ref-3" };
     emit(built, { ref: "host-ref-3" });
   },
+  "fixed-thinking"() {
+    const variant = process.argv[3];
+    const built = buildBase();
+    const turn = findTurn(built.ledger, "01");
+    const thinking = { state: "fixed", value: "high", source: variant === "skill" ? "skill" : "runtime",
+      request: variant === "skill" ? "(default profile)" : "(thinking: high)" };
+    turn.selection.thinking = thinking;
+    built.evidence.resolutions[0].thinking = { state: "fixed", value: "high" };
+    const ref = "opaque-fixed-ref";
+    turn.dispatch_plan.args = variant === "plan-model" ? { model: "sonnet" } : { resolution_ref: ref };
+    findRecord(built, "delegation", "id", "d1").actual_selection_args = variant === "actual-model"
+      ? { model: "sonnet" } : { resolution_ref: ref };
+    if (variant === "bad-source") thinking.source = "host";
+    if (variant === "empty-request") thinking.request = " ";
+    if (variant === "bad-level") thinking.value = "inherit";
+    if (variant === "legacy") { delete thinking.source; delete thinking.request; }
+    emit(built, { ref });
+  },
   "host-ref-other"() {
     const built = buildBase();
     findTurn(built.ledger, "01").dispatch_plan.args = { resolution_ref: "host-ref-1" };
@@ -1872,6 +1890,27 @@ expect_violation "derived approval bound to another policy is rejected" "carries
 build "host-ref-ok"
 expect_ok "a host reference that differs from the resolutions key passes audit" audit --file ledger.jsonl "${EV[@]}"
 expect_ok "a host reference that differs from the resolutions key passes dispatch-check" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+
+for variant in runtime skill legacy; do
+  build "fixed-thinking" "$variant"
+  expect_ok "audit accepts fixed thinking ($variant) with a pinned ref" audit --file ledger.jsonl "${EV[@]}"
+  expect_ok "dispatch accepts fixed thinking ($variant) with a pinned ref" dispatch-check --file ledger.jsonl --turn 01 --call pi.json "${EV[@]}"
+done
+build "fixed-thinking" runtime
+expect_violation "dispatch refuses a model call for fixed runtime thinking" "call args must carry resolution_ref for fixed runtime thinking" dispatch-check --file ledger.jsonl --turn 01 --call cc.json "${EV[@]}"
+build "fixed-thinking" plan-model
+expect_violation "validation refuses a model plan for fixed runtime thinking" "dispatch_plan.args must carry resolution_ref for fixed runtime thinking" validate --file ledger.jsonl "${EV[@]}"
+expect_violation "dispatch refuses a model plan for fixed runtime thinking" "dispatch_plan.args must carry resolution_ref for fixed runtime thinking" dispatch-check --file ledger.jsonl --turn 01 --call pi.json "${EV[@]}"
+build "fixed-thinking" actual-model
+expect_violation "audit refuses an actual model argument for fixed runtime thinking" "actual_selection_args must carry resolution_ref for fixed runtime thinking" audit --file ledger.jsonl "${EV[@]}"
+while IFS='|' read -r variant reason; do
+  build "fixed-thinking" "$variant"
+  expect_violation "validation refuses fixed thinking with $variant" "$reason" validate --file ledger.jsonl "${EV[@]}"
+done <<'CASES'
+bad-source|selection.thinking.source not in
+empty-request|selection.thinking.request must be nonempty wording
+bad-level|selection.thinking.value not in
+CASES
 
 build "host-ref-other"
 expect_violation "an actual reference other than the planned one is rejected" "actual resolution_ref must equal the planned one" audit --file ledger.jsonl "${EV[@]}"

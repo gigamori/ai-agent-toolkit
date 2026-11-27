@@ -630,4 +630,13 @@ test('a model cannot add an auto grant, model binding or project on a changed it
   const human = derive({ ...modelTail, origin: 'human', next: [explicit], approvedItems: [2] });
   assert.equal(human.items[0].source, 'user');
 });
+
+test('a model tail can carry thinking only from a unique unchanged item', () => {
+  const item = { ...y, text: 'Check the local fixture (thinking: high)' };
+  const input = { ...modelTail, prior: { ...start, items: [{ ...start.items[0], text: item.text }] }, remaining: [item] };
+  assert.equal(derive({ ...input, next: [{ ...item, item: 3 }] }).items[0].source, 'user');
+  assert.throws(() => derive({ ...input, next: [{ ...item, text: item.text.replace('high', 'low') }] }), /unchanged, unique/);
+  assert.throws(() => derive({ ...modelTail, next: [item] }), /unchanged, unique/);
+  assert.throws(() => derive({ ...input, next: [item, { ...item, item: 3 }] }), /unchanged, unique/);
+});
 NODE

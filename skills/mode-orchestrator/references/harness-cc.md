@@ -31,6 +31,14 @@ A refusal observed after a call is the launch boundary's `blocked` path (the
 contract's host-result table) — never grounds to retry the same work in
 another shape.
 
+## Thinking realization (before approval)
+
+A runtime thinking request on a turn is `blocked` at planning, before
+approval: `Claude Code's Agent call publishes no per-call thinking`. Do not
+drop the request. Ignore `Pi thinking` cells on this harness; for work without
+a runtime thinking request record `undisclosed` as before. The same rule
+applies when preparing a restart judge, before `issue`.
+
 ## P1 — Delegation
 
 - One turn = one general-purpose subagent call, run in the background. Generate

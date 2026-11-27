@@ -57,6 +57,7 @@ const EFFORT_SOURCES = [
 const SOURCES = ["runtime", "environment", "skill"];
 const GRANULARITIES = ["provider-model", "harness-ref"];
 const THINKING_STATES = ["fixed", "host-inherited", "undisclosed"];
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const MATCH_KINDS = ["exact", "alias", "prefix", "series", "nl-interpret"];
 const APPROVAL_KINDS = ["user-plan", "auto-invocation", "derived"];
 const AMENDMENT_CAUSES = ["todolist", "model-resolution", "policy", "user-revision"];
@@ -435,6 +436,17 @@ class Checker {
     } else if (thinking.state === "fixed" && typeof thinking.value !== "string") {
       this.violation(where, "selection.thinking fixed without value");
     }
+    if (isObject(thinking)) {
+      if ("source" in thinking && !SOURCES.includes(thinking.source)) {
+        this.violation(where, `selection.thinking.source not in ${SOURCES.join("|")}`);
+      }
+      if ("request" in thinking && (typeof thinking.request !== "string" || thinking.request.trim() === "")) {
+        this.violation(where, "selection.thinking.request must be nonempty wording");
+      }
+      if (thinking.state === "fixed" && ("source" in thinking || "request" in thinking) && !THINKING_LEVELS.includes(thinking.value)) {
+        this.violation(where, `selection.thinking.value not in ${THINKING_LEVELS.join("|")}`);
+      }
+    }
     if (typeof selection.request !== "string" || selection.request === "") {
       this.violation(where, "selection.request must be the original wording");
     }
@@ -469,6 +481,14 @@ class Checker {
     if (extra.length > 0) this.violation(where, `${label} unlisted keys: ${extra.join(", ")}`);
     this.check(present.length === 1, where, `${label} carries exactly one of model|effort|resolution_ref (got ${present.join(",") || "none"})`);
     return present;
+  }
+
+  checkThinkingBinding(selection, args, where, label) {
+    const thinking = selection?.thinking;
+    if (thinking?.state === "fixed" && ["runtime", "skill"].includes(thinking.source)) {
+      this.check(typeof args?.resolution_ref === "string" && args.resolution_ref.trim() !== "", where,
+        `${label} must carry resolution_ref for fixed ${thinking.source} thinking`);
+    }
   }
 
   checkBudgetRefs(refs, where) {
@@ -517,6 +537,7 @@ class Checker {
         if (!Array.isArray(entry.inputs)) this.violation(where, "inputs must be an array of record keys");
         if (isObject(entry.selection)) this.checkSelection(entry.selection, where);
         this.checkDispatchPlan(entry.dispatch_plan, where);
+        this.checkThinkingBinding(entry.selection, entry.dispatch_plan?.args, where, "dispatch_plan.args");
         this.checkBudgetRefs(entry.budget_refs, where);
         if (entry.amendment_ref !== null && entry.amendment_ref !== undefined && typeof entry.amendment_item !== "string") {
           this.violation(where, "amendment_item required when amendment_ref is set");
@@ -987,7 +1008,9 @@ class Checker {
       if (entry.owner_kind !== "turn") continue;
       const turn = ledger.get(entry.owner);
       if (!turn || turn.record !== "turn") continue;
-      this.reportContradictionDelegation(entry, turn, `line ${line} (delegation ${entry.id})`);
+      const where = `line ${line} (delegation ${entry.id})`;
+      this.checkThinkingBinding(turn.selection, entry.actual_selection_args, where, "actual_selection_args");
+      this.reportContradictionDelegation(entry, turn, where);
     }
   }
 
@@ -1314,6 +1337,8 @@ function opDispatchCheck(args) {
   }
   checker.checkBindingArgs(call.args, where, "call args");
   const selection = turnEntry.selection;
+  checker.checkThinkingBinding(selection, plan.args, where, "dispatch_plan.args");
+  checker.checkThinkingBinding(selection, call.args, where, "call args");
   if (call.harness === "cc") {
     checker.check(selection.resolved_model !== null && call.args.model === selection.resolved_model, where, `dispatch model differs from the approved resolution (${call.args.model} vs ${selection.resolved_model})`);
   } else {
