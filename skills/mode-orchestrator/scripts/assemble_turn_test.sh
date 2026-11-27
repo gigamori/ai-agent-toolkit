@@ -192,6 +192,8 @@ if (process.argv[3] === '--negative-control') {
     checkRejected(generate({expectedResolution:{model:'unapproved'}}),/expectedResolution/);
   });
   test('refuses a bare project tag inside the role line', () => checkRefused(generate({role:'inspector pj:foreign'}),/role:1: bare project tag/));
+  test('refuses a code-quoted project tag inside the role line', () => checkRefused(generate({role:'inspector `pj:foreign`'}),/role:1: bare project tag/));
+  test('still accepts a code-quoted project tag inside the task', () => assert.equal(generate({task:'Quote `pj:foreign` in the report.'}).status,0));
   test('dedicated restart judge is not an ordinary turn', () => checkRejected(generate({kind:'restart-judge'}),/kind: invalid turn kind/));
   const reviewDev = {kind:'decision-turn', mode:'review-dev'};
   const shapeCases = [

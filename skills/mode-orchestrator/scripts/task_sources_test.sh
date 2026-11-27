@@ -216,6 +216,23 @@ test('a file without a final newline hashes exactly as written', () => {
   assert.equal(t.source.sha256, sha(doc));
 });
 
+test('a taskflow @log or @notes region ends the steps as a heading would', () => {
+  const doc = lf('# Task', '## Next Steps', '1. a', '2. b', '', '<!-- @log:begin -->', '- 2026-11-01T00:00:00+09:00 [s:aaaaaaaaaaaa]: x', '<!-- @log:end -->', '', '<!-- @notes:begin -->', '- n', '<!-- @notes:end -->');
+  const t = ok(drive(doc, { heading: 2, count: 2 }));
+  assert.deepEqual(texts(t), ['a', 'b']);
+  assert.equal(t.source.sha256, sha(lf('## Next Steps', '1. a', '2. b', '')));
+  const whole = ok(drive(doc, { heading: 0, count: 2 }));
+  assert.deepEqual(texts(whole), ['a', 'b']);
+  assert.equal(whole.source.sha256, sha(lf('# Task', '## Next Steps', '1. a', '2. b', '')));
+  const notes = ok(drive(lf('# Plan', '1. a', '<!-- @notes:begin -->', '- n'), { heading: 1, count: 1 }));
+  assert.deepEqual(texts(notes), ['a']);
+});
+
+test('a region marker inside a code fence does not end the steps', () => {
+  const t = ok(drive(lf('# Plan', '1. a', '```', '<!-- @log:begin -->', '```', '2. b'), { heading: 1, count: 2 }));
+  assert.deepEqual(texts(t), ['a\n```\n<!-- @log:begin -->\n```', 'b']);
+});
+
 test('heading_line 0 takes the whole file and every heading continues an item', () => {
   const t = ok(drive(layered, { heading: 0, count: 5 }));
   assert.deepEqual(texts(t), ['a', 'b\n### Sub', 'c\n\n## Next', 'd\n\n# Other', 'e']);

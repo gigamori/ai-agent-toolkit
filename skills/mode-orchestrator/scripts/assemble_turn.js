@@ -79,11 +79,12 @@ function maskCode(value) {
   return lines.join("\n");
 }
 
-function checkBody(value, name) {
+function checkBody(value, name, quotations = true) {
   if (value == null) return;
   text(value, name);
   // Only mask closed quotations; keep physical newline positions for diagnostics.
-  const masked = maskCode(value.replace(/\r\n?|[\u2028\u2029]/gu, "\n"));
+  const normalized = value.replace(/\r\n?|[\u2028\u2029]/gu, "\n");
+  const masked = quotations ? maskCode(normalized) : normalized;
   const bare = /(^|[^\p{L}\p{N}_])pj:\s*(?:[\p{L}\p{N}_-]+|\?)/iu.exec(masked);
   const block = /^[ \t]*Project rules[ \t]*:/im.exec(masked);
   const hit = bare && block ? (bare.index < block.index ? bare : block) : bare || block;
@@ -104,7 +105,7 @@ function prompt(input) {
   if (!kinds.has(kind)) fail("kind: invalid turn kind");
   if (kind === "decision-turn" && mode !== "review-dev") fail("decision-turn requires review-dev");
   if (role != null && (typeof role !== "string" || !role.trim() || control.test(role))) fail("role: expected single line");
-  checkBody(role, "role");
+  checkBody(role, "role", false);
   checkBody(task, "task");
   checkBody(part, "part");
   text(task, "task");

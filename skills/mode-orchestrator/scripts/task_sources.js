@@ -80,6 +80,7 @@ const PLAN_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]|$)/;
+const TASK_REGION_RE = /^<!--\s*@(?:log|notes):begin/;
 const ITEM_START_RE = /^\d+[.)][ \t]+\S/;
 const ORDINAL_RE = /^\d+[.)][ \t]+/;
 
@@ -151,6 +152,12 @@ function extractDocument(file, headingLine) {
         last = i;
         break;
       }
+    }
+  }
+  for (let i = first; i < last; i++) {
+    if (!marks[i].fenced && TASK_REGION_RE.test(lines[i].text)) {
+      last = i;
+      break;
     }
   }
   const from = lines[first]?.start ?? text.length;

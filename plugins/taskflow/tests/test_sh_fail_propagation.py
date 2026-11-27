@@ -110,12 +110,21 @@ def mirror_plugin(dest: Path) -> Path:
     return tf
 
 
+def resolve_bash() -> str:
+    found = shutil.which("bash")
+    if found is None:
+        die("bash is not on PATH")
+    if sys.platform == "win32" and Path(found).parent.name.lower() in {"system32", "windowsapps"}:
+        die(f"bash on PATH resolves to the WSL launcher {found}; put Git Bash first on PATH")
+    return found
+
+
 def run_suite(path: Path) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUTF8"] = "1"
     return subprocess.run(
-        ["bash", str(path)], capture_output=True, text=True,
+        [resolve_bash(), str(path)], capture_output=True, text=True,
         encoding="utf-8", errors="replace", env=env,
     )
 

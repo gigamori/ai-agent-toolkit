@@ -27,6 +27,14 @@ no check fails when it drifts.
   2026-08-20). An assertion over a hook's stderr
   matches the ASCII halves on either side of it rather than the character itself.
   Observed 2026-08-09.
+- A bare `bash` handed to Python's `subprocess` is resolved by Windows' process search,
+  which looks in `System32` before PATH, so it starts the WSL launcher
+  `C:\Windows\System32\bash.exe`, not Git Bash, even from a Git-Bash shell. On a machine
+  with no WSL distribution that launcher exits 1 and prints a UTF-16 message, and the
+  suite it was meant to run never starts. `shutil.which("bash")` follows PATH and returns
+  Git's `usr\bin\bash.exe` there. Observed 2026-11-27 with
+  `subprocess.run(["bash", "-c", "uname -s"])` (exit 1, WSL message) against
+  `shutil.which("bash")` (Git Bash, `MINGW64_NT-10.0-22631`).
 
 ## Host platform — macOS / BSD
 
