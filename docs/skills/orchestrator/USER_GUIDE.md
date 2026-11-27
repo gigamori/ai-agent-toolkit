@@ -20,6 +20,17 @@ role-mode `mode:` / `role:` header. The LLM-facing spec lives in this skill's
 - Only **autonomous** modes are executed. Interactive modes are surfaced as
   suggestions for you to run natively, not executed.
 - Each turn writes a deliverable file; later turns receive earlier files by path.
+- The first plan keeps every todolist item unless you narrow the scope. Work
+  that needs a result from another step or a later run stays in the plan, with
+  what it waits for stated; it is placed after everything that can run now.
+- Independent turns form a **parallel group**, shown in the plan: neither needs
+  the other's result, neither touches a file or shared state the other uses,
+  and at most one `execute` turn in the group runs checks, git or installs (any
+  other only edits the files the plan names for it). A group runs concurrently
+  on a harness that runs separate subagent calls concurrently — Claude Code's
+  background turns, and Pi's separate subagent calls (measured on a Pi
+  Studio host, 2026-11-28) — and in order otherwise. When unsure, turns stay
+  in order.
 
 It does **not** decompose an unstructured task from scratch — the todolist must
 already be in the input.
@@ -42,7 +53,9 @@ Before generating anything, the skill gates the input and **rejects** it if:
 - the context needed to carry out the steps is missing.
 
 On rejection it names what is missing and asks you to supply a sufficient
-todolist. It does not guess to fill gaps.
+todolist. It does not guess to fill gaps. A result that another step or a later
+run will produce is a prerequisite, not missing context: that work stays in
+the plan.
 
 **One prerequisite if you launch it headlessly** (`claude -p`, a wrapper
 script, a nested run): before the gate, the skill runs one small shell command
@@ -672,7 +685,9 @@ These are runtime artifacts — they are not committed.
 - No mid-**step** interruption and no resume scheduler. A `--decider=human` wait
   is not an exception: it happens at a step boundary, where every artifact is
   already written.
-- No parallel turns — turns run in order.
+- No parallel run of turns that depend on each other or share a file or state.
+  After a non-`ok` result no new turn starts; every turn already running is
+  accounted for first, and its result is kept.
 - No zero-decomposition — the todolist must be in the input.
 
 Trust the run's **end state** (re-run the planned check), not a change-report's

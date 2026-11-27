@@ -112,6 +112,20 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
   how to wait for the child, poll it, steer it and stop it: follow that
   description, and never take a status for the turn's result. The rules below
   read the result the tool returns once the child has ended.
+- A parallel group (SKILL.md, Execution) launches one such call per turn,
+  each generated, saved and `dispatch-check`ed on its own, with its own
+  `timeout`, and waits for each child as the tool's description says; a
+  turn's result is read only once its own child has ended. The children run
+  concurrently when the launching call returns before its child ends, and
+  when one message's calls overlap: measured 2026-11-28 on a Pi Studio host
+  (settings revision `5fc85f3b`, a build whose call returned the finished
+  result), two calls from one message started 2 ms apart, ran their commands
+  in the same seconds, and each returned its own control line and result.
+  Each finished result's control line carries its own `run=`, `started=` and
+  `returned=`; record them in the run index prose, where children that ran
+  one after another show up. A host whose results cannot be told apart per
+  call runs the group in order. Never the `tasks` array, the CLI or another
+  binding to get concurrency.
 - Past any status header the tool prints first (one JSON line and a blank
   line), the leading `[subagent]` lines of the returned content are the
   tool's, not part of the turn's reply: on a pinned call `evidence=…` comes first, then the
@@ -409,6 +423,11 @@ afterwards (the contract's host-result table). Route selection reads
 availability, not permission.
 
 ## Residual risks specific to this harness
+
+- On a build whose `subagent` call blocks until its child ends and that runs
+  the calls of one message one after another, a call already issued in that
+  message still starts after an earlier one returned a non-`ok` status, so
+  "launch no further planned turns" can be broken there.
 
 - The call's own behavior is not checked before the first call. A shortfall
   in enforcement of recursion suppression or skill disablement surfaces only

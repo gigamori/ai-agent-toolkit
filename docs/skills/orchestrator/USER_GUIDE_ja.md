@@ -8,6 +8,8 @@
 - 各ターンは1つの責務だけを担う。**mode**（任意で **role**）を選び、その mode の NEVER/DO ルールを載せたプロンプトを組み立て、**1つの隔離 general-purpose subagent ターン**として実行する。ステップは mode、role、model、authority、deliverable が変わる箇所で分割する。複数ファイルや複数ツール呼び出しだけでは分割しない。1ターンにつき 1 mode（role は最大1つ）、混在なし。
 - 実行されるのは **autonomous** mode のみ。interactive mode は実行せず、ネイティブ実行の提案として提示する。
 - 各ターンは deliverable ファイルを書き、後続ターンは先行ファイルをパスで受け取る。
+- 範囲を絞らない限り、最初の plan には todolist の全項目が入る。別のステップや後の run の結果を待つ作業も plan に残り、何を待つかが示され、今すぐ走れる作業の後に置かれる。
+- 互いに独立したターンは **並列グループ** として plan に示される。条件は、互いの結果を必要とせず、相手が使うファイルや共有状態に触れず、グループ内で検証・git・インストールを走らせる `execute` ターンが 1 つまで（他の `execute` は plan が名指ししたファイルの編集だけ）であること。グループは、別々の subagent 呼び出しを同時に走らせるハーネス（Claude Code のバックグラウンドターン、Pi の別々の subagent 呼び出し — Pi Studio ホストで 2026-11-28 に計測）では同時に、それ以外では順番に実行される。判断がつかなければ順番のまま。
 
 構造化されていないタスクをゼロから分解することは**しない** — todolist は入力に既に存在している必要がある。
 
@@ -27,7 +29,7 @@ path/to/plan.md に orchestrator を使って
 - ステップが曖昧で mode にマップできない、
 - ステップ実行に必要な context が欠けている。
 
-リジェクト時は何が欠けているかを名指しし、十分な todolist の提供を求める。ギャップを推測で埋めない。
+リジェクト時は何が欠けているかを名指しし、十分な todolist の提供を求める。ギャップを推測で埋めない。別のステップや後の run が生む結果は欠けた context ではなく前提であり、その作業は plan に残る。
 
 **headless で起動する場合の前提が 1 つある**（`claude -p`、ラッパースクリプト、入れ子 run）。ゲートの前に、スキルはどのハーネス上に居るかを判定する小さなシェルコマンドを 1 回実行する。Claude Code ではこのコマンドに許可が要り、対話セッションならその場で承認できるが、**headless は尋ねる相手が居ないため拒否され、run はそこで止まる**。その run が読む設定でこの 1 コマンドを許可するか、`--allowedTools` で渡すこと。正確な文字列は `references/harness-cc.md` にある。ただし、これで足りるとは限らない: ターン watchdog の起動コマンド（`exec bash …/watchdog.sh …`）は、完全一致の allow rule があっても `--permission-mode default` と `acceptEdits` で拒否され（Claude Code 2.1.318、2026-11-06、各 1 回）、`--permission-prompts none` でも拒否された（2.1.286、2026-10-02、1 回）。その run は最初のターンで `blocked` になる。`--permission-mode auto` では実行され、run は完走した（headless と対話で各 1 回）。Claude Code では再投入ゲートのスクリプトも `node` で動き、`node` が無ければ中断したターンは再実行されない。通常の対話実行では何もしなくてよい。
 
@@ -298,7 +300,7 @@ inferred effort を使う。明示 model と effort は常に binding より優�
 
 - `execute` ターン周りの rollback / checkpoint / worktree は無い — 作業ツリーの安全はあなたの git 衛生の責務。autonomous な run の前に WIP を commit / stash すること。このスキルは worktree を用意しない。run が作った worktree はその run のものとして保持され、削除は保留と報告される。run が完了した後（またはあなたが run を破棄したとき）で、かつ別の削除ルール（`run_owned_worktree_removal`）が有効なときに限って削除される。
 - **ステップ途中**の中断や再開スケジューラは無い。`--decider=human` の待機はこれの例外ではない — ステップ境界で起きるので、その時点で全成果物はすでに書かれている。
-- 並列ターンは無い — ターンは順番に実行される。
+- 互いに依存するターンや、ファイル・状態を共有するターンは並列に走らせない。非 `ok` の結果が出たら新しいターンは始めず、すでに走っているターンをすべて確定させてから進め、その結果は残す。
 - ゼロ分解は無い — todolist は入力に存在している必要がある。
 
 change-report が「どのファイルを編集したか」と主張する内容ではなく、run の**最終状態**（planned check の再実行）を信頼すること。change-report は自己申告である。

@@ -54,6 +54,10 @@ applies when preparing a restart judge, before `issue`.
   exact selection arguments the call carried, the reference/transcript, the
   reported model/thinking) and the `attempt` record (reported/effective
   status, file). A planned value is never evidence that the call happened.
+- A parallel group (SKILL.md, Execution) sends one such background call per
+  turn, each saved, `dispatch-check`ed and paired with its own watchdog (P2)
+  in the same message. Turns never share a description, a watchdog or a
+  completion notification; each notification classifies only its own turn.
 - Every autonomous turn has an approved binding. Profile fault → `blocked`
   before delegation. A pre-call refusal the permission system issued is the
   launch boundary's `blocked` path: no delegation record, no re-run. A launch
