@@ -593,7 +593,7 @@ def cmd_eval(args) -> int:
 
 def _detect_ask_backend() -> str:
     """Deterministic `--backend auto` resolution: the same env signal
-    mode-orchestrator's Step -1 uses for harness detection (non-empty
+    `orchestrator`'s Step -1 uses for harness detection (non-empty
     CLAUDE_CODE_SESSION_ID => Claude Code => "cc"; empty => "pi"). See
     tmp/runs/phase5-item1-cc-inventory-design.md §2.3 -- this
     is deliberately NOT left to the calling orchestrator's own judgment: a

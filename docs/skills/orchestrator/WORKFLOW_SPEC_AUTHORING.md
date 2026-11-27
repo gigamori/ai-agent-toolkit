@@ -1,4 +1,4 @@
-# Authoring a mode-orchestrator workflow spec
+# Authoring an orchestrator workflow spec
 
 A workflow spec supplies task-type guidance without owning shared model routing.
 Runtime reads `workflows/<name>.md` only when `--workflow=<name>` is active or

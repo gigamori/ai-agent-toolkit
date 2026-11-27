@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Lint: mode-orchestrator's Pi CLI launch contract carries every common element.
+"""Lint: `orchestrator`'s Pi CLI launch contract carries every common element.
 
-mode-orchestrator (references/harness-pi.md) launches a fresh `pi -p` process
+`orchestrator` (references/harness-pi.md) launches a fresh `pi -p` process
 from one bash call. This gate checks the one document that does:
 
 1. The contract text, kept between the markers CONTRACT_BEGIN and
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 DOCS = (
-    "skills/mode-orchestrator/references/harness-pi.md",
+    "skills/orchestrator/references/harness-pi.md",
 )
 
 CONTRACT_BEGIN = "<!-- pi-cli-launch-contract:begin -->"
@@ -57,10 +57,10 @@ LINE_ELEMENTS = (
     ("attempt message file selected", r'^PROMPT_FILE="<run-dir>/<turn-key>-<attempt>-prompt\.md"$'),
     ("message read failure stops before launch",
      r'^PROMPT=\$\(< "\$PROMPT_FILE"\) \|\| \{\n'
-     r'[^\n]*mode-orchestrator: prompt preflight failed:[^\n]*\n\s*exit 64\n\}'),
+     r'[^\n]*(?<![\w-])orchestrator: prompt preflight failed:[^\n]*\n\s*exit 64\n\}'),
     ("empty message stops before launch",
      r'^\[\[ -n "\$PROMPT" \]\] \|\| \{\n'
-     r'[^\n]*mode-orchestrator: prompt preflight failed:[^\n]*\n\s*exit 64\n\}'),
+     r'[^\n]*(?<![\w-])orchestrator: prompt preflight failed:[^\n]*\n\s*exit 64\n\}'),
     ("MSYS path conversion off", r"MSYS_NO_PATHCONV=1"),
     ("launch through node", r"node <pi-cli-entry>"),
     ("non-interactive", r"(?<![\w-])-p(?![\w-])"),
@@ -78,7 +78,7 @@ NOT_SEEN = (
     "not seen by this gate: a launch line copied outside the marked blocks; "
     "wording around the blocks, and wording inside the contract block beyond "
     "the named elements (no second copy is compared); the skill's own options "
-    "(--mode, --tools, MODE_ORCH_DEPTH); prompt-file creation or overwrite "
+    "(--mode, --tools, ORCHESTRATOR_DEPTH); prompt-file creation or overwrite "
     "safety; shell execution and the real CLI."
 )
 

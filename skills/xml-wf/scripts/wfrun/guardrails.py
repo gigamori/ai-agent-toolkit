@@ -246,7 +246,7 @@ ASK_SCHEMA = """\
 # The re-dispatch judge of run-llm (llmgate.issue_judge): the one delegation
 # that decides whether an aborted attempt's work may run again from the start.
 # It is fixed -- this text, a fixed model class, tool list, deadline and budget
-# -- and worded for no particular skill, because mode-orchestrator delegates
+# -- and worded for no particular skill, because `orchestrator` delegates
 # the same judge under the same contract (its own implementation). Paths and
 # rules only: like every run-llm prompt it is assembled by code, so no task
 # content passes through the orchestrator. The record's fields are what code

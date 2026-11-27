@@ -154,7 +154,7 @@ dead deletes it. Nothing links back to it and no check fails when it drifts.
   `subprocess.run(timeout=)`: a Bash-tool `sleep 120` survived after node.exe was gone.
   The launcher has to kill the process tree. Observed 2026-07-30.
 - The `pi -p --mode json` stream fixtures under
-  `skills/mode-orchestrator/scripts/fixtures/` are carved from a real stream captured
+  `skills/orchestrator/scripts/fixtures/` are carved from a real stream captured
   against pi 0.84.1 on 2026-08-13. Only long text and thinking bodies were trimmed and
   toolResults emptied; every key and nesting level is as measured.
 - A skill whose `SKILL.md` frontmatter is not valid YAML is dropped from Pi's skill list,
@@ -270,7 +270,7 @@ MSYS virtual mounts remain unsupported.
   Observed 2026-09-23.
 - A TaskStop that cut a running tool call left that call in the transcript as a refused
   one, `toolDenialKind: user-rejected`, and the denial check reported it. Three
-  occurrences on 2026-10-02: a foreground Agent call of a mode-orchestrator turn stopped
+  occurrences on 2026-10-02: a foreground Agent call of an `orchestrator` turn stopped
   at its deadline, about 04:09 JST (Claude Code 2.1.284; `deny_scan.sh` printed
   `DENIED 1`, kind `user-rejected`); a Bash `node -e` call waiting on a timer, about
   20:42 JST (2.1.286; wfrun's refusal check recorded `DENIED 1` and the step

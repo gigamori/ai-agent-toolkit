@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 ON_ERROR_VALUES = ("fail", "ignore", "debug")
 OUTPUT_TYPES = ("file", "value")
 # Who settles a step's `DECISION:` request. Vocabulary and default are shared
-# with mode-orchestrator's --decider so the two skills cannot disagree about
+# with `orchestrator`'s --decider so the two skills cannot disagree about
 # what an unattended run did; `human` is the default because an `llm` decider
 # judges work produced under the very contract it runs under
 # (xml-wf-decision-request.md §4).

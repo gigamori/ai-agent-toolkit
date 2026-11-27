@@ -47,17 +47,17 @@ repo-level runner, so the gate is one more check run by the same hand that runs 
 
 ```bash
 cd skills/xml-wf/scripts && uv run --no-project python -m unittest discover -s tests
-bash skills/mode-orchestrator/scripts/watchdog_test.sh
-bash skills/mode-orchestrator/scripts/deny_scan_test.sh
-bash skills/mode-orchestrator/scripts/pi_reply_test.sh
-bash skills/mode-orchestrator/scripts/pi_launch_test.sh
-bash skills/mode-orchestrator/scripts/execution_profiles_test.sh
-bash skills/mode-orchestrator/scripts/stop_observe_test.sh
-bash skills/mode-orchestrator/scripts/judge_gate_test.sh
-bash skills/mode-orchestrator/scripts/delegation_plan_test.sh
-bash skills/mode-orchestrator/scripts/taskflow_pj_test.sh
-bash skills/mode-orchestrator/scripts/task_sources_test.sh
-bash skills/mode-orchestrator/scripts/assemble_turn_test.sh
+bash skills/orchestrator/scripts/watchdog_test.sh
+bash skills/orchestrator/scripts/deny_scan_test.sh
+bash skills/orchestrator/scripts/pi_reply_test.sh
+bash skills/orchestrator/scripts/pi_launch_test.sh
+bash skills/orchestrator/scripts/execution_profiles_test.sh
+bash skills/orchestrator/scripts/stop_observe_test.sh
+bash skills/orchestrator/scripts/judge_gate_test.sh
+bash skills/orchestrator/scripts/delegation_plan_test.sh
+bash skills/orchestrator/scripts/taskflow_pj_test.sh
+bash skills/orchestrator/scripts/task_sources_test.sh
+bash skills/orchestrator/scripts/assemble_turn_test.sh
 ```
 
 `execution_profiles_test.sh` is the profile gate for
@@ -101,7 +101,7 @@ Outside this gate, and carrying no assurance from it: `plugins/llm-wiki/tests/` 
 `plugins/role-mode/`; and `tests/test_tracked_path_hygiene.py` at the repository root,
 which is a repo-wide lint rather than a skill's suite, and so is
 `tests/lint_launch_contract.py`, which checks that the Pi CLI launch contract in
-`skills/mode-orchestrator/references/harness-pi.md` names every common element and that its
+`skills/orchestrator/references/harness-pi.md` names every common element and that its
 launch line carries them in order (`uv run --no-project python tests/lint_launch_contract.py`,
 then the same command with `--self-test`). It scans that one document: xml-wf's
 `references/run-llm.md` carries no Pi CLI launch.
@@ -119,13 +119,13 @@ prevent. Migrated 2026-08-24, covering the two skills of the `ai-workflow` proje
 - **Ownership — both trees are canonical, not mirrors.** Settled before any edit, from the
   consumer registry rather than from the impression that a directory looks locally owned.
   The registry's only in-repo copies for these two skills are `modes/*.md` (a V-copy in
-  `skills/mode-orchestrator/modes/` and an identity-follow snapshot in
+  `skills/orchestrator/modes/` and an identity-follow snapshot in
   `skills/xml-wf/scripts/wfrun/modes/`); no test tree is a copy of anything. The skills are
   symlinked into the Claude Code and Pi skill directories, but that is one file reached
   from two harnesses, not a second copy that can drift, so nothing here had to be left to
   another repository to migrate.
 - **In scope:** `skills/xml-wf/scripts/tests/*.py` (13 files) and
-  `skills/mode-orchestrator/scripts/*_test.sh` (4 files). These assert contracts and are
+  `skills/orchestrator/scripts/*_test.sh` (4 files). These assert contracts and are
   re-run whenever the code changes. That they are run by hand rather than by CI does not
   matter; there is no "automated" condition in the rule.
 - **Out of scope, decided rather than missed:** `skills/xml-wf/scripts/evals/`

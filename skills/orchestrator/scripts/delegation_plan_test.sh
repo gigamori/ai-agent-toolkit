@@ -697,26 +697,26 @@ const scenarios = {
   "auto-alias"() {
     const built = buildBase();
     built.evidence.approvals[0].kind = "auto-invocation";
-    built.evidence.approvals[0].event_ref = "user invocation: /mode-orchestrator --auto plan.md";
+    built.evidence.approvals[0].event_ref = "user invocation: /orchestrator --auto plan.md";
     built.evidence.resolutions[0].match = "alias";
     emit(built);
   },
   "auto-exact-ok"() {
     const built = buildBase();
     built.evidence.approvals[0].kind = "auto-invocation";
-    built.evidence.approvals[0].event_ref = "user invocation: /mode-orchestrator --auto plan.md";
+    built.evidence.approvals[0].event_ref = "user invocation: /orchestrator --auto plan.md";
     emit(built);
   },
   "auto-no-flag"() {
     const built = buildBase();
     built.evidence.approvals[0].kind = "auto-invocation";
-    built.evidence.approvals[0].event_ref = "user invocation: /mode-orchestrator plan.md";
+    built.evidence.approvals[0].event_ref = "user invocation: /orchestrator plan.md";
     emit(built);
   },
   "auto-other-flag"() {
     const built = buildBase();
     built.evidence.approvals[0].kind = "auto-invocation";
-    built.evidence.approvals[0].event_ref = "user invocation: /mode-orchestrator --auto-resume plan.md";
+    built.evidence.approvals[0].event_ref = "user invocation: /orchestrator --auto-resume plan.md";
     emit(built);
   },
   "env-invalid"() {

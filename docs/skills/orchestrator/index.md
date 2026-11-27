@@ -1,7 +1,7 @@
-# mode-orchestrator — non-runtime docs
+# orchestrator — non-runtime docs
 
-Non-runtime documentation for the `mode-orchestrator` skill. The LLM-facing
-execution spec is `SKILL.md` under `skills/mode-orchestrator/` (not here).
+Non-runtime documentation for the `orchestrator` skill. The LLM-facing
+execution spec is `SKILL.md` under `skills/orchestrator/` (not here).
 
 | Doc | Audience | Purpose |
 |---|---|---|
@@ -39,7 +39,7 @@ project-resolver suite its own project tree, so they need
 no `claude` CLI and no prior run. Adaptive routing on the v1 path additionally requires the external evidence checker's
 registered `--self-test` (it does not apply to v2 runs); see `AUTHORING_CONTRACT.md`.
 
-Run `bash skills/mode-orchestrator/scripts/pi_launch_test.sh` from the repository
+Run `bash skills/orchestrator/scripts/pi_launch_test.sh` from the repository
 root after changing Pi's documented launch or preflight. It executes the marked
 launch with a local CLI fixture and the real extractor, checks prompt-file
 refusal/fidelity, and on Windows exercises the real PID recorder and observer.

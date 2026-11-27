@@ -1,9 +1,9 @@
 ---
-name: mode-orchestrator
+name: orchestrator
 description: "Read a document that holds a todolist (a list of instructions) plus related context, then run each step as an isolated turn (Claude Code: a general-purpose subagent; Pi: a native `subagent` tool with the published delegation contract) prefixed with a mode:/role: header and the matching NEVER/DO rules — one mode and at most one role per turn, never mixed, autonomous modes only. Resolves a per-turn effort to a human-authored harness model profile, supports a bounded failed→debug→re-execute recovery loop and a bounded decision loop, and optionally reads workflow step guidance. First gates the input and rejects an insufficient todolist. Use when the user points at a design doc, plan, or handoff that contains a todolist and asks to orchestrate, run, or execute its steps mode-by-mode, or mentions role-mode driven subagent execution."
 ---
 
-# Mode Orchestrator
+# Orchestrator
 
 When the turn that invoked this skill carries a `[Progress Session]` header with a non-empty `current_project=`, or a step or the invocation names a project, read `references/taskflow-pj.md` first.
 
@@ -35,7 +35,7 @@ Flags use the `--` form on purpose. Never use `mode:` / `role:` colon-prefixes f
 Before Step 0, resolve which harness is running this skill and confirm this is not a nested invocation. Run exactly one command, **character for character as written here**:
 
 ```
-echo "harness-probe:[${CLAUDE_CODE_SESSION_ID:-}] depth:[${MODE_ORCH_DEPTH:-}]"
+echo "harness-probe:[${CLAUDE_CODE_SESSION_ID:-}] depth:[${ORCHESTRATOR_DEPTH:-}]"
 ```
 
 Copy that line; do not retype it, and do not "improve" it. Rewriting it as `printf`, dropping the quotes, or using `$VAR` in place of `${VAR:-}` produces a *different* command, and a permission allowlist that grants this one will refuse the variant. **A refusal is therefore evidence about your command first, and about the environment only second** — re-read what you actually sent, character by character, against the line above before concluding anything about the workspace's policy. (Measured 2026-08-12 in a session where this exact line was allowlisted: three separate runs each paraphrased it, were correctly refused, and each recorded the refusal in its run index as an environment restriction. **Measured the same day with no allow rule in force — the other half of the picture:** the literal line is refused there too. Claude Code's permission classifier returns `Contains expansion`, because `${VAR:-}` leaves nothing an allow prefix can match; a control run differing only in carrying a literal allow rule executed the same line. So a refusal on a run you did not allowlist is genuinely about the environment, and the STOP above is the correct response — on Claude Code a human lifts it by granting this one command, as a narrow literal rule in settings or `--allowedTools` carrying the line verbatim.)
@@ -54,7 +54,7 @@ Then read `harness-probe:`.
 
 After reading the selected harness reference, read `references/execution-profiles.md`. It is the authority for `basic` / `pro` / `ultra` mappings. A missing or malformed profile is `blocked` before delegation. Then read `references/delegation-contract.md` — the delegation and model-resolution contract this skill runs under: the route-availability rule, the model-request sources and their priority, resolution and approval, and the v2 ledger the run index records. It is harness-neutral; the harness reference read above names what this host publishes for each of its checks.
 
-**Route availability comes before Step 0.** Read whether the native subagent route is available through the observation route the harness reference names — never by launching a real agent to discover it. `unavailable`, or an observation route that does not exist, is `blocked` before any delegation, quoting the host's reason in the first report to the user. No permission state is computed: a refusal is decided per call at the host's boundary and classified afterwards, and an extension load error or a registered `tool_call` handler decides nothing. Every delegation, the restart judge included, goes through the native route; never through the CLI or a free shell. `MODE_ORCH_DEPTH` (above) is the defense of the CLI mechanics that remain for stop observation, not a delegation ground: what the native route must show is its own per-call recursion suppression and skill disablement.
+**Route availability comes before Step 0.** Read whether the native subagent route is available through the observation route the harness reference names — never by launching a real agent to discover it. `unavailable`, or an observation route that does not exist, is `blocked` before any delegation, quoting the host's reason in the first report to the user. No permission state is computed: a refusal is decided per call at the host's boundary and classified afterwards, and an extension load error or a registered `tool_call` handler decides nothing. Every delegation, the restart judge included, goes through the native route; never through the CLI or a free shell. `ORCHESTRATOR_DEPTH` (above) is the defense of the CLI mechanics that remain for stop observation, not a delegation ground: what the native route must show is its own per-call recursion suppression and skill disablement.
 
 **Fix `<ws>` in this step, before anything changes directory.** `<ws>` is the absolute path of the directory this session was started in, as your session context states its working directory, written with forward slashes (`C:/…` on Windows) — even when that is a worktree, and never one created later for this run. Nothing is added to the probe line to obtain it. A working directory your context does not state is `blocked`, with `<ws>` named: do not search for it.
 

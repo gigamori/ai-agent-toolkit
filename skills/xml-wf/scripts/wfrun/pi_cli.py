@@ -296,7 +296,7 @@ def classify_result_pi(returncode: int, stdout: str, stderr: str) -> claude_cli.
     stdout, stderr) into a CliResult (design phase6-run-pi-design.md §4.1).
 
     stdout is a JSONL event stream -- one JSON object per line
-    (mode-orchestrator's harness-pi.md, measured: session, agent_start,
+    (`orchestrator`'s harness-pi.md, measured: session, agent_start,
     turn_start, then message_start/message_update*/message_end per message,
     then turn_end, agent_end, agent_settled) -- NOT a single result object
     like `claude -p --output-format json`. Errors never surface on exit code

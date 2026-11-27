@@ -1,10 +1,10 @@
-# mode-orchestrator — User Guide
+# orchestrator — User Guide
 
-User-facing guide for the `mode-orchestrator` skill: it reads a document that
+User-facing guide for the `orchestrator` skill: it reads a document that
 already contains a **todolist** (a list of instructions) plus the context those
 steps need, then runs each step as an isolated subagent turn tagged with a
 role-mode `mode:` / `role:` header. The LLM-facing spec lives in this skill's
-`SKILL.md` (under `skills/mode-orchestrator/`). For authoring workflow specs, see
+`SKILL.md` (under `skills/orchestrator/`). For authoring workflow specs, see
 `WORKFLOW_SPEC_AUTHORING.md` next to this file. (Japanese version:
 `USER_GUIDE_ja.md`.)
 
@@ -30,7 +30,7 @@ Point the skill at a design doc, plan, or handoff that contains a todolist and
 ask to orchestrate / run / execute its steps mode-by-mode. Typical trigger:
 
 ```
-Use mode-orchestrator on path/to/plan.md
+Use orchestrator on path/to/plan.md
 ```
 
 ## Requirements — the Step 0 gate
@@ -680,7 +680,7 @@ claim about which file it edited; change-reports are self-attested.
 
 ## Related docs
 
-- LLM-facing spec: `SKILL.md` (under `skills/mode-orchestrator/`).
+- LLM-facing spec: `SKILL.md` (under `skills/orchestrator/`).
 - Authoring a workflow spec: `WORKFLOW_SPEC_AUTHORING.md` next to this file.
-- The bundled specs: `skills/mode-orchestrator/workflows/dev.md` and
-  `skills/mode-orchestrator/workflows/research.md`.
+- The bundled specs: `skills/orchestrator/workflows/dev.md` and
+  `skills/orchestrator/workflows/research.md`.

@@ -14,7 +14,7 @@
 - **[USER_GUIDE_ja.md](USER_GUIDE_ja.md)** — 非開発者の人間ユーザ向けの実践的な
   手順ガイド。英語版は [USER_GUIDE.md](USER_GUIDE.md)。
 - **[AUTHORING_CONTRACT.md](AUTHORING_CONTRACT.md)** — スキル編集者向けの保守義務
-  （英語のみ）: 3面（cc/pi/run-llm）整合性、mode-orchestrator との関係（両スキルが
+  （英語のみ）: 3面（cc/pi/run-llm）整合性、`orchestrator` との関係（両スキルが
   そろえている再投入ゲートを含む）、`modes/` 伝播の参照先。
 
 正典となる技術仕様はスキルの `references/spec.md` です。本 README はその要約であり、
@@ -152,9 +152,9 @@ grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 
 **導入後に変わること。**
 - 拡張はマシン全体に効きます。この agent ディレクトリを読む Pi プロセスはすべて
-  読み込みます。`run-pi` と mode-orchestrator の CLI 経路の `pi -p` の子も含みます。
+  読み込みます。`run-pi` と `orchestrator` の CLI 経路の `pi -p` の子も含みます。
   `run-pi` は `--no-extensions` を渡さず（モデル名の解決に拡張が要るため）、
-  `--tools` は `tools=` を持つステップにだけ渡します。mode-orchestrator の起動は
+  `--tools` は `tools=` を持つステップにだけ渡します。`orchestrator` の起動は
   どちらも渡しません。そのように起動した子は `subagent` ツールを持ちます。修正済みの
   core では、その子の子には渡らないので、深さが増えるのは 1 段までです。これは
   ソースの読解で、`pi -p` を実行して確かめたものではありません。

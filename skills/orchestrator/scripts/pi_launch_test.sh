@@ -45,7 +45,7 @@ function prepare(name, kind, realRecorder = false, stream = 'stream-normal.jsonl
   if (kind !== 'missing') fs.writeFileSync(promptFile, kind === 'empty' ? '' : prompt, 'utf8');
   const stub = `${runDir}/cli.js`;
   const fixture = path.join(here, 'fixtures', stream);
-  fs.writeFileSync(stub, `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(`${stem}-argv.json`)},JSON.stringify({argv:process.argv.slice(2),depth:process.env.MODE_ORCH_DEPTH}),'utf8');process.stdout.write(fs.readFileSync(${JSON.stringify(fixture)},'utf8'));${realRecorder ? `const end=Date.now()+12000;const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(`${stem}-pids.json`)})){clearInterval(timer);}else if(Date.now()>end){clearInterval(timer);process.exitCode=72;}},50);` : ''}`, 'utf8');
+  fs.writeFileSync(stub, `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(`${stem}-argv.json`)},JSON.stringify({argv:process.argv.slice(2),depth:process.env.ORCHESTRATOR_DEPTH}),'utf8');process.stdout.write(fs.readFileSync(${JSON.stringify(fixture)},'utf8'));${realRecorder ? `const end=Date.now()+12000;const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(`${stem}-pids.json`)})){clearInterval(timer);}else if(Date.now()>end){clearInterval(timer);process.exitCode=72;}},50);` : ''}`, 'utf8');
   const scripts = realRecorder ? here.replaceAll('\\', '/') : runDir;
   if (!realRecorder) fs.writeFileSync(`${runDir}/stop_observe.js`, `require('node:fs').writeFileSync(${JSON.stringify(`${stem}-recorder`)},'reached','utf8');`, 'utf8');
   const values = {
@@ -69,7 +69,7 @@ try {
       const test = prepare(kind, kind);
       const result = run(test.command);
       assert.equal(result.status, 64, JSON.stringify(result));
-      assert.match(result.stderr, /mode-orchestrator: prompt preflight failed/);
+      assert.match(result.stderr, /(?<![\w-])orchestrator: prompt preflight failed/);
       assert.equal(result.stdout, '');
       assert.equal(fs.existsSync(`${test.stem}-argv.json`), false);
       assert.equal(fs.existsSync(`${test.stem}-recorder`), false);

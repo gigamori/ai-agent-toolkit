@@ -574,7 +574,7 @@ def _is_scratch_path(rel: str) -> bool:
 
     The `tmp/` under the workspace root (`STATE_ROOT`) is the one temporary
     root a workspace has: not indexed, not committed, no promise that anything
-    survives. The mode-orchestrator run directory, `<ws>/tmp/runs` (`<ws>` is
+    survives. The `orchestrator` run directory, `<ws>/tmp/runs` (`<ws>` is
     the directory the session was started in), is under it when `<ws>` is the
     workspace root or is under that `tmp/`, so a single orchestrated run would
     otherwise append hundreds of its own artifact paths to the ledger and bury

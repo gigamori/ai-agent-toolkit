@@ -34,7 +34,7 @@ SECTION_SIGN = re.compile(r"§")
 COMMIT_HASH = re.compile(r"\bcommit [0-9a-f]{7,}\b")
 
 SKIP_WALK = {".git", "_projects", "node_modules", ".venv", "tmp",
-             "mode-orchestrator-runs", "analytics-expert-using-sql-runs",
+             "orchestrator-runs", "analytics-expert-using-sql-runs",
              "notes", "__pycache__"}
 
 

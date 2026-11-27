@@ -152,7 +152,7 @@ check "the manifest lists the deliverable, the stop record and the transcript, i
 check "each entry carries the checksum the file has" "$([ "$(json_of "$STEM-evidence.json" files.2.sha256)" = "$(sha256sum "$TRANS" | cut -d' ' -f1)" ] && echo 1 || echo 0)"
 check "each entry carries its line count" "$([ "$(json_of "$STEM-evidence.json" files.2.lines)" = "3" ] && [ "$(json_of "$STEM-evidence.json" files.0.lines)" = "2" ] && echo 1 || echo 0)"
 check "the manifest carries the cause and the attempt's deadline" "$([ "$(json_of "$STEM-evidence.json" cause)/$(json_of "$STEM-evidence.json" d_prev)" = "ended/600" ] && echo 1 || echo 0)"
-check "the manifest carries the judge's own end marker and deadline" "$([ "$(has '[[MO-JUDGE-END ' "$(json_of "$STEM-evidence.json" judge.sentinel)")" = "1" ] && [ "$(json_of "$STEM-evidence.json" judge.timeout)" = "900" ] && echo 1 || echo 0)"
+check "the manifest carries the judge's own end marker and deadline" "$([ "$(has '[[ORCH-JUDGE-END ' "$(json_of "$STEM-evidence.json" judge.sentinel)")" = "1" ] && [ "$(json_of "$STEM-evidence.json" judge.timeout)" = "900" ] && echo 1 || echo 0)"
 
 issue_case i3
 check "the prompt names the record and the listed files" "$(has_all "$(cat "$STEM-judge-prompt.md")" "$(json_of "$STEM-evidence.json" judge.record_path)" "$(json_of "$STEM-evidence.json" files.2.path)")"
@@ -343,7 +343,7 @@ method: restart
 evidence:
 - $TRANS#L2-L2: it was writing one file whole
 limits: none
-[[MO-JUDGE-END another-judge]]
+[[ORCH-JUDGE-END another-judge]]
 EOF
 ask
 refused "a record that ends in another judge's marker is refused"

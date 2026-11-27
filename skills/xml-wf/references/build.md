@@ -158,7 +158,7 @@ seeing, also attach a diagram via `$WFRUN viz <path> --out <path>.mmd`.
 
 ## Model selection
 
-Canonical for both this skill and `mode-orchestrator` — that skill's
+Canonical for both this skill and `orchestrator` — that skill's
 `AUTHORING_CONTRACT.md` points here rather than restating the lists, so they
 cannot drift.
 
@@ -215,8 +215,8 @@ per backend:**
 
 | Site | Constrained by the Orchestrator list? |
 |---|---|
-| mode-orchestrator's own orchestrating agent, CC facet | **yes** |
-| mode-orchestrator's own orchestrating agent, Pi facet | **yes** |
+| `orchestrator`'s own orchestrating agent, CC facet | **yes** |
+| `orchestrator`'s own orchestrating agent, Pi facet | **yes** |
 | xml-wf under `run-llm` — the hosting session that executes the dispatch lines | **yes**, though xml-wf does not select it; the host does |
 | xml-wf under `run-cc` / `run-pi` | **no — nothing at all**. `wfrun` is Python; there is no LLM driver in the run, so every model is a delegated child |
 | any delegated child turn, either skill | **no** |
@@ -270,7 +270,7 @@ Reading these numbers:
 - **A measurement licenses a role, not a family name.** The two flash-lite
   variants hold opposite records, so neither name generalizes: `3.5-flash-lite`
   raised 3/3 here yet was **rejected for the orchestrator layer on 2026-08-17**
-  (driving a mode-orchestrator run it set no timeout on any of its 3
+  (driving an `orchestrator` run it set no timeout on any of its 3
   delegations and dropped every other element that harness reference requires),
   while `3.1-flash-lite` raised nothing yet ruled 40/40. Read every model name
   in this section as a claim about the role it was measured in, and re-measure
@@ -281,7 +281,7 @@ Reading these numbers:
 - **The tier vocabulary itself carries no floor guarantee.** A tier value is
   a difficulty label a builder assigns, not a model; the floor above belongs
   to whichever model that tier currently resolves to in `model_map.json`
-  (or, for mode-orchestrator, `execution-profiles.md`'s cells), and must be
+  (or, for `orchestrator`, `execution-profiles.md`'s cells), and must be
   re-checked whenever that binding changes — a rebound tier does not inherit
   the floor status of what it used to resolve to. Meeting or missing this
   floor is never a reason to add the bound model to the Approved candidates

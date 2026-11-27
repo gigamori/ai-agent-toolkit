@@ -174,7 +174,7 @@ Notes about the work go here (free to rewrite).
 
 ### Orchestrating a task's Next Steps (optional)
 
-For a bigger task, you can hand the whole `## Next Steps` list to the **mode-orchestrator** skill, which assigns a mode to each step, splits it at mode boundaries, and runs every step as an isolated turn. This is an opt-in extra — manual step-by-step progress is unchanged and remains the default.
+For a bigger task, you can hand the whole `## Next Steps` list to the **`orchestrator`** skill, which assigns a mode to each step, splits it at mode boundaries, and runs every step as an isolated turn. This is an opt-in extra — manual step-by-step progress is unchanged and remains the default.
 
 **Rules that must not be dropped:**
 
@@ -182,17 +182,17 @@ For a bigger task, you can hand the whole `## Next Steps` list to the **mode-orc
 - **If the skill is not available, do not imitate it.** Fall back to manual step progression. An improvised "orchestration" has none of the skill's guarantees — no sufficiency gate, no turn isolation, no reply contract, no recovery loop — while still performing the real source edits.
 - **Drive it with a mid-tier or better model.** A weak model does not simply fail — it invents a plausible-looking plan with mode names that do not exist and proceeds, which is the imitation the rule above forbids. Measured: two samples on a small model produced zero correct runs, while two samples on the next tier up produced two.
 
-**Prerequisite — read this first.** mode-orchestrator is **not** part of the taskflow plugin and is not installed by `/plugin install taskflow@ai-agent-toolkit`. It is a standalone skill at `skills/mode-orchestrator/` in the [ai-agent-toolkit](https://github.com/gigamori/ai-agent-toolkit) repository; install it separately (e.g. copy that directory into your skills directory). Without it, everything on this page still works — only this subsection does not apply.
+**Prerequisite — read this first.** `orchestrator` is **not** part of the taskflow plugin and is not installed by `/plugin install taskflow@ai-agent-toolkit`. It is a standalone skill at `skills/orchestrator/` in the [ai-agent-toolkit](https://github.com/gigamori/ai-agent-toolkit) repository; install it separately (e.g. copy that directory into your skills directory). Without it, everything on this page still works — only this subsection does not apply.
 
 **Before you start:**
 
-1. Confirm mode-orchestrator is available. If it is not, stop here and work the steps manually.
+1. Confirm `orchestrator` is available. If it is not, stop here and work the steps manually.
 2. Check for an existing run directory (`<ws>/tmp/runs/<YYYY-MM-DD>_<task-slug>/`, where `<ws>` is the directory the session was started in). If one exists, reconcile it against `## Next Steps` **before** starting a new run: drop the steps its index shows as finished, and if a decision request is still unanswered, copy its file path and its question to the top of the list. A stale list would re-run source edits that already happened.
 3. Start the task (`/progress start <id>`) if it is not started yet.
 4. Commit or stash work in progress. Orchestrated steps edit real files in the shared tree, and the skill provides no rollback.
 5. Ask for the run. Point at the task file and name the skill — for example:
 
-   > Run the `## Next Steps` in `_projects/<project>/tasks/1_in_progress/<task>.md` with mode-orchestrator, using `--workflow=dev`.
+   > Run the `## Next Steps` in `_projects/<project>/tasks/1_in_progress/<task>.md` with `orchestrator`, using `--workflow=dev`.
 
    `--workflow=dev` is the default for implementation work: it is where the choice of turn kinds and models comes from, which is why the task file itself carries none. Pick a different workflow spec if one fits the task better. Two more flags are worth knowing: `--auto` skips the turn-plan approval, and `--decider` (default: you) decides who answers when a step hits a fork it cannot resolve alone.
 

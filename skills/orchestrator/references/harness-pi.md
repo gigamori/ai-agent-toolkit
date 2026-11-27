@@ -22,12 +22,12 @@ for the file.
 - `<pi-reply>` — root = **the agent dir**:
 
 ```
-node -e "console.log(require('path').resolve(process.env.PI_CODING_AGENT_DIR || require('os').homedir() + '/.pi/agent', 'skills/mode-orchestrator/scripts/pi_reply.js'))"
+node -e "console.log(require('path').resolve(process.env.PI_CODING_AGENT_DIR || require('os').homedir() + '/.pi/agent', 'skills/orchestrator/scripts/pi_reply.js'))"
 ```
 
   The output is the whole path in platform form and honors
   `PI_CODING_AGENT_DIR` (the shadow-agent-dir lever in
-  `docs/skills/mode-orchestrator/AUTHORING_CONTRACT.md`). Never hard-code
+  `docs/skills/orchestrator/AUTHORING_CONTRACT.md`). Never hard-code
   `~/.pi/…`: under `MSYS_NO_PATHCONV=1` the tilde form fails with
   `Cannot find module 'C:\c\Users\…'`.
 
@@ -186,7 +186,7 @@ it; the options each skill adds follow the block.
 
 What this skill adds to the contract:
 
-- `MODE_ORCH_DEPTH=1` — recursion guard, layer 1. Step -1 stops on it. Pi's
+- `ORCHESTRATOR_DEPTH=1` — recursion guard, layer 1. Step -1 stops on it. Pi's
   `bash` tool passes `process.env` to children (verified end-to-end).
 - `--no-skills` is layer 2. Both layers are required; an unbounded recursive Pi
   subagent swarm has happened.
@@ -219,7 +219,7 @@ it does not remove the OS limit on the later node argument vector.
 
 A failed write stops the run `blocked` before calling the shell. In the call,
 read failure or empty content exits 64 with the fixed diagnostic prefix
-`mode-orchestrator: prompt preflight failed`. Treat that diagnostic as
+`orchestrator: prompt preflight failed`. Treat that diagnostic as
 `blocked`, not `aborted`: record the path, failure stage and actual diagnostic
 in run index prose, then stop. There is no delegation, attempt record, stop
 observation, judge or retry. This takes precedence over the direct re-run
@@ -233,14 +233,14 @@ Invocation shape (substitute the P0 values; do not re-derive them):
 ```
 PROMPT_FILE="<run-dir>/<turn-key>-<attempt>-prompt.md"
 PROMPT=$(< "$PROMPT_FILE") || {
-  printf 'mode-orchestrator: prompt preflight failed: cannot read %s\n' "$PROMPT_FILE" >&2
+  printf 'orchestrator: prompt preflight failed: cannot read %s\n' "$PROMPT_FILE" >&2
   exit 64
 }
 [[ -n "$PROMPT" ]] || {
-  printf 'mode-orchestrator: prompt preflight failed: empty %s\n' "$PROMPT_FILE" >&2
+  printf 'orchestrator: prompt preflight failed: empty %s\n' "$PROMPT_FILE" >&2
   exit 64
 }
-MSYS_NO_PATHCONV=1 MODE_ORCH_DEPTH=1 node <pi-cli-entry> -p --mode json \
+MSYS_NO_PATHCONV=1 ORCHESTRATOR_DEPTH=1 node <pi-cli-entry> -p --mode json \
    --model <the turn's resolved model> \
    --no-skills --session-dir <run-dir>/sessions "$PROMPT" \
    < /dev/null > <run-dir>/raw/<turn-key>-<attempt>.jsonl &

@@ -186,7 +186,7 @@ nothing a prefix can match. Grant this one rule in the settings that run reads,
 or pass it as `--allowedTools`:
 
 ```
-"Bash(echo \"harness-probe:[${CLAUDE_CODE_SESSION_ID:-}] depth:[${MODE_ORCH_DEPTH:-}]\")"
+"Bash(echo \"harness-probe:[${CLAUDE_CODE_SESSION_ID:-}] depth:[${ORCHESTRATOR_DEPTH:-}]\")"
 ```
 
 Without it the run stops at Step -1, by design.
@@ -195,7 +195,7 @@ A second rule the headless run needs: `--allowedTools` carries an allow **list**
 — with only the probe rule on it, every other tool (file reads included) is
 denied in `-p` mode, and the run blocks on unreadable references, a stop
 unrelated to delegation. Add the skill directory for the session —
-`--add-dir C:/Users/<user>/.claude/skills/mode-orchestrator` — alongside the
+`--add-dir C:/Users/<user>/.claude/skills/orchestrator` — alongside the
 probe rule (measured 2026-11-04, E2E round: two runs lost to exactly this
 before the third completed).
 

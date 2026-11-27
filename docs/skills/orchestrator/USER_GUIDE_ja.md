@@ -1,6 +1,6 @@
-# mode-orchestrator — ユーザーガイド
+# orchestrator — ユーザーガイド
 
-`mode-orchestrator` スキルの利用者向けガイド。**todolist**（指示のリスト）と各ステップに必要な context をすでに含むドキュメントを読み、各ステップを role-mode の `mode:` / `role:` ヘッダを付けた隔離 subagent ターンとして実行する。LLM 向けの仕様は本スキルの `SKILL.md`（`skills/mode-orchestrator/` 配下）にある。workflow spec の書き方は同じフォルダの `WORKFLOW_SPEC_AUTHORING.md` を参照。（英語版: `USER_GUIDE.md`）
+`orchestrator` スキルの利用者向けガイド。**todolist**（指示のリスト）と各ステップに必要な context をすでに含むドキュメントを読み、各ステップを role-mode の `mode:` / `role:` ヘッダを付けた隔離 subagent ターンとして実行する。LLM 向けの仕様は本スキルの `SKILL.md`（`skills/orchestrator/` 配下）にある。workflow spec の書き方は同じフォルダの `WORKFLOW_SPEC_AUTHORING.md` を参照。（英語版: `USER_GUIDE.md`）
 
 ## 何をするか
 
@@ -16,7 +16,7 @@
 todolist を含む設計ドキュメント・plan・handoff を指し、mode ごとに orchestrate / run / execute するよう依頼する。典型的なトリガー:
 
 ```
-path/to/plan.md に mode-orchestrator を使って
+path/to/plan.md に orchestrator を使って
 ```
 
 ## 前提 — Step 0 ゲート
@@ -305,6 +305,6 @@ change-report が「どのファイルを編集したか」と主張する内容
 
 ## 関連ドキュメント
 
-- LLM 向け仕様: `SKILL.md`（`skills/mode-orchestrator/` 配下）。
+- LLM 向け仕様: `SKILL.md`（`skills/orchestrator/` 配下）。
 - workflow spec の書き方: 同じフォルダの `WORKFLOW_SPEC_AUTHORING.md`。
-- 同梱の spec: `skills/mode-orchestrator/workflows/dev.md` と `skills/mode-orchestrator/workflows/research.md`。
+- 同梱の spec: `skills/orchestrator/workflows/dev.md` と `skills/orchestrator/workflows/research.md`。

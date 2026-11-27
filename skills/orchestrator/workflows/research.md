@@ -83,7 +83,7 @@ Do not rely on a turn remembering an artifact that is not supplied through its i
 
 Workflow prose outside the todolist is not injected into autonomous turns. A turn applies the policies below only when it receives them. Pass them to every step, either:
 
-- as this workflow file, by the absolute path `<this skill's dir>/workflows/research.md`, with `<this skill's dir>` replaced by the directory the mode-orchestrator skill is loaded from; or
+- as this workflow file, by the absolute path `<this skill's dir>/workflows/research.md`, with `<this skill's dir>` replaced by the directory the orchestrator skill is loaded from; or
 - as a dedicated policy artifact holding the Turn policy sections listed for that step, by absolute path.
 
 Write an input path as an absolute path, with forward slashes on Windows (`C:/…`), never with `~`. A relative path resolves against the workspace the run was started in, not against `<this skill's dir>`.

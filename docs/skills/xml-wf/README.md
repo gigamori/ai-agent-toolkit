@@ -16,7 +16,7 @@ when the skill runs.
   non-developer human users. See also [USER_GUIDE_ja.md](USER_GUIDE_ja.md).
 - **[AUTHORING_CONTRACT.md](AUTHORING_CONTRACT.md)** — maintenance obligations
   for skill editors: multi-facet (cc/pi/run-llm) integrity, relationship to
-  mode-orchestrator (including the restart gate the two skills align),
+  `orchestrator` (including the restart gate the two skills align),
   `modes/` propagation pointer.
 
 The canonical technical spec is the skill's `references/spec.md`. This README
@@ -162,9 +162,9 @@ listing in Git Bash.
 **What else changes once it is installed.**
 - The extension is machine-wide: every Pi process that reads this agent
   directory loads it. That includes the `pi -p` children of `run-pi` and of
-  mode-orchestrator's CLI route. `run-pi` does not pass `--no-extensions`
+  `orchestrator`'s CLI route. `run-pi` does not pass `--no-extensions`
   (model names resolve through extensions), and passes `--tools` only for a step
-  that has `tools=`; mode-orchestrator's launch passes neither. A child started
+  that has `tools=`; `orchestrator`'s launch passes neither. A child started
   that way has the `subagent` tool. With the fixed core that child's own
   children do not, so the depth grows by one level at most. This is read from
   the source, not from a run of `pi -p`.

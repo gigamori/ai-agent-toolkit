@@ -2,7 +2,7 @@
 
 A workflow spec supplies guidance for one task type. The todolist is authoritative;
 this spec only recommends a sequence, pins an effort where needed, and sets failure
-policy. See `docs/skills/mode-orchestrator/WORKFLOW_SPEC_AUTHORING.md`.
+policy. See `docs/skills/orchestrator/WORKFLOW_SPEC_AUTHORING.md`.
 
 ## Target task type
 

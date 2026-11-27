@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turn watchdog for mode-orchestrator.
+# Turn watchdog for orchestrator.
 #
 # Purpose: bound a delegated turn in wall-clock time and detect a subagent that
 # stops generating. The orchestrator is event-driven and cannot poll on its own;

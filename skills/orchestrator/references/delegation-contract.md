@@ -1,6 +1,6 @@
 # Delegation contract — `mo-delegation-v2`
 
-The normative definitions for how mode-orchestrator delegates without giving a
+The normative definitions for how orchestrator delegates without giving a
 child more authority than the parent, adopts a model request, resolves and
 approves it, pins it at launch, and records the run. `SKILL.md` and both harness
 references point here instead of restating structures; this file is the one
@@ -60,7 +60,7 @@ Recursion and skills: a child never re-delegates. The call must carry the
 host's per-call recursion suppression (a `nested: false` equivalent). The
 child must not load skills — host-fixed or call-specified. "Don't use them" in
 the prompt is not an equivalent guarantee. The orchestrator is never
-restarted from a child. `MODE_ORCH_DEPTH` stays as the defense of the CLI
+restarted from a child. `ORCHESTRATOR_DEPTH` stays as the defense of the CLI
 mechanics that remain only for stop observation, not as a delegation ground.
 A refused operation is not retried in another shape; a withdrawn permission
 stops the run. Only an ordinary transient launch failure feeds the existing

@@ -147,11 +147,11 @@ def test_lexical(root: Path) -> None:
 
 def test_query_doc() -> None:
     print("--- build_query_doc / sanitize ---")
-    doc = np.build_query_doc('claude -p で "run" -2 の設計 mode-orchestrator')
+    doc = np.build_query_doc('claude -p で "run" -2 の設計 role-mode')
     lines = doc.split("\n")
-    check(lines[0] == "vec: claude p で run 2 の設計 mode-orchestrator",
+    check(lines[0] == "vec: claude p で run 2 の設計 role-mode",
           f"vec line drops quotes and dashes after whitespace (got {lines[0]!r})")
-    check(lines[1:] == ["lex: claude", "lex: mode-orchestrator", "lex: 設計"],
+    check(lines[1:] == ["lex: claude", "lex: role-mode", "lex: 設計"],
           f"one lex line per term: ASCII words minus stopwords, CJK split on hiragana (got {lines[1:]})")
 
 

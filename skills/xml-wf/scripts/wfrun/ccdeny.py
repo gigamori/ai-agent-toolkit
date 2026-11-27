@@ -176,7 +176,7 @@ def _find_transcript(root: Path, session: str, description: str) -> Path | None:
     """The transcript of this session's agent delegated under `description`.
 
     Descriptions are unique per attempt by construction; if one repeats anyway,
-    the most recently written agent is taken, as mode-orchestrator's scan does.
+    the most recently written agent is taken, as `orchestrator`'s scan does.
     """
     best, best_mtime = None, -1.0
     for meta in root.glob(f"*/{session}/subagents/{_AGENT_PREFIX}*{_META_SUFFIX}"):

@@ -174,7 +174,7 @@ updated: 2026-05-14
 
 ### タスクの Next Steps をオーケストレーションする（任意）
 
-大きめのタスクなら、`## Next Steps` のリストごと **mode-orchestrator** スキルに渡せる。スキルが各ステップに mode を割り当て、mode の境界で分割し、1 ステップを 1 つの独立したターンとして実行する。これは opt-in の追加手段で、従来の手動によるステップ進行は無変更・既定のままだ。
+大きめのタスクなら、`## Next Steps` のリストごと **`orchestrator`** スキルに渡せる。スキルが各ステップに mode を割り当て、mode の境界で分割し、1 ステップを 1 つの独立したターンとして実行する。これは opt-in の追加手段で、従来の手動によるステップ進行は無変更・既定のままだ。
 
 **落としてはいけないルール:**
 
@@ -182,17 +182,17 @@ updated: 2026-05-14
 - **スキルが無い場合、その振る舞いを模倣しない。** 手動のステップ進行にフォールバックすること。即席の「オーケストレーション」はスキルの保証を一切持たない（入力ゲートなし・ターン分離なし・応答契約なし・リカバリループなし）一方で、ソースの実編集だけは行われる。
 - **中位以上のモデルで駆動すること。** 弱いモデルは単に失敗するのではなく、**実在しない mode 名でもっともらしい計画を捏造して先へ進む** — 上のルールが禁じている模倣そのものだ。実測では、小さいモデルの 2 標本は正しい実行 0、一段上のモデルの 2 標本は 2 だった。
 
-**前提 — 最初に読むこと。** mode-orchestrator は taskflow プラグインの一部では**なく**、`/plugin install taskflow@ai-agent-toolkit` では入らない。[ai-agent-toolkit](https://github.com/gigamori/ai-agent-toolkit) リポジトリの `skills/mode-orchestrator/` にある独立したスキルで、別途導入する必要がある（例: そのディレクトリを自分の skills ディレクトリにコピーする）。無くてもこのページの他の内容はすべて動く — この項が適用外になるだけだ。
+**前提 — 最初に読むこと。** `orchestrator` は taskflow プラグインの一部では**なく**、`/plugin install taskflow@ai-agent-toolkit` では入らない。[ai-agent-toolkit](https://github.com/gigamori/ai-agent-toolkit) リポジトリの `skills/orchestrator/` にある独立したスキルで、別途導入する必要がある（例: そのディレクトリを自分の skills ディレクトリにコピーする）。無くてもこのページの他の内容はすべて動く — この項が適用外になるだけだ。
 
 **始める前に:**
 
-1. mode-orchestrator が利用可能か確認する。無ければここで止め、手動でステップを進める。
+1. `orchestrator` が利用可能か確認する。無ければここで止め、手動でステップを進める。
 2. 既存の run ディレクトリ（`<ws>/tmp/runs/<YYYY-MM-DD>_<task-slug>/`。`<ws>` はセッションを起動したディレクトリ）が無いか確認する。あれば新しい run を始める**前に** `## Next Steps` と突き合わせる: index が完了と示すステップを落とし、未回答の決定要求があればそのファイルパスと質問をリストの先頭に転記する。古いままのリストは、既に行われたソース編集をもう一度走らせてしまう。
 3. 未着手なら `/progress start <id>` でタスクを開始する。
 4. 作業中の変更を commit または stash する。オーケストレーションされたステップは共有ツリーの実ファイルを編集し、スキルはロールバックを提供しない。
 5. run を依頼する。タスクファイルを指し、スキル名を挙げる — 例:
 
-   > `_projects/<project>/tasks/1_in_progress/<task>.md` の `## Next Steps` を mode-orchestrator で実行して。`--workflow=dev` を使うこと。
+   > `_projects/<project>/tasks/1_in_progress/<task>.md` の `## Next Steps` を `orchestrator` で実行して。`--workflow=dev` を使うこと。
 
    `--workflow=dev` は実装系の作業での既定だ。ターンの種類と model の選択はここから来る — だからタスクファイル側には書かない。タスクに合う別の workflow spec があればそちらを選ぶ。ほかに 2 つ、`--auto` は turn plan の承認を省略し、`--decider`（既定はあなた）はステップが単独で解決できない分岐に当たったとき誰が答えるかを決める。
 

@@ -299,7 +299,7 @@ function issue(args) {
   const listed = evidenceSources(flags, files, transcripts)
     .map(([kind, file]) => evidenceEntry(kind, file));
   const token = crypto.randomBytes(TOKEN_BYTES).toString("hex");
-  const sentinel = `[[MO-JUDGE-END ${token}]]`;
+  const sentinel = `[[ORCH-JUDGE-END ${token}]]`;
   const description = `mo-judge ${path.basename(files.stem)} ${token}`;
   const prompt = judgePrompt(files, listed, { sentinel });
   const manifest = {
