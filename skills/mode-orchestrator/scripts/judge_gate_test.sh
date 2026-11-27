@@ -544,7 +544,9 @@ allowed "after an attempt that only ended, a next-timeout in the record is not t
 
 if [ "$WINDOWS" = 1 ]; then
   issue_case c29
-  MSYS_FORM="$(cygpath -u "$TRANS")"
+  MIXED_FORM="$(cygpath -m "$TRANS")"
+  DRIVE="${MIXED_FORM:0:1}"
+  MSYS_FORM="/${DRIVE,,}${MIXED_FORM:2}"
   mk_record <<EOF
 verdict: allow
 method: restart

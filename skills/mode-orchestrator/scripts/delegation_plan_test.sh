@@ -2092,7 +2092,7 @@ case $(uname -s) in
     native_script=$script
     script=$(cygpath -m "$script")
     export MSYS_NO_PATHCONV=1
-    msys_path() { cygpath -u "$tmp/$1"; }
+    msys_path() { local m d; m=$(cygpath -m "$tmp/$1"); d=${m:0:1}; printf '/%s%s\n' "${d,,}" "${m:2}"; }
     MEV=(--approvals "$(msys_path approvals.jsonl)" --resolutions "$(msys_path resolutions.jsonl)" --policy "$(msys_path policy.jsonl)")
     expect_ok "validate reads MSYS-form ledger and evidence paths" validate --file "$(msys_path ledger.jsonl)" "${MEV[@]}"
     expect_ok "audit reads MSYS-form ledger and evidence paths" audit --file "$(msys_path ledger.jsonl)" "${MEV[@]}"

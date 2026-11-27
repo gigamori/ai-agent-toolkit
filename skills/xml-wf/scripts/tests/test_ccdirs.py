@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -178,7 +179,8 @@ class SettingsGuardTest(_TmpHomeCase):
             import io
             import contextlib
             buf = io.StringIO()
-            with contextlib.redirect_stderr(buf):
+            with contextlib.redirect_stderr(buf), \
+                    mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "abc"}):
                 _warn_if_no_llm_guard()
             self.assertNotIn(LLM_GUARD_MARKER, buf.getvalue())
             self.assertEqual(buf.getvalue(), "")

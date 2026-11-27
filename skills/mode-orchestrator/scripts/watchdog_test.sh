@@ -120,6 +120,20 @@ fake_agent() {
   AGENT_JSONL="$dir/agent-x.jsonl"
 }
 
+traced_deadline() {
+  local mode="$1" log="$CASE/$1.trace.log" pid
+  bash "$WATCHDOG" --deliv - --desc "d" --mode "$mode" --poll 1 \
+    --project-root "$PROOT" --log "$log" >/dev/null 2>&1 &
+  pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q '] start ' "$log" 2>/dev/null && break
+    sleep 1
+  done
+  kill -KILL "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  sed -n 's/.*\] start .* deadline=\([0-9]*\)s .*/\1/p' "$log"
+}
+
 echo "watchdog self-tests"
 echo
 
@@ -267,6 +281,16 @@ done
 newcase deadline-override
 run_wd --deliv - --desc "d" --mode plan --deadline 2 --poll 1 --project-root "$PROOT"
 expect "--deadline overrides the mode's budget" TIMEOUT 1
+
+newcase auto-mode-deadline
+for pair in survey:auto-survey plan:auto-plan execute:auto-execute; do
+  base="${pair%%:*}"
+  auto="${pair#*:}"
+  base_deadline="$(traced_deadline "$base")"
+  WD_OUT="$(traced_deadline "$auto")"
+  WD_RC=0
+  expect "$auto takes $base's deadline" "${base_deadline:-<none>}" 0
+done
 
 expect_grep "STALL is configured at the top of the script" '^STALL=600$' "$WATCHDOG"
 expect_grep "DEADLINE_SURVEY is 7200" '^DEADLINE_SURVEY=7200$' "$WATCHDOG"
