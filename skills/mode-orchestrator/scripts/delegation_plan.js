@@ -943,10 +943,9 @@ class Checker {
   conversion() {
     const ledger = this.ledger;
     const attemptsByDelegation = new Map();
-    for (const { entry } of ledger.attempts) {
-      const list = attemptsByDelegation.get(entry.delegation_id) || [];
-      list.push(entry);
-      attemptsByDelegation.set(entry.delegation_id, list);
+    for (const attempt of ledger.attempts) {
+      const id = attempt.entry.delegation_id;
+      if (!attemptsByDelegation.has(id)) attemptsByDelegation.set(id, attempt);
     }
     for (const { line, entry } of ledger.delegations) {
       const where = `line ${line} (delegation ${entry.id})`;
@@ -1010,31 +1009,29 @@ class Checker {
       if (!turn || turn.record !== "turn") continue;
       const where = `line ${line} (delegation ${entry.id})`;
       this.checkThinkingBinding(turn.selection, entry.actual_selection_args, where, "actual_selection_args");
-      this.reportContradictionDelegation(entry, turn, where);
+      this.reportContradictionDelegation(entry, turn, attemptsByDelegation.get(entry.id), where);
     }
   }
 
-  reportContradictionDelegation(delegationEntry, turnEntry, where) {
+  reportContradictionDelegation(delegationEntry, turnEntry, attempt, where) {
     const selection = turnEntry.selection;
+    const status = attempt?.entry.effective_status;
     if (delegationEntry.reported_model !== null && selection.resolved_model !== null && delegationEntry.reported_model !== selection.resolved_model) {
-      const attempts = this.ledger.attempts.filter(({ entry }) => entry.turn === turnEntry.key);
-      const latest = attempts[attempts.length - 1];
-      this.check(latest !== undefined && latest.effective_status === "blocked", where, `reported model contradicts the approved resolution: turn must be blocked (got ${latest ? latest.effective_status : "no attempt"})`);
-      this.noFurtherWork(turnEntry.key, where, "reported model contradiction");
+      this.check(status === "blocked", where, `reported model contradicts the approved resolution: turn must be blocked (got ${status ?? "no attempt"})`);
+      if (attempt) this.noFurtherWork(turnEntry.key, attempt.line, where, "reported model contradiction");
     }
     const reported = delegationEntry.reported_thinking;
     const approved = selection.thinking;
-    if (isObject(reported) && reported.state === "fixed" && isObject(approved) && approved.state === "fixed" && reported.value !== approved.value) {
-      const attempts = this.ledger.attempts.filter(({ entry }) => entry.turn === turnEntry.key);
-      const latest = attempts[attempts.length - 1];
-      this.check(latest !== undefined && latest.effective_status === "blocked", where, "reported thinking contradicts the approved fixed thinking: turn must be blocked");
-      this.noFurtherWork(turnEntry.key, where, "reported thinking contradiction");
+    const reportedLevel = THINKING_LEVELS.includes(reported) ? reported
+      : isObject(reported) && reported.state === "fixed" ? reported.value : null;
+    if (reportedLevel !== null && isObject(approved) && approved.state === "fixed" && reportedLevel !== approved.value) {
+      this.check(status === "blocked", where, "reported thinking contradicts the approved fixed thinking: turn must be blocked");
+      if (attempt) this.noFurtherWork(turnEntry.key, attempt.line, where, "reported thinking contradiction");
     }
   }
 
-  noFurtherWork(turnKey, where, why) {
+  noFurtherWork(turnKey, anchor, where, why) {
     const ledger = this.ledger;
-    const anchor = ledger.lineOf(turnKey);
     for (const { line, entry } of ledger.attempts) {
       if (entry.turn === turnKey && line > anchor) {
         this.violation(where, `${why}: later attempt on ${turnKey} at line ${line}`);

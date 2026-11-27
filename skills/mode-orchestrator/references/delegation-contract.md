@@ -300,7 +300,10 @@ vocabulary children return is unchanged.
   replacement; null on a first appearance. The loop relations `parent` /
   `inherits` never carry amendment lineage.
 - `reported_model` / `reported_thinking` are the child's report; undisclosed
-  or missing reads `null` (`unknown`). Never a measurement of the physical
+  or missing reads `null` (`unknown`). `audit` compares a supported thinking
+  level string or a `fixed` report object with the approved fixed level. A
+  contradiction requires the associated attempt to be `blocked` with no later
+  attempt on that turn key. This compares recorded values, not the physical
   model. `reported_status` never carries `stale-plan` — that value exists
   only in `effective_status`.
 - A delegation record is appended from the call's outcome or the host's

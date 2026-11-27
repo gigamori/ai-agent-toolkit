@@ -756,6 +756,7 @@ const scenarios = {
   "contradiction-ok"() {
     const built = buildBase();
     findRecord(built, "delegation", "id", "d2").reported_model = "opus";
+    if (process.argv[3] === "blocked") findRecord(built, "attempt", "delegation_id", "d2").effective_status = "blocked";
     emit(built);
   },
   "delegation-orphan"() {
@@ -1321,6 +1322,21 @@ const scenarios = {
     if (variant === "empty-request") thinking.request = " ";
     if (variant === "bad-level") thinking.value = "inherit";
     if (variant === "legacy") { delete thinking.source; delete thinking.request; }
+    const report = process.argv[4];
+    if (report) findRecord(built, "delegation", "id", "d1").reported_thinking = JSON.parse(report);
+    const attempt = findRecord(built, "attempt", "delegation_id", "d1");
+    if (process.argv[5] === "blocked") attempt.effective_status = "blocked";
+    if (process.argv[5] === "retry") {
+      const delegation = findRecord(built, "delegation", "id", "d1");
+      attempt.effective_status = "blocked";
+      built.ledger.splice(built.ledger.indexOf(attempt) + 1, 0,
+        { ...delegation, id: "d1-retry", call_ref: "task-01-retry", reported_thinking: "high" },
+        { ...attempt, attempt: 2, delegation_id: "d1-retry", file: "01-survey-2.md" });
+    }
+    if (process.argv[5] === "unstarted") {
+      attempt.effective_status = "aborted";
+      attempt.reported_status = null;
+    }
     emit(built, { ref });
   },
   "host-ref-other"() {
@@ -1641,6 +1657,8 @@ expect_violation "dynamic successor of a stale turn without an amendment is reje
 
 build "contradiction-ok"
 expect_violation "reported model contradiction without blocked is rejected" "turn must be blocked" audit --file ledger.jsonl "${EV[@]}"
+build "contradiction-ok" blocked
+expect_ok "audit accepts a correctly blocked model contradiction" audit --file ledger.jsonl "${EV[@]}"
 
 build "delegation-orphan"
 expect_violation "delegation without an attempt is rejected" "at least one attempt" audit --file ledger.jsonl "${EV[@]}"
@@ -1896,6 +1914,18 @@ for variant in runtime skill legacy; do
   expect_ok "audit accepts fixed thinking ($variant) with a pinned ref" audit --file ledger.jsonl "${EV[@]}"
   expect_ok "dispatch accepts fixed thinking ($variant) with a pinned ref" dispatch-check --file ledger.jsonl --turn 01 --call pi.json "${EV[@]}"
 done
+build "fixed-thinking" legacy '"high"'
+expect_ok "audit accepts a matching string thinking report in legacy v2" audit --file ledger.jsonl "${EV[@]}"
+build "fixed-thinking" runtime null unstarted
+expect_ok "audit does not treat an unstarted call without a thinking report as a contradiction" audit --file ledger.jsonl "${EV[@]}"
+for report in '"low"' '{"state":"fixed","value":"low"}'; do
+  build "fixed-thinking" runtime "$report"
+  expect_violation "audit rejects an ok attempt with contradictory thinking ($report)" "reported thinking contradicts the approved fixed thinking" audit --file ledger.jsonl "${EV[@]}"
+  build "fixed-thinking" runtime "$report" blocked
+  expect_ok "audit accepts a correctly blocked thinking contradiction ($report)" audit --file ledger.jsonl "${EV[@]}"
+done
+build "fixed-thinking" runtime '"low"' retry
+expect_violation "audit rejects a later attempt after a blocked thinking contradiction" "reported thinking contradiction: later attempt" audit --file ledger.jsonl "${EV[@]}"
 build "fixed-thinking" runtime
 expect_violation "dispatch refuses a model call for fixed runtime thinking" "call args must carry resolution_ref for fixed runtime thinking" dispatch-check --file ledger.jsonl --turn 01 --call cc.json "${EV[@]}"
 build "fixed-thinking" plan-model
