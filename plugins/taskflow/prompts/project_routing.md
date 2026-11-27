@@ -12,7 +12,7 @@ The body of the response follows the user's input language.
 
 ### Discovery via `pj:?`
 
-When the `[Progress Session]` header carries `discovery=1` (the hook sets it for a `pj:?` outside backtick code regions), this is a discovery request. The main agent MUST:
+When the user prompt contains `pj:?`, this is a discovery request and the `[Progress Session]` header carries `discovery=1`. The main agent MUST:
 
 1. Invoke the project router for that turn (see "Running the project router"). The router reads `_projects/index.md` and ranks the projects by meaning. You do not read that file and you do not rank.
 2. Display the router's candidate lines as they came back: `- <project> — <label>: <one-line reason>`
@@ -80,9 +80,12 @@ If Plan mode blocks writes to `_projects/<project>/` (`index.md`, `progress.md`,
 
 ## Propagation to child sessions
 
-When the LLM spawns a new session via the Agent tool (subagent) or a CLI launch through Bash, insert `pj:<current_project>` into the leading lines of the prompt (near the beginning; it may follow other leading lines such as `mode:`, not necessarily the literal first line). This allows the child session to inherit the parent's project context.
+When the LLM spawns a new session — a subagent, or a CLI launch through Bash — insert `pj:<current_project>` into the leading lines of its prompt (near the beginning; it may follow other leading lines such as `mode:`, not necessarily the literal first line). On Pi, when the subagent call carries a `handoff`, the handoff comes first in the child's prompt, so put the token at the top of the handoff. Add nothing to a `taskflow:<agent>` prompt: its input is exactly what the instruction that launches it specifies.
 
-**Project rules do not reach subagents automatically** — see "Subagent propagation" under **Project rules (`rules.md`)** below for what to copy into the subagent's prompt.
+What the token does depends on how the child starts:
+- CLI launch (`claude -p`, `pi -p`): the child runs taskflow's hooks under its own session id, so the token assigns its project as it does for a user prompt.
+- Pi subagent: the token, read from the first 500 characters of each prompt, injects that project's index and rules as reference. The rules outrank your prompt there: the child follows a rule your prompt conflicts with and reports the conflict, while a mode contract in your prompt still governs the actions it covers. The child gets no routing, no progress digest and no state file; the project's tasks stay with the parent.
+- Claude Code Agent-tool subagent: no hook reads the prompt, so the token is only text there.
 
 ## Adding, changing, and removing projects
 
@@ -139,7 +142,7 @@ Manual hand-editing of `_projects/<project>/rules.md` by the user is also fine a
 
 **NL disambiguation.** When a project is assigned, an unqualified request about "the rules" (「ルール」) refers to this project's `rules.md` by default. Only treat it as `CLAUDE.md` or `.claude/rules` when the user names those explicitly.
 
-**Subagent propagation.** `UserPromptSubmit` does NOT fire for Agent-tool subagents, so a spawned subagent never receives the rules injection. When you delegate work whose actions could touch a listed rule, include the relevant rule text (or an instruction to read `_projects/<project>/rules.md`) in the subagent's prompt.
+**Subagent propagation.** On Claude Code, `UserPromptSubmit` does NOT fire for Agent-tool subagents, so a spawned subagent never receives the rules injection; when you delegate work whose actions could touch a listed rule, include the relevant rule text (or an instruction to read `_projects/<project>/rules.md`) in the subagent's prompt. On Pi, a subagent whose prompt carries `pj:<project>` within its first 500 characters receives that project's rules, so do not copy rule text into it; one without the token receives none.
 
 ## Directory layout (v0.2.2)
 

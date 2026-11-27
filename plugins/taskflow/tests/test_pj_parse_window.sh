@@ -31,8 +31,6 @@ STATE_DIR="$TMP/_projects/_state"
 mkdir -p "$STATE_DIR"
 SID="pjwindow0-0000-4000-8000-000000000000"
 STATE_FILE="$STATE_DIR/$SID.json"
-HOOK_STATUS_FILE="$TMP/hook_exit_status"
-STATE_SEED='{"project":"","rules_loaded":false,"indexed_project":"","guidelines_loaded":false,"origin":"cc"}'
 
 PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
@@ -72,10 +70,8 @@ import json, sys
 print(json.dumps({'session_id': '$SID', 'prompt': sys.argv[1], 'transcript_path': ''}))
 " "$prompt")
 mkdir -p "$STATE_DIR"
-  echo "$STATE_SEED" > "$STATE_FILE"
-  echo "$payload" | uv run --no-project python "$HOOK" 2>/dev/null
-  echo "$?" > "$HOOK_STATUS_FILE"
-  return 0
+  echo '{"project":"","rules_loaded":false,"indexed_project":"","guidelines_loaded":false,"origin":"cc"}' > "$STATE_FILE"
+  echo "$payload" | uv run --no-project python "$HOOK" 2>/dev/null || true
 }
 
 extract_project() {
@@ -160,109 +156,4 @@ else
 fi
 
   echo ""
-check_recognized_project() {
-  local label="$1" prompt="$2" want="$3"
-  local out project
-  out=$(run_hook "$prompt")
-  project=$(extract_project "$out")
-  [ "$project" = '""' ] && project=""
-
-  if [ -n "$(echo "$out" | tr -d '[:space:]')" ]; then
-    pass "$label: positive marker — the hook produced output, so the project verdict is not a skipped hook"
-  else
-    fail "$label: hook produced NO output (bypass or crash); expected an injection with project='$want'"
-  fi
-  if [ "$(cat "$STATE_FILE")" != "$STATE_SEED" ]; then
-    pass "$label: positive marker — the sandbox state json differs from its seed, so the hook ran and rewrote it"
-  else
-    fail "$label: sandbox state json still equals its seed, so the hook did not rewrite it: $(cat "$STATE_FILE")"
-  fi
-  if [ "$project" = "$want" ]; then
-    pass "$label: project='$project' as expected, no bypass"
-  else
-    fail "$label: expected project='$want' without bypass, got project='$project'"
-  fi
-}
-
-check_bypassed() {
-  local label="$1" prompt="$2"
-  local out status
-  out=$(run_hook "$prompt")
-  status=$(cat "$HOOK_STATUS_FILE" 2>/dev/null)
-
-  if is_empty_output "$out"; then
-    pass "$label: norouter recognized, hook stdout is empty"
-  else
-    fail "$label: norouter was not recognized, hook injected output"
-  fi
-  if [ "$status" = "0" ]; then
-    pass "$label: hook exit status is 0"
-  else
-    fail "$label: hook exit status is '$status', expected 0"
-  fi
-}
-
-echo "[Case 4] pj:foo inside a single-backtick span — not recognized"
-check_recognized_project "Case 4: inline span around pj:foo" $'`see pj:foo here` x' ""
-echo ""
-
-echo "[Case 5] pj:foo inside a bare triple-backtick fence — not recognized"
-check_recognized_project "Case 5: bare fence around pj:foo, text after" $'```\npj:foo\n```\nhi' ""
-echo ""
-
-echo "[Case 6] pj:foo inside a double-backtick span holding a single backtick — not recognized"
-check_recognized_project "Case 6: double-backtick span with inner backtick around pj:foo" $'``a ` pj:foo``' ""
-echo ""
-
-echo "[Case 7] pj:foo inside a single-backtick span that crosses a newline — not recognized"
-check_recognized_project "Case 7: newline-crossing inline span around pj:foo" $'`a\npj:foo`' ""
-echo ""
-
-echo "[Case 8] pj:foo inside a fence with an info string — not recognized"
-check_recognized_project "Case 8: fence with info string around pj:foo" $'```python\npj:foo\n```' ""
-echo ""
-
-echo "[Case 9] pj:foo on the line right after a closed fence — recognized"
-check_recognized_project "Case 9: pj:foo after a closed fence" $'```\ncode\n```\npj:foo' "foo"
-echo ""
-
-echo "[Case 10] pj:a inside a span then pj:b outside it — b wins"
-check_recognized_project "Case 10: span with pj:a, then pj:b" $'`see pj:a here` pj:b' "b"
-echo ""
-
-echo "[Case 11] lone backtick in a word before pj:foo — recognized"
-check_recognized_project "Case 11: lone backtick, then pj:foo" $'it`s pj:foo' "foo"
-echo ""
-
-echo "[Case 12] pj:foo after an unclosed fence — recognized"
-check_recognized_project "Case 12: unclosed fence, then pj:foo" $'```\npj:foo\nrest' "foo"
-echo ""
-
-echo "[Case 13] pj:foo glued to a closing backtick — not recognized"
-check_recognized_project "Case 13: pj:foo glued to a closed span" $'`a`pj:foo' ""
-echo ""
-
-echo "[Case 14] span opened inside the window and closed beyond it — pj:foo masked"
-PAD10=$(uv run --no-project python -c "print('x' * 10)")
-PAD600=$(uv run --no-project python -c "print('x' * 600)")
-PROMPT_SPAN_PAST_WINDOW="${PAD10}"'` pj:foo '"${PAD600}"'`'
-check_recognized_project "Case 14: span closing beyond the window around pj:foo" "$PROMPT_SPAN_PAST_WINDOW" ""
-echo ""
-
-echo "[Case 15] equal-length fence run inside fence content, pj:x after it — recognized"
-check_recognized_project "Case 15: fence content holds an equal-length run, then pj:x" $'```\na ``` b pj:x\n```' "x"
-echo ""
-
-echo "[Case 16] lone backtick pairing with a later span — pj:foo masked"
-check_recognized_project "Case 16: lone backtick pairs with a later span around pj:foo" $'it`s pj:foo and `x`' ""
-echo ""
-
-echo "[Case 17] norouter inside a span after pj:p — no bypass"
-check_recognized_project "Case 17: pj:p, then norouter inside a span" $'pj:p `x norouter y`' "p"
-echo ""
-
-echo "[Case 18] norouter outside a span after pj:p — bypass"
-check_bypassed "Case 18: pj:p, a span, then norouter outside it" $'pj:p `x` norouter y'
-echo ""
-
 echo "=== Done ==="

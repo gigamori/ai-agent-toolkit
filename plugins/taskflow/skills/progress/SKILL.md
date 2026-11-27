@@ -27,15 +27,9 @@ first line). Omit it only when no project is assigned.
 
 1. Scan for the literal tokens `-y` and `--yes`. If found, set
    `skip_confirm = true` and remove them from the input.
-2. Remove every whitespace-delimited token that starts with `pj:` outside
-   backtick code regions (for example `pj:sync-tool`). Scanning left to right, each
-   backtick run pairs with the next run of exactly the same length; the text
-   from the first run through its partner, newlines included, is a code
-   region, and scanning resumes after the partner. A run with no later partner
-   is plain text. A `pj:` inside a code region stays as body text of the
-   intent. A removed token selects the project, which Step 2
-   resolves from the `[Progress Session]` header; it is never part of the
-   intent.
+2. Remove every whitespace-delimited token that starts with `pj:` (for
+   example `pj:sync-tool`). It selects the project, which Step 2 resolves
+   from the `[Progress Session]` header; it is never part of the intent.
 3. Trim whitespace. The remainder is `raw_input`.
 4. If `raw_input` is empty, reply:
 

@@ -63,8 +63,6 @@ Special tokens in user prompt:
   pj:?        discovery (list projects, independent of current project);
               emits discovery=1 in the [Progress Session] header
   norouter    bypass hook entirely for this turn
-  pj: and norouter are not recognized inside backtick code regions
-  (see _mask_code)
 """
 import json, sys, os, re, glob
 
@@ -76,8 +74,7 @@ from touched_capture import _find_state_root  # noqa: E402
 from tstamp import now_iso  # noqa: E402
 from notes_push import build_notes_push  # noqa: E402
 from progress_digest import build_digest, u16len, INLINE_BUDGET_U16  # noqa: E402
-
-PJ_PARSE_WINDOW = 500  # chars; pj: and norouter are only recognized within this prefix of the code-masked prompt
+from pj_context import parse_prompt, split_frontmatter  # noqa: E402
 
 # `_find_state_root` (touched_capture.py — IMPORTED, never copied) walks up from
 # the cwd to the nearest ancestor holding `_projects/_state`. A session launched
@@ -214,32 +211,6 @@ def detect_parent_session(transcript_path, session_id):
   return None
 
 
-def split_frontmatter(text):
-  """Split a leading `---` ... `---` YAML-ish block from `text`.
-
-  Returns (frontmatter_dict, body). Only simple top-level `key: value` lines are
-  parsed (no nesting). If no well-formed frontmatter is present, returns
-  ({}, text) unchanged. Used to read per-project rules.md settings and to strip
-  the frontmatter from the injected body.
-  """
-  if not text.startswith('---'):
-    return {}, text
-  lines = text.split('\n')
-  end = None
-  for i in range(1, len(lines)):
-    if lines[i].strip() == '---':
-      end = i
-      break
-  if end is None:
-    return {}, text
-  fm = {}
-  for line in lines[1:end]:
-    if ':' in line and not line.lstrip().startswith('#'):
-      k, _, v = line.partition(':')
-      fm[k.strip()] = v.strip()
-  return fm, '\n'.join(lines[end + 1:])
-
-
 def extract_headings(body):
   """Return level-2 (`## `) headings from `body`, skipping fenced code blocks.
 
@@ -262,46 +233,6 @@ def extract_headings(body):
   return heads
 
 
-def _mask_code(text):
-  """Return `text` with every backtick code region replaced by `\\x00`.
-
-  A backtick run is a maximal run of backticks. Runs are scanned left to right:
-  an unprocessed run of length L pairs with the first later run of exactly
-  length L, and every character from the first run's start to the partner's end
-  (newlines included) becomes `\\x00`; scanning resumes after the partner. A run
-  with no partner is literal. No fence, info-string, indentation or escape
-  handling. The output has the same length as the input. Linear in the number
-  of runs: per-length position lists with forward pointers.
-  """
-  runs = [(m.start(), m.end()) for m in re.finditer(r'`+', text)]
-  by_len = {}
-  for idx, (s, e) in enumerate(runs):
-    by_len.setdefault(e - s, []).append(idx)
-  ptr = dict.fromkeys(by_len, 0)
-  out = []
-  pos = 0
-  i = 0
-  while i < len(runs):
-    s, e = runs[i]
-    length = e - s
-    lst = by_len[length]
-    p = ptr[length]
-    while p < len(lst) and lst[p] <= i:
-      p += 1
-    ptr[length] = p
-    if p < len(lst):
-      j = lst[p]
-      end = runs[j][1]
-      out.append(text[pos:s])
-      out.append('\x00' * (end - s))
-      pos = end
-      i = j + 1
-    else:
-      i += 1
-  out.append(text[pos:])
-  return ''.join(out)
-
-
 try:
   data = json.loads(sys.stdin.buffer.read().decode('utf-8'))
 except Exception:
@@ -315,26 +246,11 @@ state_path = os.path.join(STATE_DIR, f'{session_id}.json')
 transcript_path = data.get('transcript_path', '')
 user_prompt = data.get('prompt', '')
 
-# Backtick code regions are masked over the whole prompt first and the window is
-# cut afterwards, so a span that closes beyond the window still masks its content.
-pj_window = _mask_code(user_prompt)[:PJ_PARSE_WINDOW]
-
-# norouter bypass: only recognized outside backtick code regions, within the first
-# PJ_PARSE_WINDOW characters.
-if re.search(r'(?:^|\s)norouter(?:\s|$)', pj_window):
+# norouter bypass and first pj:<project>; both recognized only within the
+# first PJ_PARSE_WINDOW characters (pj_context.parse_prompt).
+pj_norouter, pj_explicit, pj_discovery = parse_prompt(user_prompt)
+if pj_norouter:
   sys.exit(0)
-
-# Parse first pj:<project>; only recognized outside backtick code regions, within the
-# first PJ_PARSE_WINDOW characters.
-pj_match = re.search(r'(?:^|\s)pj:([\w-]+|\?)', pj_window)
-pj_explicit = None
-pj_discovery = False
-if pj_match:
-  val = pj_match.group(1)
-  if val == '?':
-    pj_discovery = True
-  else:
-    pj_explicit = '' if val == 'none' else val
 
 # Bootstrap _projects/ root only when a pj: engagement is present.
 # Without an explicit project or discovery request, no state or injection is needed.

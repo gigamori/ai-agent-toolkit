@@ -200,7 +200,7 @@ cold のケースは机上の話ではない。参照 machine では、同一 ru
 
 ### プロジェクト指定
 
-`pj:プロジェクト名` はプロンプトの冒頭（最初のほう）に置く。行頭または空白直後ならどこでも認識されるため、他の先頭行（`mode:` など）の後でもよく、物理的な先頭である必要はない。**`pj:` はメッセージの先頭 500 字以内に記述した場合のみ認識される。** バッククォートのコード領域の中にある `pj:`（と `norouter`）は認識されない。コード領域は、同じ長さのバッククォート連どうしを前から順に対にし、その間のテキスト（改行を含む）をいう。対にならない連は通常の文字として扱う。500 字の窓の内側で開き外側で閉じる領域も、中身は認識されない。省略時は直前に設定済みのプロジェクトを維持する（文脈からの推定は行わない）。
+`pj:プロジェクト名` はプロンプトの冒頭（最初のほう）に置く。行頭または空白直後ならどこでも認識されるため、他の先頭行（`mode:` など）の後でもよく、物理的な先頭である必要はない。**`pj:` はメッセージの先頭 500 字以内に記述した場合のみ認識される。** 省略時は直前に設定済みのプロジェクトを維持する（文脈からの推定は行わない）。
 
 | 操作 | プロンプト例 |
 |---|---|
@@ -459,7 +459,7 @@ hook の書込と競合した場合は依然として無防備である。
 
 ### hook
 
-10 の hook スクリプトがプラグイン有効時に自動で動作する。`hooks/hooks.json` で `UserPromptSubmit` / `PreToolUse`（2 つ）/ `PostToolUse`（3 つ）/ `Stop`（2 つ）/ `SessionStart:compact` / `PreCompact` に wire されている。`notes_push.py`（毎ターンの project-notes push）は `session_init.py` が import する共有モジュールで、wire された hook ではない。加えて `note_links.py`（note↔task link のデータ層）、`qmd_index.py`（qmd index 追随の driver）、`log_lock.py`（bounded advisory write lock、protocol v2）の 3 ファイルは共有モジュールであり、単体で wire された hook ではない：`note_links.py` と `qmd_index.py` は Stop hook が import し、`log_lock.py` は Stop hook に加えて `scripts/rebuild_progress.py` も import する（後者は `progress.md` の read→write 区間を同じロックで保護する）。
+10 の hook スクリプトがプラグイン有効時に自動で動作する。`hooks/hooks.json` で `UserPromptSubmit` / `PreToolUse`（2 つ）/ `PostToolUse`（3 つ）/ `Stop`（2 つ）/ `SessionStart:compact` / `PreCompact` に wire されている。`notes_push.py`（毎ターンの project-notes push）は `session_init.py` が import する共有モジュールで、wire された hook ではない。`pj_context.py`（`pj:` / `norouter` の認識と frontmatter の分割）も同様で、`session_init.py` と `child_context.py` の両方が import する。`child_context.py` は `hooks/hooks.json` に意図的に wire されていない hook スクリプトで、Pi adapter が子セッション向けに呼ぶことを想定している。プロンプトの先頭 500 文字から `pj:<project>` を読み、その project の `index.md` と `rules.md` を参照用として注入する。`_projects/_state/` は読みも書きもせず、Claude Code のどのイベントもこれに届かない。加えて `note_links.py`（note↔task link のデータ層）、`qmd_index.py`（qmd index 追随の driver）、`log_lock.py`（bounded advisory write lock、protocol v2）の 3 ファイルは共有モジュールであり、単体で wire された hook ではない：`note_links.py` と `qmd_index.py` は Stop hook が import し、`log_lock.py` は Stop hook に加えて `scripts/rebuild_progress.py` も import する（後者は `progress.md` の read→write 区間を同じロックで保護する）。
 
 **`_projects/` の解決先。** state ツリーを必要とする hook はいずれも、セッションの起動ディレクトリから祖先方向へ辿り、`_projects/_state` を持つ最も近いディレクトリを root とする（起動ディレクトリ自身も候補に含む）。該当する祖先が無ければ起動ディレクトリにフォールバックする。hook プロセスはセッションが**起動された**ディレクトリをセッションの生涯にわたって保持する（Bash ツール呼び出し中の `cd` では動かない）ため、ワークスペースのサブディレクトリで Claude Code を起動すると、従来はそのセッション全体でプラグインが no-op になっていた。現在はワークスペース既存のツリーに合流する。意図的な例外は Stop hook の 7 日 stale-marker クリーンアップだけで、その対象は起動ディレクトリに固定されたままである — サブディレクトリで起動したセッションはこの掃除を単にスキップし、次にワークスペース root で起動したセッションが実行する。
 

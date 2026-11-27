@@ -43,7 +43,7 @@ FENCE_RE = re.compile(r"^(```|~~~)")
 
 def split_frontmatter(text: str) -> tuple[dict, str]:
     """Split a leading `---`...`---` block. Only simple `key: value` lines are
-    parsed (no nesting). Mirrors hooks/session_init.py's split_frontmatter —
+    parsed (no nesting). Mirrors hooks/pj_context.py's split_frontmatter —
     duplicated (not imported) because scripts/ and hooks/ are standalone."""
     if not text.startswith("---"):
         return {}, text
