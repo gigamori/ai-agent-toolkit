@@ -211,6 +211,12 @@ directory, referenced by `*_ref` fields — never inlined into the index:
   `source`, `observed_state`, `candidates`, `match`, `resolved_model`,
   `granularity`, `thinking` (`{state, value?}`), `grounds` (include thinking
   source, original wording and scope when requested or fixed).
+  Before dispatching a new recovery or decision insertion, append a resolution
+  record with a fresh `key` and the inserted turn's own `turn` key. Carry over
+  the approved model and thinking binding without changing the host dispatch
+  arguments or resolving again. Use the new evidence key in both
+  `turn.selection.resolution_ref` and `delegation.resolution_ref`, not the
+  inherited turn's evidence key. A retry of the same turn reuses its record.
   `observed_state` is the state of the environment's child-agent model
   setting, carried by an `environment` source (`configured`) or a `skill`
   source (`absent` or `unset`); a harness that has no such setting records
