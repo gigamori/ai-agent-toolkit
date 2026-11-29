@@ -130,7 +130,8 @@ instead of being silently replaced) → the skill-default profile, source
 `step-model` when the request came from step metadata. A resolved model makes
 the turn's effort `null`. Quotations in the document, past-run records and
 artifact mentions are not requests. The plan shows, per turn, where the model
-request came from, its original wording and scope, and what it resolved to.
+request came from, its original wording and scope, and what it resolved to. It
+also shows each turn's deadline.
 
 A workflow row never binds by sequence position, matching mode, or semantic
 similarity. Inserted debug and llm-decision turns alone use the policy-selected
@@ -529,22 +530,20 @@ Defaults are at the top of the script — edit them there:
 | Setting | Default |
 |---|---|
 | Stall threshold | 600s |
-| Deadline, `survey` | 7200s |
-| Deadline, `plan` | 4800s |
-| Deadline, `execute` | 4800s |
-| Deadline, `review-dev` | 3600s |
-| Deadline, every other mode | 1800s |
+| Deadline of a turn started without one | 3300s |
 | Poll interval | 15s |
 
-They are deliberately generous. A long tool call looks exactly like a hang from
-outside — the transcript is idle either way — so the stall threshold is set well
-above the longest tool call a turn is expected to make. That detects a real hang
-late rather than cutting a working turn short. If a run keeps aborting turns that
-were still making progress, the budget is too tight; the run index records which
-check fired, so you can see that and raise it. These are a first attempt's
-budgets: a re-run runs under the seconds on its judge's `ALLOW` line, and after a
-`TIMEOUT` that figure is longer than the deadline the attempt hit, backed by a
-line of the attempt's own transcript.
+Each turn's deadline is the one its approved plan shows. It is decided from what
+the turn must do, never from how long an earlier run took, and it is at most
+3300 seconds; the orchestrator passes it to the watchdog, so the default applies
+only to a turn started without one. A long tool call looks exactly like a hang
+from outside — the transcript is idle either way — so a turn's commands that may
+run that long run in the background and are polled instead of waited on. The run index records which check fired.
+A re-run runs under the seconds on its judge's `ALLOW` line, and after a
+`TIMEOUT` that figure is at least the deadline the attempt hit, backed by a
+line of the attempt's own transcript. When an attempt hits its deadline the
+run's report advises splitting its step into smaller steps, each fitting its
+deadline.
 
 The watchdog bounds time, not correctness. It can tell you a turn ran too long;
 it cannot tell you a turn did the wrong thing.
@@ -622,20 +621,24 @@ reused: a suffix is added. The run never deletes the directory. It holds:
   and what it resolved to:
 
   ```json
-  {"record":"turn","key":"03","plan":"r0","kind":"planned","step":2,"parent":null,"inherits":null,"inputs":[],"mode":"plan","effort":"ultra","effort_source":"inferred-effort","budget_refs":{"recovery_owner":"03","decision_owner":"03","restart_owner":"03"},"rebinds":null,"amendment_ref":null,"selection":{"source":"skill","request":"(default profile)","scope_ref":"input doc step 2","resolution_ref":"res-03","resolved_model":"opus","granularity":"harness-ref","thinking":{"state":"undisclosed"}},"dispatch_plan":{"route":"native-subagent","args":{"model":"opus"}}}
+  {"record":"turn","key":"03","plan":"r0","kind":"planned","step":2,"parent":null,"inherits":null,"inputs":[],"mode":"plan","effort":"ultra","effort_source":"inferred-effort","budget_refs":{"recovery_owner":"03","decision_owner":"03","restart_owner":"03"},"rebinds":null,"amendment_ref":null,"selection":{"source":"skill","request":"(default profile)","scope_ref":"input doc step 2","resolution_ref":"res-03","resolved_model":"opus","granularity":"harness-ref","thinking":{"state":"undisclosed"}},"dispatch_plan":{"route":"native-subagent","args":{"model":"opus"}},"deadline":1800}
   ```
 
   Only after a delegation call finishes or aborts does it append actual call
   evidence — the delegation record carries what the call actually carried:
 
   ```json
-  {"record":"delegation","id":"d1","owner":"03","owner_kind":"turn","plan":"r0","approval_ref":"ap1","resolution_ref":"res-03","policy_ref":"perm1","route":"native-subagent","actual_selection_args":{"model":"opus"},"call_ref":"raw/03-1.jsonl","reported_model":"opus","reported_thinking":null}
+  {"record":"delegation","id":"d1","owner":"03","owner_kind":"turn","plan":"r0","approval_ref":"ap1","resolution_ref":"res-03","policy_ref":"perm1","route":"native-subagent","actual_selection_args":{"model":"opus"},"call_ref":"raw/03-1.jsonl","reported_model":"opus","reported_thinking":null,"deadline":1800}
   {"record":"attempt","turn":"03","attempt":1,"delegation_id":"d1","reported_status":"ok","effective_status":"ok","file":"03-plan.md"}
   ```
 
   `dispatch_plan` / `actual_selection_args` carry exactly one of model / effort /
   a fixed resolution reference; the actual one is what the call carried, never
-  back-filled from the plan. The resolved model is never a tier. A run that stops
+  back-filled from the plan. `deadline` is the turn's approved deadline in
+  seconds, and on a delegation the deadline the call carried; a re-run's is at
+  least the previous attempt's, and the helper refuses a first call that differs
+  from the approved deadline and a re-run shorter than the previous attempt. The
+  resolved model is never a tier. A run that stops
   before a call (an unavailable route, a changed resolution) records no delegation
   or attempt; a call that never started records its delegation with null reports
   and the attempt's effective status carries the classification (`blocked`,

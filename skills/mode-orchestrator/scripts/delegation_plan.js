@@ -91,12 +91,12 @@ const FIELD_SETS = {
   },
   turn: {
     required: ["record", "key", "plan", "kind", "step", "parent", "inherits", "inputs", "mode",
-      "effort", "effort_source", "budget_refs", "rebinds", "amendment_ref", "selection", "dispatch_plan"],
+      "effort", "effort_source", "budget_refs", "rebinds", "amendment_ref", "selection", "dispatch_plan", "deadline"],
     optional: ["role", "amendment_item"],
   },
   delegation: {
     required: ["record", "id", "owner", "owner_kind", "plan", "approval_ref", "resolution_ref",
-      "policy_ref", "route", "actual_selection_args", "call_ref", "reported_model", "reported_thinking"],
+      "policy_ref", "route", "actual_selection_args", "call_ref", "reported_model", "reported_thinking", "deadline"],
     optional: [],
   },
   attempt: {
@@ -209,7 +209,11 @@ function readCall(file) {
     : isText(call.description) && isText(call.prompt) && call.subagent_type === CC_SUBAGENT_TYPE
       && isText(call.model) && call.run_in_background === true;
   if (!valid) throw new UsageError(`${file}: ${harness} call field values do not match the assemble_turn.js output`);
-  return { harness, args: harness === "pi" ? { resolution_ref: call.expectedResolution } : { model: call.model } };
+  return {
+    harness,
+    args: harness === "pi" ? { resolution_ref: call.expectedResolution } : { model: call.model },
+    deadline: harness === "pi" ? call.timeout : undefined,
+  };
 }
 
 class Ledger {
@@ -1193,10 +1197,45 @@ class Checker {
     }
   }
 
+  deadlines() {
+    const { turns, delegations, attempts } = this.ledger;
+    for (const list of [turns, delegations]) {
+      for (const { line, entry } of list) {
+        const where = `line ${line} (${entry.record} ${entry.key ?? entry.id})`;
+        if (entry.deadline === undefined) continue;
+        this.check(Number.isInteger(entry.deadline) && entry.deadline > 0 && entry.deadline <= PI_MAX_TIMEOUT_SECONDS, where,
+          `deadline must be a whole number of seconds from 1 to ${PI_MAX_TIMEOUT_SECONDS}`);
+      }
+    }
+    const lastOfTurn = new Map();
+    const seen = new Set();
+    for (const { line, entry } of attempts) {
+      const where = `line ${line} (attempt ${entry.turn}-${entry.attempt})`;
+      const delegation = this.ledger.get(entry.delegation_id);
+      const turn = this.ledger.get(entry.turn);
+      if (!delegation || delegation.record !== "delegation" || !turn || turn.record !== "turn") continue;
+      const first = !seen.has(entry.turn);
+      seen.add(entry.turn);
+      const previous = lastOfTurn.get(entry.turn);
+      if (Number.isInteger(delegation.deadline)) lastOfTurn.set(entry.turn, delegation.deadline);
+      if (!Number.isInteger(delegation.deadline)) continue;
+      if (first) {
+        if (Number.isInteger(turn.deadline)) {
+          this.check(delegation.deadline === turn.deadline, where,
+            `the first attempt's deadline (${delegation.deadline}) must equal the turn's approved deadline (${turn.deadline})`);
+        }
+      } else if (previous !== undefined) {
+        this.check(delegation.deadline >= previous, where,
+          `a re-run's deadline (${delegation.deadline}) must be at least the previous attempt's (${previous})`);
+      }
+    }
+  }
+
   run() {
     this.evidenceRequirements();
     this.structure();
     this.references();
+    this.deadlines();
     this.lineage();
     this.budgets();
     this.approvals();
@@ -1263,12 +1302,19 @@ function opAudit(args) {
 }
 
 function opDispatchCheck(args) {
-  const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy"]);
+  const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy", "deadline"]);
   const file = requireFlag(flags, "file");
   const turnKey = requireFlag(flags, "turn");
   if (!TURN_KEY.test(turnKey)) throw new UsageError(`invalid turn key: ${turnKey}`);
   const callFile = requireFlag(flags, "call");
   const call = readCall(callFile);
+  let flagDeadline;
+  if (flags.deadline !== undefined) {
+    if (!/^[0-9]+$/.test(flags.deadline) || Number(flags.deadline) < 1 || Number(flags.deadline) > PI_MAX_TIMEOUT_SECONDS) {
+      throw new UsageError(`--deadline must be a whole number of seconds from 1 to ${PI_MAX_TIMEOUT_SECONDS}`);
+    }
+    flagDeadline = Number(flags.deadline);
+  }
   const route = NATIVE_ROUTE_CURRENT;
   const ledger = readLedger(file);
   ledger.index();
@@ -1341,6 +1387,28 @@ function opDispatchCheck(args) {
   } else {
     const planned = plannedHostRef(turnEntry);
     if (planned !== undefined) checker.check(call.args.resolution_ref === planned, where, "dispatch resolution_ref differs from the planned one");
+  }
+  const carriedDeadline = call.harness === "pi" ? call.deadline : flagDeadline;
+  if (call.harness === "pi" && flagDeadline !== undefined) {
+    checker.check(flagDeadline === call.deadline, where, `--deadline (${flagDeadline}) differs from the call's timeout (${call.deadline})`);
+  }
+  if (!Number.isInteger(turnEntry.deadline)) {
+    checker.violation(where, `turn ${turnKey} records no deadline`);
+  } else {
+    if (carriedDeadline === undefined) {
+      checker.violation(where, "a Claude Code call carries no deadline: pass the watchdog's deadline as --deadline");
+    } else if (latest.length === 0) {
+      checker.check(carriedDeadline === turnEntry.deadline, where,
+        `the call's deadline (${carriedDeadline}) must equal the turn's approved deadline (${turnEntry.deadline})`);
+    } else {
+      const previous = ledger.get(latest[latest.length - 1].entry.delegation_id);
+      if (previous && previous.record === "delegation" && Number.isInteger(previous.deadline)) {
+        checker.check(carriedDeadline >= previous.deadline, where,
+          `a re-run's deadline (${carriedDeadline}) must be at least the previous attempt's (${previous.deadline})`);
+      } else {
+        checker.violation(where, `the previous attempt's delegation of turn ${turnKey} records no deadline to compare a re-run with`);
+      }
+    }
   }
   checker.stepSources(turnKey);
   checker.dynamicSteps(turnKey);
@@ -1460,7 +1528,7 @@ const USAGE = [
   `       node ${SCRIPT}.js audit --file <...> [same evidence flags]`,
   `       node ${SCRIPT}.js amend-todolist --file <index.md> --input <request.json> --approvals <f> --resolutions <f> --policy <f>`,
   `       node ${SCRIPT}.js remaining-steps --file <index.md> --key <decision turn key>`,
-  `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [same evidence flags]`,
+  `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [--deadline <seconds>, required for a Claude Code call] [same evidence flags]`,
 ];
 
 runCli(SCRIPT, USAGE, function main(args) {

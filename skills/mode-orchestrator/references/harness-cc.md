@@ -72,7 +72,7 @@ applies when preparing a restart judge, before `issue`.
 Start it in the same message as the delegation call, as a background command:
 
 ```
-exec bash <this skill's dir>/scripts/watchdog.sh --deliv <the turn's deliverable path> --desc "<the description given on the delegation call, verbatim>" --mode <the turn's mode>
+exec bash <this skill's dir>/scripts/watchdog.sh --deliv <the turn's deliverable path> --desc "<the description given on the delegation call, verbatim>" --deadline <the turn's deadline, in seconds>
 ```
 
 - `exec` is load-bearing. Without it, stopping the task kills only the wrapper
@@ -83,19 +83,20 @@ exec bash <this skill's dir>/scripts/watchdog.sh --deliv <the turn's deliverable
 - `--deliv -` for a turn that writes no file.
 - Every delegation gets its own `--desc`, re-runs, inserted turns and judges
   included. The description is the watchdog's only key.
-- An inserted decision turn is an ordinary turn: `--mode review-dev`
-  (`DEADLINE_REVIEW_DEV`), `--deliv` = its decision record. A
-  `--decider=human` wait delegates nothing, so no watchdog.
-- A re-run adds `--deadline <the seconds on its ALLOW line>` (Re-run keying).
-- Thresholds live at the top of `scripts/watchdog.sh`. Do not pass the agent
-  id; the script resolves the transcript from `--desc`, within this session
-  when `CLAUDE_CODE_SESSION_ID` is set in the Bash environment (with none, it
-  searches every session's logs).
-- `DEADLINE_EXECUTE=4800` is a maintainer ruling, not a measurement: every
-  `DEADLINE_*` was doubled uniformly by user ruling on 2026-10-04. The only
-  data are two near-misses under the earlier 1500 s budget (1393 s, 1327 s);
-  the tuning question stays open until several build-bearing `execute` turns
-  are measured under one budget.
+- An inserted decision turn is an ordinary turn: its own deadline, `--deliv` =
+  its decision record. A `--decider=human` wait delegates nothing, so no
+  watchdog.
+- A re-run's `--deadline` is the seconds on its ALLOW line (Re-run keying).
+- The same value goes to `dispatch-check` as its `--deadline` (`SKILL.md`,
+  Execution step 2): the call carries no deadline of its own.
+- The stall threshold (600 s) and the default deadline (3300 s, which applies
+  only when `--deadline` is absent) live at the top of `scripts/watchdog.sh`.
+  Do not pass the agent id; the script resolves the transcript from `--desc`,
+  within this session when `CLAUDE_CODE_SESSION_ID` is set in the Bash
+  environment (with none, it searches every session's logs).
+- The deadline is the turn's own: the value the approved plan shows for it
+  (`SKILL.md`, Turn plan and index), at most 3300 seconds. `STALL` is 600
+  seconds (10 minutes) without transcript growth.
 
 Wakes:
 
@@ -229,13 +230,11 @@ On `TIMEOUT`, on `STALL`, or on a reply whose last line is not a well-formed
 
    `--cause deadline` whenever a `TIMEOUT` fired for the attempt; `ended`
    otherwise (`STALL`, or a malformed reply with no `TIMEOUT`). `--deadline`
-   is the deadline this attempt's watchdog ran under: its `--deadline`, else
-   its mode's `DEADLINE_*` at the top of `scripts/watchdog.sh`
-   (`DEADLINE_DEFAULT` for a mode with no row; a `TIMEOUT` message also names
-   it). `CONFIRMED` (exit 0) needs all of these: TaskStop reported `stopped`
-   or `completed`; the transcripts of the turn and of every agent it started
-   were found, and none changed during the window; none holds a call without
-   a result, a call that started background work, or a call refused or
+   is the deadline this attempt's watchdog ran under: the `--deadline` it was
+   started with (a `TIMEOUT` message also names it). `CONFIRMED` (exit 0)
+   needs all of these: TaskStop reported `stopped` or `completed`; the
+   transcripts of the turn and of every agent it started were found, and none
+   changed during the window; none holds a call without a result, a call that started background work, or a call refused or
    interrupted. Anything else is `UNCONFIRMED`, no verdict word included
    (exit 64: usage, 70: internal error). It returns at once when the stop
    cannot be confirmed from the start (TaskStop not `stopped` or `completed`,
@@ -317,8 +316,8 @@ still runs (its judge, its re-run), and stop with `needs-human`.
 - A **distinct description** (e.g. suffix `(re-run)`). The dead attempt's
   record is still recent; a reused key latches the new watchdog onto a
   transcript that stopped growing → immediate false `STALL`.
-- Its watchdog adds `--deadline <the seconds on the ALLOW line>`. A re-run
-  after a launch rejection has no ALLOW line and keeps its mode's deadline.
+- Its watchdog's `--deadline` is the seconds on the ALLOW line. A re-run
+  after a launch rejection has no ALLOW line and keeps the turn's deadline.
 
 ## Out-of-scope note
 
@@ -338,14 +337,15 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
 
 ## Residual risks specific to this harness
 
-- The watchdog proves a turn exceeded a budget, never that it was wrong;
-  thresholds are calibrated to over-wait.
+- The watchdog proves a turn exceeded a budget, never that it was wrong.
 - A watchdog not stopped within the stall threshold of the child completing
   emits a stale `STALL`; the stale-verdict rule discards it — noise, not a
   defect.
-- `STALL` cannot tell a hang from thinking or a long tool call. The threshold
-  sits above the longest expected tool call, so a real hang is detected late
-  rather than never.
+- `STALL` cannot tell a hang from thinking or a long tool call: a call that
+  holds the transcript idle for the whole threshold reads as a stall. A turn's
+  commands that may run that long run in the background and are polled (the
+  turn contract carries that rule); a wait between two polls that holds the
+  transcript idle for the whole threshold reads as a stall too.
 - A `CONFIRMED` stop speaks only for the transcripts of the turn and of the
   agents it started: processes its calls left running, detached or not, and
   anything done outside files are not observed (the stop record names them).

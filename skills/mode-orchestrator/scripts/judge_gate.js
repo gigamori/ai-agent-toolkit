@@ -52,15 +52,14 @@
 //   - it cites at least one range `<path>#L<first>-L<last>`, each inside a
 //     file of the manifest and inside that file's lines;
 //   - every file of the manifest is byte for byte what it was when listed;
-//   - after a deadline, it gives `next-timeout: <seconds>` longer than the
+//   - after a deadline, it gives `next-timeout: <seconds>` of at least the
 //     deadline the attempt hit, and cites a transcript line stamped inside the
 //     attempt's own run (from its first transcript line to that deadline).
 // It prints `ALLOW <timeout> <record path>` (exit 0): run the attempt again
-// with that deadline -- the one it had before, or the longer one the judge
-// backed. A refusal prints REFUSED (exit 1), the reason on stderr; a usage
-// error (exit 64) or an internal error (exit 70) prints no verdict word. In
-// each case the attempt is not run again; stop and report. A judge is never
-// issued twice.
+// with that deadline -- at least the one it had before. A refusal prints
+// REFUSED (exit 1), the reason on stderr; a usage error (exit 64) or an
+// internal error (exit 70) prints no verdict word. In each case the attempt is
+// not run again; stop and report. A judge is never issued twice.
 //
 // Not checked, and not checkable here: who wrote the record, and whether what
 // it says about the evidence is true. The record's form, citations, checksums
@@ -145,9 +144,9 @@ const JUDGE_PROMPT = [
   "Your reply is exactly one line: `allow {record}` or `deny {record}`. Put nothing else in it.",
 ].join("\n");
 
-// Added when the attempt was stopped at its deadline: a restart with the same
-// deadline would only hit it again.
-const JUDGE_DEADLINE_CLAUSE = "- The attempt was stopped at its deadline of {d_prev} seconds, which began at {t0}. A run with the same deadline would only hit it again. Allow only if you also give a longer one, next-timeout greater than {d_prev}, and cite at least one transcript line stamped between {t0} and {deadline} that shows the attempt was still making progress.\n";
+// Added when the attempt was stopped at its deadline: the restart keeps at
+// least that deadline.
+const JUDGE_DEADLINE_CLAUSE = "- The attempt was stopped at its deadline of {d_prev} seconds, which began at {t0}. Allow only if you also give next-timeout, at least {d_prev}, and cite at least one transcript line stamped between {t0} and {deadline} that shows the attempt was still making progress.\n";
 const JUDGE_NEXT_TIMEOUT_LINE = "next-timeout: <seconds>\n";
 
 const CITATION = /^-\s*(.+?)#L(\d+)(?:-L?(\d+))?\s*(?::.*)?$/;
@@ -197,7 +196,7 @@ function evidenceEntry(kind, file) {
 }
 
 // The earliest stamp among the first lines of the attempt's own transcript:
-// the start of the run a longer deadline has to be backed from.
+// the start of the run the cited progress has to fall in.
 function startOfRun(transcript) {
   const stamps = util.jsonLines(transcript)
     .slice(0, START_SCAN_LINES)
@@ -317,7 +316,7 @@ function issue(args) {
   const deadline = Number(stop.deadline);
   const t0 = startOfRun(transcripts[0]);
   if (cause === CAUSE_DEADLINE && t0 === null) {
-    throw refusal("the attempt hit its deadline, but no stamped line of its transcript shows when it started, so a longer deadline could not be backed");
+    throw refusal("the attempt hit its deadline, but no stamped line of its transcript shows when it started, so the progress the judge must cite could not be checked");
   }
 
   const listed = evidenceSources(flags, files, transcripts)
@@ -480,14 +479,14 @@ function checkRecord(manifest, record) {
   return { fields, cited };
 }
 
-function checkLongerDeadline(manifest, fields, cited) {
+function checkNextDeadline(manifest, fields, cited) {
   const given = fields["next-timeout"] || "";
   if (!/^[0-9]+$/.test(given)) {
     throw refusal("the attempt hit its deadline and the judge's record gives no whole-number `next-timeout`");
   }
   const proposed = Number(given);
-  if (proposed <= manifest.d_prev) {
-    throw refusal(`the judge's next-timeout ${proposed} is not longer than the deadline the attempt hit (${manifest.d_prev})`);
+  if (proposed < manifest.d_prev) {
+    throw refusal(`the judge's next-timeout ${proposed} is shorter than the deadline the attempt hit (${manifest.d_prev})`);
   }
   if (typeof manifest.t0 !== "number") {
     throw refusal("no stamped line of the attempt's transcript shows when it started");
@@ -497,7 +496,7 @@ function checkLongerDeadline(manifest, fields, cited) {
     .flatMap((ref) => citedStamps(ref.entry.path, ref.first, ref.last))
     .some((stamp) => stamp >= manifest.t0 && stamp <= manifest.t0 + manifest.d_prev);
   if (!inside) {
-    throw refusal("the judge's record cites no transcript line stamped inside the attempt's own run to support a longer deadline");
+    throw refusal("the judge's record cites no transcript line stamped inside the attempt's own run to support a re-run");
   }
   return proposed;
 }
@@ -517,7 +516,7 @@ function check(args) {
     checkReply(flags.reply, record);
     const { fields, cited } = checkRecord(manifest, record);
     const timeout = manifest.cause === CAUSE_DEADLINE
-      ? checkLongerDeadline(manifest, fields, cited)
+      ? checkNextDeadline(manifest, fields, cited)
       : manifest.d_prev;
     process.stdout.write(`${VERDICT_ALLOW} ${timeout} ${record}\n`);
     return util.EXIT_OK;

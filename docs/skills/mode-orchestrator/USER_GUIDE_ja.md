@@ -87,7 +87,7 @@ effort 単位の指定 — ステップの `(model: VALUE)` も、今回の実�
 run を停止する）→ skill 既定の profile（要求がステップ metadata 由来なら source
 `step-model`）。解決済み model があるターンの effort は `null` になる。文書内の引用、
 過去 run の記録、成果物での言及は要求ではない。plan はターンごとに、model 要求の出典と
-元の文言・適用範囲、解決先を見せる。
+元の文言・適用範囲、解決先を見せる。各ターンの期限も見せる。
 
 workflow 行が sequence position、mode の一致、semantic similarity で自動的に bind されることは
 ない。挿入される debug と llm-decision ターンだけが、policy で選ばれた `ultra` effort を
@@ -237,14 +237,10 @@ watchdog は報告するだけで、自分では何も停止しない。`TIMEOUT
 | 設定 | 既定値 |
 |---|---|
 | 停滞閾値 | 600s |
-| 期限 `survey` | 7200s |
-| 期限 `plan` | 4800s |
-| 期限 `execute` | 4800s |
-| 期限 `review-dev` | 3600s |
-| 期限 その他のモード | 1800s |
+| 期限なしで起動したターンの期限 | 3300s |
 | ポーリング間隔 | 15s |
 
-意図的に余裕を持たせてある。長いツール呼び出しは外から見るとハングと区別がつかない（どちらも transcript は静止する）ので、停滞閾値はターンが行いうる最長のツール呼び出しより十分大きく取る。これは「本物のハングの検出が遅れる」代わりに「作業中のターンを切らない」側に倒す判断。まだ進行中だったターンが繰り返し abort されるなら予算が厳しすぎる。どの検査が発火したかは run index に記録されるので、それを見て引き上げられる。これは最初の試行の予算で、再実行は判定役の `ALLOW` 行の秒数で動く。`TIMEOUT` の後では、その秒数は試行が到達した期限より長く、試行自身の transcript の 1 行で裏づけられている。
+各ターンの期限は、承認された計画が示す値。ターンが行う処理の中身から決め、過去の実行時間は根拠にせず、3300 秒を超えない。orchestrator がこの値を watchdog に渡すので、既定値が効くのは期限なしで起動したターンだけ。長いツール呼び出しは外から見るとハングと区別がつかない（どちらも transcript は静止する）ので、ターンのコマンドのうちそれだけ長くなりうるものは background で走らせ、待たずに poll する。どの検査が発火したかは run index に記録される。再実行は判定役の `ALLOW` 行の秒数で動く。`TIMEOUT` の後では、その秒数は試行が到達した期限以上で、試行自身の transcript の 1 行で裏づけられている。試行が期限に達したときは、run の報告がそのステップをより細かく分けることを勧める（各ステップが期限に収まるように）。
 
 watchdog が縛るのは時間であって正しさではない。「ターンが長すぎた」ことは言えるが、「ターンが間違ったことをした」ことは言えない。
 
@@ -282,17 +278,17 @@ inferred effort を使う。明示 model と effort は常に binding より優�
   初期ターンの `"kind":"planned"` は常にこのliteralであり、modeは別に記録してkindにはしない。続けて次のような planned turn definition を書く — selection に model 要求の出源と文言・適用範囲、解決先を記録する:
 
   ```json
-  {"record":"turn","key":"03","plan":"r0","kind":"planned","step":2,"parent":null,"inherits":null,"inputs":[],"mode":"plan","effort":"ultra","effort_source":"inferred-effort","budget_refs":{"recovery_owner":"03","decision_owner":"03","restart_owner":"03"},"rebinds":null,"amendment_ref":null,"selection":{"source":"skill","request":"(default profile)","scope_ref":"input doc step 2","resolution_ref":"res-03","resolved_model":"opus","granularity":"harness-ref","thinking":{"state":"undisclosed"}},"dispatch_plan":{"route":"native-subagent","args":{"model":"opus"}}}
+  {"record":"turn","key":"03","plan":"r0","kind":"planned","step":2,"parent":null,"inherits":null,"inputs":[],"mode":"plan","effort":"ultra","effort_source":"inferred-effort","budget_refs":{"recovery_owner":"03","decision_owner":"03","restart_owner":"03"},"rebinds":null,"amendment_ref":null,"selection":{"source":"skill","request":"(default profile)","scope_ref":"input doc step 2","resolution_ref":"res-03","resolved_model":"opus","granularity":"harness-ref","thinking":{"state":"undisclosed"}},"dispatch_plan":{"route":"native-subagent","args":{"model":"opus"}},"deadline":1800}
   ```
 
   delegation call が完了または abort した**後だけ**、実際の call evidence を追記する — delegation record は call が実際に渡したものを運ぶ:
 
   ```json
-  {"record":"delegation","id":"d1","owner":"03","owner_kind":"turn","plan":"r0","approval_ref":"ap1","resolution_ref":"res-03","policy_ref":"perm1","route":"native-subagent","actual_selection_args":{"model":"opus"},"call_ref":"raw/03-1.jsonl","reported_model":"opus","reported_thinking":null}
+  {"record":"delegation","id":"d1","owner":"03","owner_kind":"turn","plan":"r0","approval_ref":"ap1","resolution_ref":"res-03","policy_ref":"perm1","route":"native-subagent","actual_selection_args":{"model":"opus"},"call_ref":"raw/03-1.jsonl","reported_model":"opus","reported_thinking":null,"deadline":1800}
   {"record":"attempt","turn":"03","attempt":1,"delegation_id":"d1","reported_status":"ok","effective_status":"ok","file":"03-plan.md"}
   ```
 
-  `dispatch_plan` / `actual_selection_args` は model / effort / 固定解決参照のちょうど1つを運び、actual は call が実際に渡したものであり plan からの後付けではない。解決 model は tier ではない。call 前に停止した run（経路の利用不能、解決変動）は delegation も attempt も残さず、call しても開始しなかった場合は delegation に null の報告を残し、attempt の effective status が分類（`blocked`、`stale-plan`、`aborted`）を運ぶ。分割された1ステップは、同じ番号付き `step` を持つ複数の planned turn key を持ちうる。aborted retry は同じ turn に次の attempt を追加する。index は status、decision 挿入、amendment、human decision wait、aborted retry を生じさせた check も記録し、解決・許可・承認の詳細は run ディレクトリの追記専用 `approvals.jsonl` / `resolutions.jsonl` / `policy.jsonl` に置かれ `*_ref` で参照される。動的挿入は plan の承認済み contingency policy に従い、それに紐付く `derived` 承認を運び、その delegation は当該 derived 承認を `approval_ref` に持つ。
+  `dispatch_plan` / `actual_selection_args` は model / effort / 固定解決参照のちょうど1つを運び、actual は call が実際に渡したものであり plan からの後付けではない。`deadline` は turn の承認済みの期限（秒）で、delegation では call が実際に運んだ期限。再実行の期限は直前の attempt 以上で、helper は承認済みの期限と違う初回の call と、直前の attempt より短い再実行を拒否する。解決 model は tier ではない。call 前に停止した run（経路の利用不能、解決変動）は delegation も attempt も残さず、call しても開始しなかった場合は delegation に null の報告を残し、attempt の effective status が分類（`blocked`、`stale-plan`、`aborted`）を運ぶ。分割された1ステップは、同じ番号付き `step` を持つ複数の planned turn key を持ちうる。aborted retry は同じ turn に次の attempt を追加する。index は status、decision 挿入、amendment、human decision wait、aborted retry を生じさせた check も記録し、解決・許可・承認の詳細は run ディレクトリの追記専用 `approvals.jsonl` / `resolutions.jsonl` / `policy.jsonl` に置かれ `*_ref` で参照される。動的挿入は plan の承認済み contingency policy に従い、それに紐付く `derived` 承認を運び、その delegation は当該 derived 承認を `approval_ref` に持つ。
   `scripts/delegation_plan.js validate` / `dispatch-check` / `audit` が台帳の整合性を検査する — データの整合であって証跡の真正ではない。run の3つの証跡ファイルを渡して実行する。証跡が欠ける規則は黙ってskipではなく違反になる。
   検査用インデックスであり、再開可能なスケジューラではない。以前の `adaptive-effort-v1` の run は読取り専用で保持される。
 

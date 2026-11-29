@@ -249,8 +249,8 @@ vocabulary children return is unchanged.
 |---|---|
 | `contract` | `version` = `mo-delegation-v2`; must be the block's first line |
 | `plan` | `id`, `replaces`, `after_turn`, `approval_ref`, `contingency_policy_ref` |
-| `turn` | `key`, `plan`, `kind`, `step`, `parent`, `inherits`, `inputs`, `mode`, `effort`, `effort_source`, `budget_refs`, `rebinds`, `amendment_ref`, `selection`, `dispatch_plan`; `role` optional; `amendment_item` required when `amendment_ref` is non-null |
-| `delegation` | `id`, `owner`, `owner_kind`, `plan`, `approval_ref`, `resolution_ref`, `policy_ref`, `route`, `actual_selection_args`, `call_ref`, `reported_model`, `reported_thinking` |
+| `turn` | `key`, `plan`, `kind`, `step`, `parent`, `inherits`, `inputs`, `mode`, `effort`, `effort_source`, `budget_refs`, `rebinds`, `amendment_ref`, `selection`, `dispatch_plan`, `deadline`; `role` optional; `amendment_item` required when `amendment_ref` is non-null |
+| `delegation` | `id`, `owner`, `owner_kind`, `plan`, `approval_ref`, `resolution_ref`, `policy_ref`, `route`, `actual_selection_args`, `call_ref`, `reported_model`, `reported_thinking`, `deadline` |
 | `attempt` | `turn`, `attempt`, `delegation_id`, `reported_status`, `effective_status`, `file` |
 | `decision` | `key`, `parent`, `decider`, `file` — human adjudication only, as before |
 | `amendment` | `key`, `plan`, `replaces`, `after_turn`, `parent`, `cause`, `source_file`, `source_sha256`, `supersedes`, `replacements` |
@@ -283,6 +283,12 @@ vocabulary children return is unchanged.
   only: the host's reference, not the resolutions.jsonl key). Never back-filled from a planned value. `model` and `effort` are
   never sent together. Fixed thinking of source `runtime` or `skill` requires
   a `resolution_ref` in both `dispatch_plan.args` and `actual_selection_args`.
+- `deadline`: seconds, a whole number from 1 to 2147483. A turn's is its
+  approved deadline; a delegation's is what the call actually carried: the
+  call's `timeout` on Pi, the turn watchdog's `--deadline` on Claude Code, the
+  timeout `judge_gate.js issue` prints for a judge. Every turn and delegation
+  carries it. A turn's first attempt carries the turn's deadline, and every
+  re-run carries at least the previous attempt's.
 - `effort_source`: `step-model` / `step-effort` / `workflow-effort` /
   `inferred-effort` / `policy-effort` / `inherited`. The v1 `source` field
   becomes `effort_source`; model provenance lives in `selection`. No
@@ -471,7 +477,13 @@ refuses a `decision-turn` whose `<key>-remaining.md` is not in the run
 directory. For a rebound `decision-turn` the file is the one of the first turn
 of its `rebinds` chain: a rebind is not a new insertion and keeps the work, so
 it has no remaining file of its own. It runs immediately before every
-attempt's native call.
+attempt's native call. It also compares the call's deadline with the turn's
+(`deadline` above): the first attempt must carry the approved one, a re-run at
+least the previous attempt's. A Claude Code call has no deadline field, so the
+caller passes the watchdog's deadline as `--deadline`; on Pi the call's `timeout`
+is the deadline, and a `--deadline` that disagrees with it is refused. `validate`
+and `audit` check the field's presence and shape, and the first-attempt and
+re-run comparisons.
 
 Exit codes of `amend-todolist`, `remaining-steps`, `dispatch-check`,
 `task_sources.js` and `assemble_turn.js`: `64` means nothing was evaluated — the command line, or a

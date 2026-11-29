@@ -148,6 +148,7 @@ function prompt(input) {
   }
   if (mode === "execute") pieces.push(fragments.equivalentReadings);
   if (hasAsk) pieces.push(fragments.askRouting);
+  pieces.push(fragments.longCommands);
   let reply = kind === "decision-turn" ? fragments.inserted : base === "execute" ? fragments.execute : fragments.other;
   reply = reply.replace("<the `## Decision request` clause above, verbatim>", fragments.decisionRequest)
     .replace("<the placement rules above, verbatim>", fragments.placement);

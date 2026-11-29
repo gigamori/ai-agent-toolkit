@@ -39,7 +39,8 @@
 #   - `tasks/<agentId>.output` is 0 bytes even for a turn that ran to
 #     completion. It is NOT a liveness signal and is deliberately unused here.
 #   - A legitimate long tool call idles the transcript for the whole duration of
-#     that call, so STALL must exceed the longest tool call a turn may make.
+#     that call, so a call that holds the transcript idle for STALL seconds reads
+#     as a stall.
 #   - A re-run has its own deliverable path (SKILL.md, Execution step 4.6:
 #     `<turn key>-<mode>-attempt<n>.md`), so an earlier attempt's file is not
 #     at it. A file already at the path still must not count as this turn's
@@ -57,20 +58,13 @@ set -u
 # Configuration — edit these, not the body.
 # ---------------------------------------------------------------------------
 
-# Seconds of transcript inactivity that count as a stalled subagent.
+# Seconds of transcript inactivity that count as a stalled subagent (10 minutes).
 STALL=600
 
-# Wall-clock budget per turn mode, in seconds.
-DEADLINE_SURVEY=7200
-DEADLINE_PLAN=4800
-DEADLINE_EXECUTE=4800
-DEADLINE_DEBUG=1800
-DEADLINE_REVIEW_PROCESS=1800
-DEADLINE_REVIEW_DEV=3600
-DEADLINE_DEFAULT=1800
-
-# review-doc has no row on purpose: no turn of that mode has been measured
-# yet, so it takes DEADLINE_DEFAULT rather than a made-up budget.
+# Wall-clock budget of a turn, in seconds, when --deadline is not given. The
+# approved plan sets each turn's own deadline from what the turn must do, and
+# it is at most this value.
+DEFAULT_DEADLINE=3300
 
 # Seconds between checks.
 POLL=15
@@ -106,8 +100,7 @@ usage: watchdog.sh --deliv <path> --desc <delegation description> [options]
   --desc <text>      The description string passed on the delegation call, used
                      verbatim to resolve the agent's transcript. Must match
                      exactly. Keep it free of double quotes and backslashes.
-  --mode <name>      Turn mode; selects the deadline. Default: unset -> default.
-  --deadline <sec>   Override the mode's deadline.
+  --deadline <sec>   The turn's deadline in seconds. Default: 3300.
   --stall <sec>      Override STALL.
   --poll <sec>       Override POLL.
   --project-root <p> Override the session-log root.
@@ -118,7 +111,6 @@ EOF
 
 DELIV=""
 DESC=""
-MODE=""
 DEADLINE=""
 TRACE=""
 
@@ -128,7 +120,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --deliv)        [ $# -ge 2 ] || usage; DELIV="$2"; shift 2 ;;
     --desc)         [ $# -ge 2 ] || usage; DESC="$2"; shift 2 ;;
-    --mode)         [ $# -ge 2 ] || usage; MODE="$2"; shift 2 ;;
     --deadline)     [ $# -ge 2 ] || usage; DEADLINE="$2"; shift 2 ;;
     --stall)        [ $# -ge 2 ] || usage; STALL="$2"; shift 2 ;;
     --poll)         [ $# -ge 2 ] || usage; POLL="$2"; shift 2 ;;
@@ -142,17 +133,7 @@ done
 [ -n "$DELIV" ] || { echo "watchdog: --deliv is required" >&2; usage; }
 [ -n "$DESC" ]  || { echo "watchdog: --desc is required" >&2; usage; }
 
-if [ -z "$DEADLINE" ]; then
-  case "$MODE" in
-    survey|auto-survey)   DEADLINE=$DEADLINE_SURVEY ;;
-    plan|auto-plan)       DEADLINE=$DEADLINE_PLAN ;;
-    execute|auto-execute) DEADLINE=$DEADLINE_EXECUTE ;;
-    debug)          DEADLINE=$DEADLINE_DEBUG ;;
-    review-process) DEADLINE=$DEADLINE_REVIEW_PROCESS ;;
-    review-dev)     DEADLINE=$DEADLINE_REVIEW_DEV ;;
-    *)              DEADLINE=$DEADLINE_DEFAULT ;;
-  esac
-fi
+[ -n "$DEADLINE" ] || DEADLINE=$DEFAULT_DEADLINE
 
 trace() {
   [ -n "$TRACE" ] || return 0
@@ -234,7 +215,7 @@ STALE_NOTED=""
 # Elapsed seconds at which this turn's deliverable was first seen. Latched: it
 # records the observation, it does not end the run.
 DELIV_AT=""
-trace "start deliv=$DELIV mode=${MODE:-<unset>} deadline=${DEADLINE}s stall=${STALL}s poll=${POLL}s"
+trace "start deliv=$DELIV deadline=${DEADLINE}s stall=${STALL}s poll=${POLL}s"
 
 while :; do
   now=$(date +%s)

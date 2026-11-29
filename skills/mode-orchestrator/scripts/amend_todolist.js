@@ -103,7 +103,7 @@ function apply(flags, api) {
   const requested = new Set();
   let lastItem = 0;
   for (const turn of input.turns) {
-    requireShape(fields(turn, ["key", "item", "inputs", "mode", "effort", "effort_source", "selection", "dispatch_plan"], ["role"])
+    requireShape(fields(turn, ["key", "item", "inputs", "mode", "effort", "effort_source", "selection", "dispatch_plan", "deadline"], ["role"])
       && typeof turn.key === "string" && !requested.has(turn.key)
       && byItem.has(turn.item) && turn.item >= lastItem,
     "invalid, duplicate or out-of-order replacement turn");

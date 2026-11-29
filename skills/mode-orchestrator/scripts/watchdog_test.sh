@@ -121,8 +121,8 @@ fake_agent() {
 }
 
 traced_deadline() {
-  local mode="$1" log="$CASE/$1.trace.log" pid
-  bash "$WATCHDOG" --deliv - --desc "d" --mode "$mode" --poll 1 \
+  local log="$CASE/default.trace.log" pid
+  bash "$WATCHDOG" --deliv - --desc "d" --poll 1 \
     --project-root "$PROOT" --log "$log" >/dev/null 2>&1 &
   pid=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -272,34 +272,27 @@ run_wd --deliv "$DELIV" --deadline 2
 expect "--desc is required" "" 64
 run_wd --deliv "$DELIV" --desc "d" --totally-bogus-flag
 expect "an unknown argument is rejected" "" 64
-for flag in --deliv --desc --mode --deadline --stall --poll --project-root --log; do
+for flag in --deliv --desc --deadline --stall --poll --project-root --log; do
   WD_OUT="$(bounded bash "$WATCHDOG" --deliv - --desc d "$flag" 2>/dev/null)"
   WD_RC=$?
   expect "a bare $flag is a usage error, not a hang" "" 64
 done
 
 newcase deadline-override
-run_wd --deliv - --desc "d" --mode plan --deadline 2 --poll 1 --project-root "$PROOT"
-expect "--deadline overrides the mode's budget" TIMEOUT 1
+run_wd --deliv - --desc "d" --deadline 2 --poll 1 --project-root "$PROOT"
+expect "--deadline overrides the default" TIMEOUT 1
 
-newcase auto-mode-deadline
-for pair in survey:auto-survey plan:auto-plan execute:auto-execute; do
-  base="${pair%%:*}"
-  auto="${pair#*:}"
-  base_deadline="$(traced_deadline "$base")"
-  WD_OUT="$(traced_deadline "$auto")"
-  WD_RC=0
-  expect "$auto takes $base's deadline" "${base_deadline:-<none>}" 0
-done
+newcase deadline-default
+WD_OUT="$(traced_deadline)"
+WD_RC=0
+expect "without --deadline a turn is bounded at 3300 seconds" 3300 0
+
+newcase mode-flag
+run_wd --deliv - --desc "d" --mode plan --deadline 2 --poll 1 --project-root "$PROOT"
+expect "a turn-mode flag is an unknown argument: the deadline is not selected by mode" "" 64
 
 expect_grep "STALL is configured at the top of the script" '^STALL=600$' "$WATCHDOG"
-expect_grep "DEADLINE_SURVEY is 7200" '^DEADLINE_SURVEY=7200$' "$WATCHDOG"
-expect_grep "DEADLINE_PLAN is 4800" '^DEADLINE_PLAN=4800$' "$WATCHDOG"
-expect_grep "DEADLINE_EXECUTE is 4800" '^DEADLINE_EXECUTE=4800$' "$WATCHDOG"
-expect_grep "DEADLINE_DEBUG is 1800" '^DEADLINE_DEBUG=1800$' "$WATCHDOG"
-expect_grep "DEADLINE_REVIEW_PROCESS is 1800" '^DEADLINE_REVIEW_PROCESS=1800$' "$WATCHDOG"
-expect_grep "DEADLINE_REVIEW_DEV is 3600" '^DEADLINE_REVIEW_DEV=3600$' "$WATCHDOG"
-expect_grep "DEADLINE_DEFAULT is 1800" '^DEADLINE_DEFAULT=1800$' "$WATCHDOG"
+expect_grep "the default deadline is configured at the top of the script as 3300" '^DEFAULT_DEADLINE=3300$' "$WATCHDOG"
 expect_grep "POLL is 15" '^POLL=15$' "$WATCHDOG"
 expect_grep "the P2 launch line execs, so stopping the task reaches the watchdog" '^exec bash <this skill.s dir>/scripts/watchdog\.sh ' "$HARNESS_CC"
 

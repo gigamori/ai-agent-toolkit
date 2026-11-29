@@ -24,7 +24,7 @@ Input is the approved turn and this attempt, not a new decision. Required fields
   "deliverable": "/absolute/path/to/01-plan.md",
   "agent": "worker",
   "expectedResolution": "<approved resolutionRef>",
-  "timeout": 4800
+  "timeout": 1800
 }
 ```
 
@@ -36,7 +36,7 @@ Before the first dispatch of the initial plan, write a UTF-8 input JSON in the r
 
 An initial item covered by the recorded plan approval, or exact work explicitly approved by a person in a tail, is `user`. Otherwise inherit source only through an unambiguous one-to-one match against the previous plan's unexecuted items, comparing unchanged text without the ordinal. Retain the previous source, even if it is `model`. New, changed, or ambiguous items are `model`; never consume one prior item twice or promote a copied item to `user`. A model tail cannot add restricted metadata or an auto-* mode without a unique unchanged item. Stop before dispatch if the table is missing or contradicts its source plan or evidence.
 
-For Pi, use the agent, opaque `expectedResolution` and optional `agentScope` from the approved resolution and `timeout` from the harness's P2 or restart gate. The generator sets `nested: false`. For Claude Code, set `harness: "cc"`, `description` to the attempt's watchdog key, and `model` to the approved Claude Code model reference; omit the Pi fields. The output sets `subagent_type: "general-purpose"` and `run_in_background: true`.
+For Pi, use the agent, opaque `expectedResolution` and optional `agentScope` from the approved resolution and `timeout` the turn's approved deadline (the harness's P2) or the restart gate's, never shorter than the previous attempt's. The generator sets `nested: false`. For Claude Code, set `harness: "cc"`, `description` to the attempt's watchdog key, and `model` to the approved Claude Code model reference; omit the Pi fields. The output sets `subagent_type: "general-purpose"` and `run_in_background: true`.
 
 For `decision-turn`, use `mode: "review-dev"`, add `remaining` as the absolute remaining-steps path (for a rebound decision turn, the path of the first turn of its rebind chain: a rebind has no remaining file of its own), and set `routedModelFork: true` only when Execution step 7.2 routed a model-authored fork; otherwise omit it. Inserted turns inherit the originating turn's project. An amendment resolves its replacement turns under the normal plan rules. On a retry generate again with that attempt's own deliverable, description and authorized deadline while preserving its approved binding and other turn content; the retry is saved to its own call file and passes `dispatch-check` before its native call like any other attempt. Restart judges are not turns: use the harness reference's dedicated judge template and deadline instead of this generator.
 
@@ -58,7 +58,7 @@ Use these request fields, not finished v2 records:
 | `adjudication_line` or `work_state`, `option` | Model: actual `adjudication:` line from the successful reply. Human: `complete`/`stopped`, `listed`/`unlisted`, from the request and answer. |
 | `approval_ref`, `source_file`, `source_sha256` | Key of this tail's own approval, already in the approvals file and used by no plan; its `event_ref` names `parent` and `source_sha256` (`user-plan` when a person answered or approved the tail, otherwise the `derived` approval); path of the human decision record or that model attempt's tail; and SHA-256 of the exact approved bytes. For a human, hash only the bytes after `## Amended todolist tail` up to the next heading of level 1 or 2 outside code fences, or EOF; include blank lines. For a model, hash the entire tail file. |
 | `items`, `approved_items` | One `{item, mode}` per numbered tail item, in order, `item` being the tail's number. Pass neither item text nor `remaining`: the helper takes the text from the tail and derives the unexecuted rows from the previous source table and the ledger, and refuses a request that carries them. `approved_items` is optional and lists only item numbers whose work the human expressly approved. |
-| `turns` | Planned replacements in dispatch order: each `{key, item, inputs, mode, effort, effort_source, selection, dispatch_plan}` plus optional `role`. `item` is the new numeric source item (split turns share it); the helper writes it as the turn's `step`, and a request that carries `step` is refused with exit 64. `inputs` are earlier turn or decision keys, not paths. Use the same v2 work and binding fields as for initial turns. |
+| `turns` | Planned replacements in dispatch order: each `{key, item, inputs, mode, effort, effort_source, selection, dispatch_plan}` plus `deadline`, and optional `role`. `item` is the new numeric source item (split turns share it); the helper writes it as the turn's `step`, and a request that carries `step` is refused with exit 64. `inputs` are earlier turn or decision keys, not paths. Use the same v2 work and binding fields as for initial turns. |
 
 For example, a proposed turn with `key: "04", item: 1` produces `amendment_item: "1"` both on the turn and on its `{key, amendment_item}` replacement entry. Do not supply either rendered field. The helper creates the new source table; do not run `task_sources.js` separately for that plan. A model tail keeps the usual restrictions on inherited metadata even if a person approves it afterward.
 

@@ -175,6 +175,8 @@ check "the prompt says why the attempt stopped" "$(has 'it ended without a valid
 issue_case i4 deadline
 check "an attempt that hit its deadline gets the next-timeout line" "$(has 'next-timeout: <seconds>' "$(cat "$STEM-judge-prompt.md")")"
 check "the prompt states the deadline that was hit" "$(has 'deadline of 600 seconds' "$(cat "$STEM-judge-prompt.md")")"
+check "the prompt asks for a next-timeout of at least the deadline that was hit" "$(has 'next-timeout, at least 600' "$(cat "$STEM-judge-prompt.md")")"
+check "the prompt does not require a deadline greater than the one that was hit" "$([ "$(has 'greater than 600' "$(cat "$STEM-judge-prompt.md")")" = "0" ] && echo 1 || echo 0)"
 check "the prompt says why the attempt stopped" "$(has 'its deadline passed' "$(cat "$STEM-judge-prompt.md")")"
 
 new_attempt i5
@@ -585,12 +587,12 @@ refused "after a deadline, a record with no next-timeout is refused"
 issue_case d3 deadline
 deadline_record L2-L2 600
 ask
-refused "after a deadline, a next-timeout equal to the deadline hit is refused"
+allowed "after a deadline, a next-timeout equal to the deadline hit is accepted: the next attempt keeps it" 600
 
 issue_case d4 deadline
 deadline_record L2-L2 300
 ask
-refused "after a deadline, a shorter next-timeout is refused"
+refused "after a deadline, a next-timeout shorter than the deadline hit is refused"
 
 issue_case d5 deadline
 deadline_record L2-L2 abc
@@ -621,7 +623,7 @@ refused "after a deadline, citing no transcript line is refused"
 new_attempt d8 deadline
 printf '{"type":"user","message":{"content":"no stamp"}}\n{"type":"assistant","message":{"content":[]}}\n' > "$TRANS"
 run_gate issue --stem "$STEM" --deliv "$DELIV"
-refused "after a deadline, a transcript with no stamps cannot back a longer deadline: no judge is issued"
+refused "after a deadline, a transcript with no stamps cannot back the progress a judge must cite: no judge is issued"
 check "no manifest or prompt is left behind" "$([ ! -e "$STEM-evidence.json" ] && [ ! -e "$STEM-judge-prompt.md" ] && echo 1 || echo 0)"
 
 issue_case d9 deadline

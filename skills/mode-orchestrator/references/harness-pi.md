@@ -96,17 +96,22 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
 
 ### The subagent route
 
-- One `subagent` call per turn, single mode (`agent` and `task`), with
+- One launching `subagent` call per turn, single mode (`agent` and `task`), with
   `nested: false`: generate the complete argument object using `references/turn-assembly.md`, save it, run `dispatch-check` on the saved file (Execution step 2), and pass it unchanged. `task` is the assembled prompt, the binding is the approved
   `expectedResolution` (resolve with `delegation_contract`
   `{"operation":"resolve"}` — `agent`, `request` as above and
   `requiredEffort` when classified — approve, then pass the returned
   `resolutionRef` alone as the selection; no `model`, `effort` or `thinking`
   on `subagent`. Give the call the same `agent` and
-  `agentScope` as the resolve), and the top-level `timeout` is the turn's value from P2's table,
+  `agentScope` as the resolve), and the top-level `timeout` is the turn's deadline (P2),
   counted from the call. A build without the published contract has no pinning field, and
   the run has already stopped at Route selection: a call is never made with an
   unpinned free-form model.
+- The call that launches the child may return before the child has finished,
+  with a status instead of the child's text. The tool's own description says
+  how to wait for the child, poll it, steer it and stop it: follow that
+  description, and never take a status for the turn's result. The rules below
+  read the result the tool returns once the child has ended.
 - The leading `[subagent]` lines of the returned content are the tool's, not
   part of the turn's reply: on a pinned call `evidence=…` comes first, then the
   control line `outcome=…` (with `run=…` once a child session exists). Split
@@ -262,43 +267,29 @@ wait $child \
 Cold start is ≈15 s per one-shot `pi -p`; a turn under a minute old is not
 stalled.
 
-## P2 — Time-bound (the bash tool's native `timeout`)
+## P2 — Time-bound (the turn's deadline)
 
-Always pass `timeout` (seconds) explicitly on the `bash` call — there is no
-default; the maximum is `MAX_TIMEOUT_MS = 2_147_483_647`.
+Every delegated turn has a deadline: the value the approved plan shows for it
+(`SKILL.md`, Turn plan and index).
 
-| turn mode | `timeout` (seconds) |
-|---|---|
-| `survey`, `auto-survey` | 7200 |
-| `plan`, `auto-plan` | 4800 |
-| `execute`, `auto-execute` | 4800 |
-| `debug` | 1800 |
-| `review-process` | 1800 |
-| `review-dev` | 3600 |
-| anything else | 1800 |
-
-- `review-doc` deliberately has no row (a ruling): it takes `anything else`.
-  Reopen only if a real review-doc turn times out; then add a row here and in
-  `scripts/watchdog.sh` together.
-- An inserted decision turn runs as `review-dev` → 3600. A `--decider=human`
-  wait makes no call.
+- The subagent route: the call's top-level `timeout` is the deadline. It is at
+  most the host's limit for one delegation: the setting
+  `pi.childSession.timeoutSeconds`, default 3300 seconds.
+- The CLI route: pass the deadline as the `bash` call's `timeout` (seconds)
+  explicitly — the tool has no default; its maximum is
+  `MAX_TIMEOUT_MS = 2_147_483_647`.
+- An inserted decision turn's deadline is decided like any other turn's. A
+  `--decider=human` wait makes no call.
 - A re-run passes the seconds on its gate's `ALLOW` line instead (Re-run
   keying).
-- These are the CC watchdog's `DEADLINE_*` values verbatim; re-verify against
-  `scripts/watchdog.sh` whenever either side changes. They are numbers, not a
-  starting point to re-derive per run.
-- Never tighten below the CC values: CC's watchdog only reports, Pi's `timeout`
-  kills the process tree, and this single deadline carries both CC's
-  `DEADLINE_*` and its `STALL=600` job.
-- On timeout, `killProcessTree` runs and the tool result is the string
-  `Command timed out after <N> seconds`, verbatim.
-- No `STALL` equivalent and no separate completion wake are needed: the
-  orchestrator is blocked on the call, and a return without the timeout error
-  means the turn is complete.
-- Nothing arrives late here: P2 *is* the `bash` call, so the orchestrator holds
-  either the reply or the timeout, never one after the other. The completion
-  check after the stop (`aborted` handling) is the last look at the turn. No
-  grace window.
+- A stop inside a turn — a hang, a stalled generation — is found by the
+  parent's poll, every 10 minutes, and by the deadline.
+- On the CLI route a timeout runs `killProcessTree` and the tool result is the
+  string `Command timed out after <N> seconds`, verbatim.
+- On the CLI route nothing arrives late: P2 *is* the `bash` call, so the
+  orchestrator holds either the reply or the timeout, never one after the
+  other. The completion check after the stop (`aborted` handling) is the last
+  look at the turn. No grace window.
 
 ## `aborted` handling (Execution step 4) — CLI route
 
@@ -390,7 +381,7 @@ the session path in the run index.
 - A command the shell rejected started nothing: record it
   (`reported_status: null`, `effective_status: "aborted"`, `file: "-"`) and
   re-run it directly as the next attempt number (Execution step 4), with the
-  table's `timeout`. Re-issuing under the same key makes two commands name one
+  turn's own `timeout`. Re-issuing under the same key makes two commands name one
   attempt (`U-COMMAND-ATTEMPT` in the adaptive audit).
 
 ## `--decider=human` waiting
@@ -422,8 +413,8 @@ availability, not permission.
   in enforcement of recursion suppression or skill disablement surfaces only
   at or after launch. The planning-time thinking capability check above is
   separate.
-- `timeout` kills a legitimately slow turn exactly as hard as a hung one; there
-  is no `STALL`-style middle ground. Size generously per mode.
+- `timeout` kills a legitimately slow turn exactly as hard as a hung one; what
+  finds a stop inside a turn before the deadline is the parent's poll (P2).
 - Both recursion layers live on the same command line; a delegation written
   without them defeats the guard at once, and nothing outside that string
   enforces them.

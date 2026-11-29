@@ -33,7 +33,7 @@ const project = JSON.parse(p.stdout);
 const binding = 'host-ref:approved;$*';
 const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', role:null, task:'検査資料を読み、結果を報告する。', part:null,
   inputs:[path.join(other, 'rules.md')], project, deliverable:path.join(ws,'01-execute.md'),
-  agent:'general-purpose', expectedResolution:binding, timeout:4800};
+  agent:'general-purpose', expectedResolution:binding, timeout:1800};
 let count = 0;
 function generate(overrides, script = generator) {
   const file = path.join(scratch, `${++count}.json`);
@@ -120,7 +120,7 @@ if (process.argv[3] === '--negative-control') {
     assert.deepEqual(Object.keys(o).sort(), ['agent','expectedResolution','nested','task','timeout']);
     assert.equal(o.expectedResolution, binding);
     assert.equal(o.nested,false);
-    assert.equal(o.timeout,4800);
+    assert.equal(o.timeout,1800);
     assert.equal((o.task.match(/^Project rules:/gm) || []).length,1);
     assert.match(o.task,/^Project rules: this task belongs to the taskflow project local\.$/m);
     assert.ok(o.task.includes(project.rules));
@@ -174,6 +174,31 @@ if (process.argv[3] === '--negative-control') {
       assert.equal(prompt.includes('When your mode\'s rules have you ask, ask through this reply'),!['debug','review-dev'].includes(mode));
       assert.ok(prompt.includes('For `blocked`, put `Reason:'));
     }
+  });
+  test('every turn kind and both harnesses carry the long-command and steer rules once, before the reply contract', () => {
+    const remaining = path.join(ws,'r.md');
+    const prompts = [['planned','execute'],['planned','review-doc'],['recovery-debug','debug'],['recovery-reexecute','execute'],['decision-turn','review-dev'],['decision-rerun','review-dev']]
+      .map(([kind,mode]) => args({kind,mode,...(kind === 'decision-turn' && {remaining})}).task);
+    prompts.push(args({harness:'cc', description:'Inspect example source', model:'sonnet'}).prompt);
+    for (const prompt of prompts) {
+      assert.equal((prompt.match(/^Long commands: /gm) || []).length,1);
+      const at = prompt.indexOf('Long commands: ');
+      assert.ok(prompt.indexOf(`Write your deliverable to: ${base.deliverable}`) < at);
+      assert.ok(at < prompt.indexOf('Reply contract — the FINAL line'));
+      for (const clause of ['if a command you run may take longer than 600 seconds','</dev/null','`rc=`','Poll it every 10 minutes','stop the command by PID, never by name','never wait on a command with no deadline','If a steer message reaches you, stop at the next boundary of your work','the status line still ends the reply']) {
+        assert.ok(prompt.includes(clause), clause);
+      }
+    }
+  });
+  test('removing the fragment removes the rules, so the presence check is not vacuous', () => {
+    const copy = scratchCopy();
+    const file = path.join(copy, 'scripts', 'prompt_fragments.json');
+    const fragments = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete fragments.longCommands;
+    fs.writeFileSync(file, JSON.stringify(fragments));
+    const r = generate({}, path.join(copy, 'scripts', 'assemble_turn.js'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(JSON.parse(r.stdout).task, /Long commands: /);
   });
   test('approval follows Task provenance; missing or unknown source emits no launch arguments', () => {
     assert.match(args({mode:'auto-plan',taskSource:'model'}).task,/a model wrote your Task line/);

@@ -479,8 +479,15 @@ function findTurn(ledger, key) {
   return ledger.find((r) => r.record === "turn" && r.key === key);
 }
 
+let stampOff = false;
+
+function stamp(records) {
+  if (stampOff) return records;
+  return records.map((r) => ((r.record === "turn" || r.record === "delegation") && r.deadline === undefined ? { ...r, deadline: 1800 } : r));
+}
+
 function writeJsonl(name, records) {
-  fs.writeFileSync(name, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  fs.writeFileSync(name, stamp(records).map((r) => JSON.stringify(r)).join("\n") + "\n");
 }
 
 function piCall(ref) {
@@ -586,7 +593,7 @@ const scenarios = {
   },
   corrupt() {
     const built = buildBase();
-    const lines = built.ledger.map((r) => JSON.stringify(r));
+    const lines = stamp(built.ledger).map((r) => JSON.stringify(r));
     lines.splice(3, 0, "{not json");
     fs.writeFileSync("ledger.jsonl", lines.join("\n") + "\n");
     writeJsonl("approvals.jsonl", built.evidence.approvals);
@@ -842,11 +849,13 @@ const scenarios = {
   "amend-command"() {
     const variant = process.argv[3];
     const built = buildDecisionAmend(variant === "retain");
+    built.ledger = stamp(built.ledger);
     const candidate = findRecord(built, "amendment", "key", "amend-1");
     const turns = ["04", "05"].map((key, i) => {
-      const { inputs, mode, role, effort, effort_source, selection, dispatch_plan } = findTurn(built.ledger, key);
-      return { key, item: i + 1, inputs, mode, role, effort, effort_source, selection, dispatch_plan };
+      const { inputs, mode, role, effort, effort_source, selection, dispatch_plan, deadline } = findTurn(built.ledger, key);
+      return { key, item: i + 1, inputs, mode, role, effort, effort_source, selection, dispatch_plan, ...(deadline !== undefined && { deadline }) };
     });
+    if (variant === "deadline-missing") delete turns[1].deadline;
     let source = "02a-review-dev-tail.md";
     const texts = ["write the generator 日本語",
       variant === "literal-escape" ? "make a fresh fixture; run local-review\\n" : "make a fresh fixture"];
@@ -939,7 +948,7 @@ const scenarios = {
       turns.splice(1, 0, split);
     }
     for (const name of ["approvals", "resolutions", "policy"]) writeJsonl(`${name}.jsonl`, built.evidence[name]);
-    const index = "# Run index\r\n\r\n```jsonl\r\n" + prefix.map(JSON.stringify).join("\r\n") + "\r\n```\r\n\r\nFooter 日本語\r\n";
+    const index = "# Run index\r\n\r\n```jsonl\r\n" + stamp(prefix).map(JSON.stringify).join("\r\n") + "\r\n```\r\n\r\nFooter 日本語\r\n";
     fs.writeFileSync("index.md", index);
     fs.writeFileSync("before.md", index);
     fs.writeFileSync("proposal.json", JSON.stringify(request));
@@ -1114,7 +1123,7 @@ const scenarios = {
     if (variant === "broken-table") fs.writeFileSync(`${planFile}-task-sources.json`, "{not json");
     fs.writeFileSync("expected.md", expected);
     for (const name of ["approvals", "resolutions", "policy"]) writeJsonl(`${name}.jsonl`, built.evidence[name]);
-    fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + built.ledger.map(JSON.stringify).join("\n") + "\n```\n");
+    fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(built.ledger).map(JSON.stringify).join("\n") + "\n```\n");
   },
   "decision-amend-actual-shape"() {
     const built = buildDecisionAmend(false);
@@ -1299,6 +1308,36 @@ const scenarios = {
     built.evidence.approvals.find((a) => a.key === "da1").contingency_ref = "cp9";
     emit(built);
   },
+  deadlines() {
+    const variant = process.argv[3];
+    stampOff = true;
+    const built = buildBase();
+    for (const r of built.ledger) {
+      if ((r.record === "turn" || r.record === "delegation") && variant !== "none") r.deadline = 1800;
+    }
+    if (variant === "partial") delete findTurn(built.ledger, "02").deadline;
+    if (variant === "partial-delegation") delete findRecord(built, "delegation", "id", "d2").deadline;
+    if (variant === "differs") findRecord(built, "delegation", "id", "d1").deadline = 900;
+    if (variant === "not-integer") findTurn(built.ledger, "01").deadline = "1800";
+    if (variant === "zero") findTurn(built.ledger, "01").deadline = 0;
+    if (variant === "plan-differs") findTurn(built.ledger, "03").deadline = 900;
+    if (variant === "fresh") {
+      built.ledger = built.ledger.filter((r) => !(r.record === "delegation" && r.id === "d2") && !(r.record === "attempt" && r.turn === "02"));
+    }
+    if (["rerun", "rerun-shorter", "rerun-longer", "rerun-gap"].includes(variant)) {
+      const attempt = findRecord(built, "attempt", "delegation_id", "d2");
+      const delegation = findRecord(built, "delegation", "id", "d2");
+      const second = variant === "rerun-shorter" ? 1200 : variant === "rerun-longer" || variant === "rerun-gap" ? 2400 : 1800;
+      attempt.reported_status = null;
+      attempt.effective_status = "aborted";
+      attempt.file = "-";
+      built.ledger.splice(built.ledger.indexOf(attempt) + 1, 0,
+        { ...delegation, id: "d2-retry", call_ref: "task-02-retry", deadline: second },
+        { record: "attempt", turn: "02", attempt: 2, delegation_id: "d2-retry", reported_status: "ok", effective_status: "ok", file: "02-execute-attempt2.md" });
+      if (variant === "rerun-gap") delete delegation.deadline;
+    }
+    emit(built);
+  },
   "host-ref-ok"() {
     const built = buildBase();
     findTurn(built.ledger, "01").dispatch_plan.args = { resolution_ref: "host-ref-1" };
@@ -1385,7 +1424,7 @@ const scenarios = {
   "md-v2-index"() {
     const built = buildBase();
     emit(built);
-    fs.writeFileSync("index.md", "# Run index\n\nprose above the block; the fenced block below is the ledger\n\n```json\n" + built.ledger.map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
+    fs.writeFileSync("index.md", "# Run index\n\nprose above the block; the fenced block below is the ledger\n\n```json\n" + stamp(built.ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
   },
 };
 
@@ -1502,32 +1541,32 @@ expect_usage() {
 with_calls() {
   local helper=$1 label=$2 expected=$3 turn=$4; shift 4
   "$helper" "$label: Pi call" "$expected" dispatch-check --file ledger.jsonl --turn "$turn" --call pi.json "$@"
-  "$helper" "$label: Claude Code call" "$expected" dispatch-check --file ledger.jsonl --turn "$turn" --call cc.json "$@"
+  "$helper" "$label: Claude Code call" "$expected" dispatch-check --file ledger.jsonl --turn "$turn" --call cc.json --deadline 1800 "$@"
 }
 
 build base
 expect_ok "validate positive with evidence" validate --file ledger.jsonl "${EV[@]}"
 expect_ok "audit positive with evidence" audit --file ledger.jsonl "${EV[@]}"
 expect_ok "dispatch-check positive: Pi call" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
-expect_ok "dispatch-check positive: Claude Code call" dispatch-check --file ledger.jsonl --turn 02 --call cc.json "${EV[@]}"
+expect_ok "dispatch-check positive: Claude Code call" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 expect_refused "dispatch-check refuses a turn the ledger lacks" "turn unresolved: 09" dispatch-check --file ledger.jsonl --turn 09 --call pi.json "${EV[@]}"
 expect_violation "validate without evidence files fails closed" "approval evidence required" validate --file ledger.jsonl
 
 build rebind
 expect_ok "rebind positive passes audit" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Claude Code call" dispatch-check --file ledger.jsonl --turn 04b --call cc.json "${EV[@]}"
+expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Claude Code call" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
 expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Pi call" dispatch-check --file ledger.jsonl --turn 04b --call pi.json "${EV[@]}"
 
 build "dispatch-no-remaining"
 with_calls expect_refused "dispatch-check refuses a rebind whose first turn has no remaining file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" 04b "${EV[@]}"
-expect_lacks "the rebind refusal states the missing file and no next step" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" "run remaining-steps" dispatch-check --file ledger.jsonl --turn 04b --call cc.json "${EV[@]}"
+expect_lacks "the rebind refusal states the missing file and no next step" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" "run remaining-steps" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
 expect_ok "dispatch-check needs no remaining file for the rebind of a planned turn" dispatch-check --file ledger.jsonl --turn 03b --call pi.json "${EV[@]}"
 
 build "dispatch-own-remaining"
 with_calls expect_refused "dispatch-check refuses a rebind whose only remaining file is named after its own key" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" 04b "${EV[@]}"
 
 build "dispatch-remaining-dir"
-expect_refused "dispatch-check refuses a first turn's remaining path that is not a regular file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file" dispatch-check --file ledger.jsonl --turn 04b --call cc.json "${EV[@]}"
+expect_refused "dispatch-check refuses a first turn's remaining path that is not a regular file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
 
 build rebind-chain 04a
 expect_ok "a two-step rebind chain passes audit" audit --file ledger.jsonl "${EV[@]}"
@@ -1599,7 +1638,7 @@ expect_violation "rebind loop parent change is rejected" "rebind keeps the loop 
 
 build "rebind-cycle"
 expect_violation "rebind cycle is rejected" "rebinds chain is cyclic" audit --file ledger.jsonl "${EV[@]}"
-expect_refused "dispatch-check stops at a rebind cycle on the last turn reached" "90b-remaining.md (the remaining-steps file of 90a's first turn 90b) is not a regular file in the run directory" dispatch-check --file ledger.jsonl --turn 90a --call cc.json "${EV[@]}"
+expect_refused "dispatch-check stops at a rebind cycle on the last turn reached" "90b-remaining.md (the remaining-steps file of 90a's first turn 90b) is not a regular file in the run directory" dispatch-check --file ledger.jsonl --turn 90a --call cc.json --deadline 1800 "${EV[@]}"
 
 build "rebind-branch"
 expect_violation "branching rebinds are rejected" "branching successors rebind one target" audit --file ledger.jsonl "${EV[@]}"
@@ -1607,7 +1646,7 @@ expect_violation "branching rebinds are rejected" "branching successors rebind o
 build "decision-rerun-human-parent"
 expect_ok "decision-rerun may name the human decision record as parent and input" validate --file ledger.jsonl "${EV[@]}"
 expect_ok "audit accepts a decision-rerun under a human decision record" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "dispatch-check needs no remaining file for a decision-rerun" dispatch-check --file ledger.jsonl --turn 02b --call cc.json "${EV[@]}"
+expect_ok "dispatch-check needs no remaining file for a decision-rerun" dispatch-check --file ledger.jsonl --turn 02b --call cc.json --deadline 1800 "${EV[@]}"
 
 build "decision-parent-reexecute"
 expect_ok "recovery-reexecute may name the human decision record as parent and input" validate --file ledger.jsonl "${EV[@]}"
@@ -1720,6 +1759,10 @@ for variant in model human complete retain split observed-input human-continue m
   expect_refused "$variant cannot be applied twice" "stale or duplicate amendment" amend-todolist --file index.md --input proposal.json "${EV[@]}"
   (cd "$tmp" && node -e 'require("node:fs").unlinkSync("r1-task-sources.json")')
 done
+
+rm -f "$tmp/r1-task-sources.json"
+build amend-command deadline-missing
+expect_usage "an amendment request whose replacement turn lacks a deadline is a usage error" "replacement turn" amend-todolist --file index.md --input proposal.json "${EV[@]}"
 
 rm -f "$tmp/r1-task-sources.json"
 build amend-command model
@@ -1844,17 +1887,17 @@ build "decision-amend-human-derived"
 expect_violation "a derived tail approval under a human decision parent is rejected" "human decision parent needs a user-plan approval" audit --file ledger.jsonl "${EV[@]}"
 
 build "dispatch-model"
-expect_violation "a Claude Code call model on a turn with no approved model is rejected" "dispatch model differs from the approved resolution (opus vs null)" dispatch-check --file ledger.jsonl --turn 03 --call cc.json "${EV[@]}"
-expect_violation "a Claude Code call model off the approved resolution is rejected" "dispatch model differs from the approved resolution (opus vs sonnet)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json "${EV[@]}"
+expect_violation "a Claude Code call model on a turn with no approved model is rejected" "dispatch model differs from the approved resolution (opus vs null)" dispatch-check --file ledger.jsonl --turn 03 --call cc.json --deadline 1800 "${EV[@]}"
+expect_violation "a Claude Code call model off the approved resolution is rejected" "dispatch model differs from the approved resolution (opus vs sonnet)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 
 build "dispatch-unavailable"
 expect_violation "a Pi call on an unavailable native route is rejected" "launch blocked: native route native-subagent unavailable" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
-expect_violation "a Claude Code call on an unavailable native route is rejected" "launch blocked: native route native-subagent unavailable" dispatch-check --file ledger.jsonl --turn 02 --call cc.json "${EV[@]}"
+expect_violation "a Claude Code call on an unavailable native route is rejected" "launch blocked: native route native-subagent unavailable" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 expect_violation "delegation on an unavailable native route is rejected" "delegation only on an available native route" audit --file ledger.jsonl "${EV[@]}"
 
 build "dispatch-plan-native"
 expect_violation "a Pi call on a turn planned for another native route name is rejected" "route differs from the approved dispatch_plan (native-subagent vs native)" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
-expect_violation "a Claude Code call on a turn planned for another native route name is rejected" "route differs from the approved dispatch_plan (native-subagent vs native)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json "${EV[@]}"
+expect_violation "a Claude Code call on a turn planned for another native route name is rejected" "route differs from the approved dispatch_plan (native-subagent vs native)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 
 build "delegation-cli-route"
 expect_violation "a delegation on the CLI route is rejected" "a v2 delegation goes only through a native route" audit --file ledger.jsonl "${EV[@]}"
@@ -1879,7 +1922,7 @@ expect_violation "a policy_ref naming an env-model-setting record is rejected" "
 
 build "dispatch-no-route-policy"
 expect_violation "a Pi call with no route-policy record for its route is rejected" "launch blocked: no available route-policy record for native-subagent" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
-expect_violation "a Claude Code call with no route-policy record for its route is rejected" "launch blocked: no available route-policy record for native-subagent" dispatch-check --file ledger.jsonl --turn 02 --call cc.json "${EV[@]}"
+expect_violation "a Claude Code call with no route-policy record for its route is rejected" "launch blocked: no available route-policy record for native-subagent" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 
 build "dispatch-newer-available"
 expect_ok "dispatch passes when the latest route-policy record is available" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
@@ -1895,6 +1938,59 @@ expect_ok "dispatch-check skips route-policy records in the old state vocabulary
 
 build "dispatch-superseded"
 with_calls expect_refused "dispatch-check refuses a superseded key" "is superseded by amend-1" 03 "${EV[@]}"
+
+build deadlines ok
+expect_ok "a ledger recording a deadline on every turn and delegation validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "a ledger recording a deadline on every turn and delegation audits" audit --file ledger.jsonl "${EV[@]}"
+expect_ok "a Pi call whose timeout is the approved deadline passes dispatch-check" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+expect_ok "a Pi call passes when --deadline repeats its timeout" dispatch-check --file ledger.jsonl --turn 03 --call pi.json --deadline 1800 "${EV[@]}"
+expect_violation "a Pi call is refused when --deadline is not its timeout" "--deadline (900) differs from the call's timeout (1800)" dispatch-check --file ledger.jsonl --turn 03 --call pi.json --deadline 900 "${EV[@]}"
+expect_usage "--deadline must be a whole number of seconds" "--deadline must be a whole number" dispatch-check --file ledger.jsonl --turn 03 --call cc.json --deadline abc "${EV[@]}"
+expect_violation "a re-run shorter than the previous attempt is refused at dispatch" "a re-run's deadline (1200) must be at least the previous attempt's (1800)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1200 "${EV[@]}"
+expect_ok "a re-run with the previous attempt's deadline passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+expect_ok "a re-run longer than the previous attempt passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 2400 "${EV[@]}"
+
+build deadlines fresh
+expect_ok "a first Claude Code call carrying the approved deadline passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+expect_violation "a first Claude Code call without --deadline is refused" "a Claude Code call carries no deadline" dispatch-check --file ledger.jsonl --turn 02 --call cc.json "${EV[@]}"
+expect_violation "a first Claude Code call with another deadline is refused" "the call's deadline (900) must equal the turn's approved deadline (1800)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 900 "${EV[@]}"
+
+build deadlines partial
+expect_violation "a turn without a deadline is rejected" "missing key: deadline" validate --file ledger.jsonl "${EV[@]}"
+expect_violation "dispatch-check names the turn that lacks a deadline" "turn 02 records no deadline" dispatch-check --file ledger.jsonl --turn 02 --call pi.json "${EV[@]}"
+
+build deadlines partial-delegation
+expect_violation "a delegation without a deadline is rejected" "missing key: deadline" validate --file ledger.jsonl "${EV[@]}"
+
+build deadlines none
+expect_violation "a ledger with no deadline anywhere is rejected" "missing key: deadline" validate --file ledger.jsonl "${EV[@]}"
+expect_violation "dispatch-check refuses a turn of a ledger with no deadline" "turn 03 records no deadline" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+
+build deadlines differs
+expect_violation "a first attempt whose delegation deadline differs from the approved one is rejected" "the first attempt's deadline (900) must equal the turn's approved deadline (1800)" validate --file ledger.jsonl "${EV[@]}"
+
+build deadlines not-integer
+expect_violation "a deadline written as text is rejected" "deadline must be a whole number of seconds from 1 to 2147483" validate --file ledger.jsonl "${EV[@]}"
+
+build deadlines zero
+expect_violation "a zero deadline is rejected" "deadline must be a whole number of seconds from 1 to 2147483" validate --file ledger.jsonl "${EV[@]}"
+
+build deadlines plan-differs
+expect_violation "a Pi call whose timeout differs from the turn's approved deadline is refused" "the call's deadline (1800) must equal the turn's approved deadline (900)" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+
+build deadlines rerun
+expect_ok "a re-run that keeps the previous deadline audits" audit --file ledger.jsonl "${EV[@]}"
+build deadlines rerun-longer
+expect_ok "a re-run with a longer deadline audits" audit --file ledger.jsonl "${EV[@]}"
+build deadlines rerun-shorter
+expect_violation "a re-run with a shorter deadline is rejected by audit" "a re-run's deadline (1200) must be at least the previous attempt's (1800)" audit --file ledger.jsonl "${EV[@]}"
+
+build deadlines rerun-gap
+expect_lacks "a delegation without a deadline does not turn the next attempt into a first attempt" "missing key: deadline" "must equal the turn's approved deadline" validate --file ledger.jsonl "${EV[@]}"
+
+build deadlines partial-delegation
+expect_violation "dispatch-check refuses a re-run when the previous attempt's delegation records no deadline" "records no deadline to compare a re-run with" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+
 
 build "insertion-unapproved"
 expect_violation "unapproved dynamic insertion is rejected" "dynamic insertion requires the plan's approved contingency policy" validate --file ledger.jsonl "${EV[@]}"
@@ -1927,7 +2023,7 @@ done
 build "fixed-thinking" runtime '"low"' retry
 expect_violation "audit rejects a later attempt after a blocked thinking contradiction" "reported thinking contradiction: later attempt" audit --file ledger.jsonl "${EV[@]}"
 build "fixed-thinking" runtime
-expect_violation "dispatch refuses a model call for fixed runtime thinking" "call args must carry resolution_ref for fixed runtime thinking" dispatch-check --file ledger.jsonl --turn 01 --call cc.json "${EV[@]}"
+expect_violation "dispatch refuses a model call for fixed runtime thinking" "call args must carry resolution_ref for fixed runtime thinking" dispatch-check --file ledger.jsonl --turn 01 --call cc.json --deadline 1800 "${EV[@]}"
 build "fixed-thinking" plan-model
 expect_violation "validation refuses a model plan for fixed runtime thinking" "dispatch_plan.args must carry resolution_ref for fixed runtime thinking" validate --file ledger.jsonl "${EV[@]}"
 expect_violation "dispatch refuses a model plan for fixed runtime thinking" "dispatch_plan.args must carry resolution_ref for fixed runtime thinking" dispatch-check --file ledger.jsonl --turn 01 --call pi.json "${EV[@]}"
@@ -2004,7 +2100,7 @@ CASES
 
 while IFS='|' read -r scenario variant turn what; do
   build "$scenario" "$variant"
-  expect_out "dispatch-check skips the step checks for $what" "dispatch-check turn=$turn" dispatch-check --file ledger.jsonl --turn "$turn" --call cc.json "${EV[@]}"
+  expect_out "dispatch-check skips the step checks for $what" "dispatch-check turn=$turn" dispatch-check --file ledger.jsonl --turn "$turn" --call cc.json --deadline 1800 "${EV[@]}"
 done <<'CASES'
 step-sources|no-table|04|a plan without a source table
 step-sources|not-json|04|a source table that is not JSON
@@ -2067,7 +2163,7 @@ with_calls expect_violation "dispatch-check rejects a replacement turn whose ste
 build step-agree repl-item
 expect_violation "audit rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" audit --file ledger.jsonl "${EV[@]}"
 expect_ok "validate does not compare a replacement turn's amendment_item with its step" validate --file ledger.jsonl "${EV[@]}"
-expect_violation "dispatch-check rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" dispatch-check --file ledger.jsonl --turn 04 --call cc.json "${EV[@]}"
+expect_violation "dispatch-check rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" dispatch-check --file ledger.jsonl --turn 04 --call cc.json --deadline 1800 "${EV[@]}"
 
 for cause in model-resolution policy user-revision; do
   build step-agree repl-cause "$cause"
@@ -2166,7 +2262,7 @@ case $(uname -s) in
     expect_ok "validate reads MSYS-form ledger and evidence paths" validate --file "$(msys_path ledger.jsonl)" "${MEV[@]}"
     expect_ok "audit reads MSYS-form ledger and evidence paths" audit --file "$(msys_path ledger.jsonl)" "${MEV[@]}"
     expect_ok "dispatch-check reads MSYS-form ledger, call and evidence paths: Pi call" dispatch-check --file "$(msys_path ledger.jsonl)" --turn 03 --call "$(msys_path pi.json)" "${MEV[@]}"
-    expect_ok "dispatch-check reads MSYS-form ledger, call and evidence paths: Claude Code call" dispatch-check --file "$(msys_path ledger.jsonl)" --turn 02 --call "$(msys_path cc.json)" "${MEV[@]}"
+    expect_ok "dispatch-check reads MSYS-form ledger, call and evidence paths: Claude Code call" dispatch-check --file "$(msys_path ledger.jsonl)" --turn 02 --call "$(msys_path cc.json)" --deadline 1800 "${MEV[@]}"
     expect_refused "an unreadable MSYS-form ledger path is reported as written" "$(msys_path absent.jsonl): cannot read" validate --file "$(msys_path absent.jsonl)" "${MEV[@]}"
     unset MSYS_NO_PATHCONV
     script=$native_script
