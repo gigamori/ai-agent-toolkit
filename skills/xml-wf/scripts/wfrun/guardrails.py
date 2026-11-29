@@ -296,13 +296,12 @@ cited range. Copy the last line exactly as it stands.
 Your reply is exactly one line: `allow {record}` or `deny {record}`. Put \
 nothing else in it."""
 
-# Added to JUDGE_PROMPT when the attempt was stopped at its deadline: a restart
-# with the same deadline would only hit it again (llmgate.check_judge).
+# Added to JUDGE_PROMPT when the attempt was stopped at its deadline: the
+# restart keeps at least that deadline (llmgate.check_judge).
 JUDGE_DEADLINE_CLAUSE = """\
 - The attempt was stopped at its deadline of {d_prev} seconds, which began at \
-{t0}. A run with the same deadline would only hit it again. Allow only if you \
-also give a longer one, next-timeout greater than {d_prev}, and cite at least \
-one transcript line stamped between {t0} and {deadline} that shows the \
+{t0}. Allow only if you also give next-timeout, at least {d_prev}, and cite at \
+least one transcript line stamped between {t0} and {deadline} that shows the \
 attempt was still making progress.
 """
 

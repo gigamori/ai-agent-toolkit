@@ -23,8 +23,8 @@ code can still decide about an attempt is decided here:
   checksums; its record is accepted only when it allows a restart, cites only
   lines of listed files, leaves them unchanged, arrives within the judge's
   own deadline, ends in the judge's own end marker, states its limits, and
-  -- after a deadline -- gives a longer one grounded in a transcript line
-  stamped inside the attempt's own run.
+  -- after a deadline -- gives one of at least that length grounded in a
+  transcript line stamped inside the attempt's own run.
   One attempt gets one judge, and every failure of the judge is a refusal.
 - A result that completes after its attempt was stopped or recorded is never
   adopted.
@@ -468,8 +468,8 @@ def check_judge(handle: dict, reply: str | None) -> tuple[int, str] | str:
     marker; it allows a restart and nothing else; it states its limits; it
     cites at least one line range, each inside a manifest file; every
     manifest file is byte-identical to when it was listed; and after a
-    deadline it gives a longer deadline, citing a transcript line stamped
-    inside the attempt's own run."""
+    deadline it gives a deadline of at least that length, citing a transcript
+    line stamped inside the attempt's own run."""
     files = files_of(handle)
     label = attempt_label(handle["cycle"], handle["attempt"])
     manifest = read_json(files["evidence"])
@@ -544,8 +544,8 @@ def check_judge(handle: dict, reply: str | None) -> tuple[int, str] | str:
     except ValueError:
         return ("the attempt hit its deadline and the judge's record gives "
                 "no integer `next-timeout` -- stop and report")
-    if proposed <= timeout:
-        return (f"the judge's next-timeout {proposed} is not longer than the "
+    if proposed < timeout:
+        return (f"the judge's next-timeout {proposed} is shorter than the "
                 f"deadline the attempt hit ({timeout}) -- stop and report")
     t0 = manifest.get("t0", handle["dispatched_at"])
     progress = any(t0 <= moment <= t0 + timeout
@@ -555,7 +555,7 @@ def check_judge(handle: dict, reply: str | None) -> tuple[int, str] | str:
                    for moment in _cited_times(path, first, last))
     if not progress:
         return ("the judge's record cites no transcript line stamped inside "
-                "the attempt's own run to support a longer deadline -- stop "
+                "the attempt's own run to support a re-run -- stop "
                 "and report")
     return proposed, str(record_path)
 

@@ -704,9 +704,11 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
    and nothing else, states its limits, cites at least one line range of a
    listed evidence file, leaves every listed file unchanged, was written
    within the judge's deadline and ends in its end marker, and — after a
-   deadline — gives a longer `next-timeout`, backed by a cited transcript
-   line from inside the attempt's run; the new attempt then gets that timeout
-   (`timeout=` on its dispatch line). Any refusal: stop and report
+   deadline — gives a `next-timeout` of at least the deadline hit, backed by a
+   cited transcript line from inside the attempt's run; the new attempt then
+   gets that timeout (`timeout=` on its dispatch line). Any refusal: stop and
+   report. The report on an attempt that hit its deadline advises splitting
+   its step into smaller steps.
 
 A second abort in the same cycle stops: `judge` and `prompt` refuse it. A
 result that completes after its attempt was stopped or recorded aborted is

@@ -665,16 +665,25 @@ class TestDeadlineRestart(CcCase):
 
     def test_a_longer_deadline_grounded_in_the_transcript_is_used(self):
         path = self.stopped_at_deadline()
-        self.assertIn("next-timeout", Path(self.evidence()["judge"]["prompt_path"])
-                      .read_text(encoding="utf-8"))
+        prompt_text = Path(self.evidence()["judge"]["prompt_path"]).read_text(encoding="utf-8")
+        self.assertIn("next-timeout", prompt_text)
+        self.assertIn("next-timeout, at least 100", prompt_text)
+        self.assertNotIn("greater than 100", prompt_text)
         record = self.write_record([(str(path), 1, 2)], next_timeout=200)
         code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.handle()["timeout"], 200)
 
-    def test_no_longer_deadline_is_refused(self):
+    def test_a_deadline_equal_to_the_one_hit_is_used(self):
         path = self.stopped_at_deadline()
-        for proposed in (None, 100):
+        record = self.write_record([(str(path), 1, 2)], next_timeout=100)
+        code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.handle()["timeout"], 100)
+
+    def test_a_missing_or_shorter_deadline_is_refused(self):
+        path = self.stopped_at_deadline()
+        for proposed in (None, 99):
             with self.subTest(proposed=proposed):
                 record = self.write_record([(str(path), 1, 2)], next_timeout=proposed)
                 code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
