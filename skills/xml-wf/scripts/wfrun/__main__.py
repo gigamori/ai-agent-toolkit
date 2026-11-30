@@ -1491,6 +1491,8 @@ def _judge_refusal(wf: model.Workflow, step: model.Step, handle: dict,
     if stop is None or stop.get("verdict") != llmgate.STOP_CONFIRMED:
         return (f"the stop of attempt {label} is not confirmed; it is never "
                 "run again -- stop and report")
+    if stop.get("cause") == llmgate.CAUSE_DEADLINE:
+        return llmgate.deadline_refusal(handle)
     if llmgate.is_complete(handle):
         llmgate.flag_attempt(handle, llmgate.FLAG_STOP_CONTRADICTION)
         return (f"attempt {label} completed after its stop was confirmed, so "

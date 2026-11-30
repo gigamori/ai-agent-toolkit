@@ -22,9 +22,8 @@ code can still decide about an attempt is decided here:
   read the evidence. Before it is delegated, code lists the evidence with
   checksums; its record is accepted only when it allows a restart, cites only
   lines of listed files, leaves them unchanged, arrives within the judge's
-  own deadline, ends in the judge's own end marker, states its limits, and
-  -- after a deadline -- gives one of at least that length grounded in a
-  transcript line stamped inside the attempt's own run.
+  own deadline, ends in the judge's own end marker and states its limits.
+  An attempt stopped at its deadline gets no judge: it is never run again.
   One attempt gets one judge, and every failure of the judge is a refusal.
 - A result that completes after its attempt was stopped or recorded is never
   adopted.
@@ -42,11 +41,10 @@ import re
 import secrets
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
 from pathlib import Path
 
 from . import ccdeny, modes, stepio
-from .guardrails import JUDGE_DEADLINE_CLAUSE, JUDGE_NEXT_TIMEOUT_LINE, JUDGE_PROMPT
+from .guardrails import JUDGE_PROMPT
 
 # Observing a stop is bounded (user ruling 2026-10-01): a stop that is not
 # confirmed within this many seconds is reported, never waited out.
@@ -319,10 +317,6 @@ def _evidence_entry(kind: str, path: str | Path) -> dict:
             "lines": lines}
 
 
-def _iso(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
-
-
 def _evidence_transcripts(handle: dict, stop: dict) -> list[Path] | str:
     """The transcripts of the stopped attempt: Claude Code's transcripts of
     the subagent and every agent it started."""
@@ -358,7 +352,8 @@ def issue_judge(handle: dict, stop: dict) -> dict | str:
     issued_at = _now()
     token = secrets.token_hex(stepio.DELEGATION_TOKEN_BYTES)
     cause = stop.get("cause", CAUSE_ENDED)
-    t0, d_prev = handle["dispatched_at"], handle["timeout"]
+    if cause == CAUSE_DEADLINE:
+        return deadline_refusal(handle)
     sentinel = stepio.sentinel_line(handle["step_id"], f"{label}-judge-{token}")
     judge = {"issued_at": issued_at, "timeout": JUDGE_TIMEOUT,
              "model": JUDGE_MODEL, "tools": list(JUDGE_TOOLS),
@@ -369,19 +364,12 @@ def issue_judge(handle: dict, stop: dict) -> dict | str:
              "description": f"wfrun-judge {handle['step_id']} {label} {token}"}
     manifest = {"step_id": handle["step_id"], "cycle": handle["cycle"],
                 "attempt": handle["attempt"], "token": handle["token"],
-                "facet": stop.get("facet"), "cause": cause, "t0": t0,
-                "d_prev": d_prev, "files": evidence, "judge": judge}
-    deadline = cause == CAUSE_DEADLINE
+                "facet": stop.get("facet"), "cause": cause,
+                "files": evidence, "judge": judge}
     prompt = JUDGE_PROMPT.format(
-        cause=("its deadline passed" if deadline
-               else "it ended without a valid result"),
         manifest=files["evidence"],
         files="\n".join(f"- {entry['kind']}: {entry['path']}"
                         for entry in evidence),
-        deadline_clause=(JUDGE_DEADLINE_CLAUSE.format(
-            d_prev=d_prev, t0=_iso(t0), deadline=_iso(t0 + d_prev))
-            if deadline else ""),
-        next_timeout_line=JUDGE_NEXT_TIMEOUT_LINE if deadline else "",
         record=files["judge_record"], sentinel=sentinel)
 
     # The judge's handle has the shape `poll` reads, so the judge's deadline
@@ -430,33 +418,12 @@ def _parse_record(text: str) -> tuple[dict, list, list]:
     return fields, refs, errors
 
 
-def _epoch(value) -> float | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        return None
-    return moment.timestamp()
-
-
-def _cited_times(path: str | Path, first: int, last: int) -> list[float]:
-    try:
-        lines = Path(path).read_bytes().split(b"\n")
-    except OSError:
-        return []
-    times = []
-    for line in lines[first - 1:last]:
-        try:
-            entry = json.loads(line.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError:
-            continue
-        moment = _epoch(entry.get("timestamp")) if isinstance(entry, dict) else None
-        if moment is not None:
-            times.append(moment)
-    return times
+def deadline_refusal(handle: dict) -> str:
+    """Why an attempt stopped at its deadline is not run again."""
+    label = attempt_label(handle["cycle"], handle["attempt"])
+    return (f"attempt {label} was stopped at its deadline of "
+            f"{handle['timeout']} seconds and is never run again -- split the "
+            "step into smaller steps; stop and report")
 
 
 def check_judge(handle: dict, reply: str | None) -> tuple[int, str] | str:
@@ -467,15 +434,16 @@ def check_judge(handle: dict, reply: str | None) -> tuple[int, str] | str:
     was written within the judge's deadline and ends in the judge's own end
     marker; it allows a restart and nothing else; it states its limits; it
     cites at least one line range, each inside a manifest file; every
-    manifest file is byte-identical to when it was listed; and after a
-    deadline it gives a deadline of at least that length, citing a transcript
-    line stamped inside the attempt's own run."""
+    manifest file is byte-identical to when it was listed. An attempt
+    stopped at its deadline is refused whatever the record says."""
     files = files_of(handle)
     label = attempt_label(handle["cycle"], handle["attempt"])
     manifest = read_json(files["evidence"])
     if manifest is None or manifest.get("token") != handle.get("token"):
         return (f"no judge was issued for attempt {label} -- run `wfrun judge` "
                 "first")
+    if manifest.get("cause") == CAUSE_DEADLINE:
+        return deadline_refusal(handle)
     judge = manifest.get("judge") or {}
     record_path = Path(judge.get("record_path", files["judge_record"]))
     words = (reply or "").strip().split(None, 1)
@@ -536,28 +504,7 @@ def check_judge(handle: dict, reply: str | None) -> tuple[int, str] | str:
         if current != entry.get("sha256"):
             return (f"evidence file {entry['path']} changed after it was listed "
                     "-- stop and report")
-    timeout = int(manifest.get("d_prev", handle["timeout"]))
-    if manifest.get("cause") != CAUSE_DEADLINE:
-        return timeout, str(record_path)
-    try:
-        proposed = int(fields.get("next-timeout", ""))
-    except ValueError:
-        return ("the attempt hit its deadline and the judge's record gives "
-                "no integer `next-timeout` -- stop and report")
-    if proposed < timeout:
-        return (f"the judge's next-timeout {proposed} is shorter than the "
-                f"deadline the attempt hit ({timeout}) -- stop and report")
-    t0 = manifest.get("t0", handle["dispatched_at"])
-    progress = any(t0 <= moment <= t0 + timeout
-                   for path, first, last in refs
-                   if listed[os.path.normcase(str(Path(path).resolve()))]
-                   .get("kind") == EVIDENCE_TRANSCRIPT
-                   for moment in _cited_times(path, first, last))
-    if not progress:
-        return ("the judge's record cites no transcript line stamped inside "
-                "the attempt's own run to support a re-run -- stop "
-                "and report")
-    return proposed, str(record_path)
+    return int(handle["timeout"]), str(record_path)
 
 
 def replan_ledger_path(result_base: str | Path, node_id: str) -> Path:

@@ -240,7 +240,7 @@ watchdog は報告するだけで、自分では何も停止しない。`TIMEOUT
 | 期限なしで起動したターンの期限 | 3300s |
 | ポーリング間隔 | 15s |
 
-各ターンの期限は、承認された計画が示す値。ターンが行う処理の中身から決め、過去の実行時間は根拠にせず、3300 秒を超えない。orchestrator がこの値を watchdog に渡すので、既定値が効くのは期限なしで起動したターンだけ。長いツール呼び出しは外から見るとハングと区別がつかない（どちらも transcript は静止する）ので、ターンのコマンドのうちそれだけ長くなりうるものは background で走らせ、待たずに poll する。どの検査が発火したかは run index に記録される。再実行は判定役の `ALLOW` 行の秒数で動く。`TIMEOUT` の後では、その秒数は試行が到達した期限以上で、試行自身の transcript の 1 行で裏づけられている。試行が期限に達したときは、run の報告がそのステップをより細かく分けることを勧める（各ステップが期限に収まるように）。
+各ターンの期限は、承認された計画が示す値。ターンが行う処理の中身から決め、過去の実行時間は根拠にせず、3300 秒を超えない。orchestrator がこの値を watchdog に渡すので、既定値が効くのは期限なしで起動したターンだけ。長いツール呼び出しは外から見るとハングと区別がつかない（どちらも transcript は静止する）ので、ターンのコマンドのうちそれだけ長くなりうるものは background で走らせ、待たずに poll する。どの検査が発火したかは run index に記録される。再実行は判定役の `ALLOW` 行の秒数で動き、その秒数は中断した試行自身の期限と同じ。期限に達した試行は再実行しない。判定役は出されず、run の報告がそのステップをより細かく分けることを勧める（各ステップが期限に収まるように）。
 
 watchdog が縛るのは時間であって正しさではない。「ターンが長すぎた」ことは言えるが、「ターンが間違ったことをした」ことは言えない。
 
@@ -288,7 +288,7 @@ inferred effort を使う。明示 model と effort は常に binding より優�
   {"record":"attempt","turn":"03","attempt":1,"delegation_id":"d1","reported_status":"ok","effective_status":"ok","file":"03-plan.md"}
   ```
 
-  `dispatch_plan` / `actual_selection_args` は model / effort / 固定解決参照のちょうど1つを運び、actual は call が実際に渡したものであり plan からの後付けではない。`deadline` は turn の承認済みの期限（秒）で、delegation では call が実際に運んだ期限。再実行の期限は直前の attempt 以上で、helper は承認済みの期限と違う初回の call と、直前の attempt より短い再実行を拒否する。解決 model は tier ではない。call 前に停止した run（経路の利用不能、解決変動）は delegation も attempt も残さず、call しても開始しなかった場合は delegation に null の報告を残し、attempt の effective status が分類（`blocked`、`stale-plan`、`aborted`）を運ぶ。分割された1ステップは、同じ番号付き `step` を持つ複数の planned turn key を持ちうる。aborted retry は同じ turn に次の attempt を追加する。index は status、decision 挿入、amendment、human decision wait、aborted retry を生じさせた check も記録し、解決・許可・承認の詳細は run ディレクトリの追記専用 `approvals.jsonl` / `resolutions.jsonl` / `policy.jsonl` に置かれ `*_ref` で参照される。動的挿入は plan の承認済み contingency policy に従い、それに紐付く `derived` 承認を運び、その delegation は当該 derived 承認を `approval_ref` に持つ。
+  `dispatch_plan` / `actual_selection_args` は model / effort / 固定解決参照のちょうど1つを運び、actual は call が実際に渡したものであり plan からの後付けではない。`deadline` は turn の承認済みの期限（秒）で、delegation では call が実際に運んだ期限。再実行の期限は直前の attempt と同じで、helper は承認済みの期限と違う初回の call と、直前の attempt と期限が違う再実行を拒否する。解決 model は tier ではない。call 前に停止した run（経路の利用不能、解決変動）は delegation も attempt も残さず、call しても開始しなかった場合は delegation に null の報告を残し、attempt の effective status が分類（`blocked`、`stale-plan`、`aborted`）を運ぶ。分割された1ステップは、同じ番号付き `step` を持つ複数の planned turn key を持ちうる。aborted retry は同じ turn に次の attempt を追加する。index は status、decision 挿入、amendment、human decision wait、aborted retry を生じさせた check も記録し、解決・許可・承認の詳細は run ディレクトリの追記専用 `approvals.jsonl` / `resolutions.jsonl` / `policy.jsonl` に置かれ `*_ref` で参照される。動的挿入は plan の承認済み contingency policy に従い、それに紐付く `derived` 承認を運び、その delegation は当該 derived 承認を `approval_ref` に持つ。
   `scripts/delegation_plan.js validate` / `dispatch-check` / `audit` が台帳の整合性を検査する — データの整合であって証跡の真正ではない。run の3つの証跡ファイルを渡して実行する。証跡が欠ける規則は黙ってskipではなく違反になる。
   検査用インデックスであり、再開可能なスケジューラではない。以前の `adaptive-effort-v1` の run は読取り専用で保持される。
 

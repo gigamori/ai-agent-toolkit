@@ -539,11 +539,10 @@ the turn must do, never from how long an earlier run took, and it is at most
 only to a turn started without one. A long tool call looks exactly like a hang
 from outside — the transcript is idle either way — so a turn's commands that may
 run that long run in the background and are polled instead of waited on. The run index records which check fired.
-A re-run runs under the seconds on its judge's `ALLOW` line, and after a
-`TIMEOUT` that figure is at least the deadline the attempt hit, backed by a
-line of the attempt's own transcript. When an attempt hits its deadline the
-run's report advises splitting its step into smaller steps, each fitting its
-deadline.
+A re-run runs under the seconds on its judge's `ALLOW` line, which are the
+aborted attempt's own deadline. An attempt that hits its deadline is never run
+again: no judge is issued for it, and the run's report advises splitting its
+step into smaller steps, each fitting its deadline.
 
 The watchdog bounds time, not correctness. It can tell you a turn ran too long;
 it cannot tell you a turn did the wrong thing.
@@ -635,9 +634,10 @@ reused: a suffix is added. The run never deletes the directory. It holds:
   `dispatch_plan` / `actual_selection_args` carry exactly one of model / effort /
   a fixed resolution reference; the actual one is what the call carried, never
   back-filled from the plan. `deadline` is the turn's approved deadline in
-  seconds, and on a delegation the deadline the call carried; a re-run's is at
-  least the previous attempt's, and the helper refuses a first call that differs
-  from the approved deadline and a re-run shorter than the previous attempt. The
+  seconds, and on a delegation the deadline the call carried; a re-run's is the
+  previous attempt's, and the helper refuses a first call that differs from the
+  approved deadline and a re-run whose deadline differs from the previous
+  attempt's. The
   resolved model is never a tier. A run that stops
   before a call (an unavailable route, a changed resolution) records no delegation
   or attempt; a call that never started records its delegation with null reports

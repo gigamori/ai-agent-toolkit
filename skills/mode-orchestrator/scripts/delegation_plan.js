@@ -1225,8 +1225,8 @@ class Checker {
             `the first attempt's deadline (${delegation.deadline}) must equal the turn's approved deadline (${turn.deadline})`);
         }
       } else if (previous !== undefined) {
-        this.check(delegation.deadline >= previous, where,
-          `a re-run's deadline (${delegation.deadline}) must be at least the previous attempt's (${previous})`);
+        this.check(delegation.deadline === previous, where,
+          `a re-run's deadline (${delegation.deadline}) must equal the previous attempt's (${previous})`);
       }
     }
   }
@@ -1403,8 +1403,8 @@ function opDispatchCheck(args) {
     } else {
       const previous = ledger.get(latest[latest.length - 1].entry.delegation_id);
       if (previous && previous.record === "delegation" && Number.isInteger(previous.deadline)) {
-        checker.check(carriedDeadline >= previous.deadline, where,
-          `a re-run's deadline (${carriedDeadline}) must be at least the previous attempt's (${previous.deadline})`);
+        checker.check(carriedDeadline === previous.deadline, where,
+          `a re-run's deadline (${carriedDeadline}) must equal the previous attempt's (${previous.deadline})`);
       } else {
         checker.violation(where, `the previous attempt's delegation of turn ${turnKey} records no deadline to compare a re-run with`);
       }

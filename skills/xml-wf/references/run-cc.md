@@ -38,7 +38,7 @@ $WFRUN run <xml> -p key=value ... --permission-mode acceptEdits --inherit-model 
   attribute, no role-frontmatter default) falls back to "claude configured
   default" rather than this session's model, and a `note:` line at run start
   names which step(s) did
-- For long runs, start in the background and report progress by watching
+- Start the run in the background and report progress by watching
   `status` / `step_count` / `cost_usd` in `runs/<name>_<ts>/state.json`
   - While that process is alive it holds `runs/<name>_<ts>/run.lock`. A second
     `run --run-dir` or `resume` of the same run dir exits 2 (`error: run dir …

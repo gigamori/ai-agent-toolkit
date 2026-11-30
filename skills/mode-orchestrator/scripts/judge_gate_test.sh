@@ -133,17 +133,6 @@ limits: none
 EOF
 }
 
-deadline_record() {
-  mk_record <<EOF
-verdict: allow
-method: restart
-next-timeout: ${2:-900}
-evidence:
-- $TRANS#${1:-L2-L2}: the attempt was still writing
-limits: none
-EOF
-}
-
 ask() {
   local reply="allow $RECORD"
   [ $# -ge 1 ] && reply="$1"
@@ -163,7 +152,6 @@ check "the manifest lists the deliverable, the stop record and the transcript, i
 check "each entry carries the checksum the file has" "$([ "$(json_of "$STEM-evidence.json" files.2.sha256)" = "$(sha256sum "$TRANS" | cut -d' ' -f1)" ] && echo 1 || echo 0)"
 check "each entry carries its line count" "$([ "$(json_of "$STEM-evidence.json" files.2.lines)" = "3" ] && [ "$(json_of "$STEM-evidence.json" files.0.lines)" = "2" ] && echo 1 || echo 0)"
 check "the manifest carries the cause and the attempt's deadline" "$([ "$(json_of "$STEM-evidence.json" cause)/$(json_of "$STEM-evidence.json" d_prev)" = "ended/600" ] && echo 1 || echo 0)"
-check "the manifest takes the start from the first stamped line of the transcript" "$([ "$(json_of "$STEM-evidence.json" t0)" = "$(date -u -d "$T0" +%s)" ] && echo 1 || echo 0)"
 check "the manifest carries the judge's own end marker and deadline" "$([ "$(has '[[MO-JUDGE-END ' "$(json_of "$STEM-evidence.json" judge.sentinel)")" = "1" ] && [ "$(json_of "$STEM-evidence.json" judge.timeout)" = "900" ] && echo 1 || echo 0)"
 
 issue_case i3
@@ -172,12 +160,11 @@ check "the prompt ends its record template with the end marker" "$([ -n "$SENTIN
 check "an attempt that ended gets no next-timeout line" "$([ "$(has 'next-timeout' "$(cat "$STEM-judge-prompt.md")")" = "0" ] && echo 1 || echo 0)"
 check "the prompt says why the attempt stopped" "$(has 'it ended without a valid result' "$(cat "$STEM-judge-prompt.md")")"
 
-issue_case i4 deadline
-check "an attempt that hit its deadline gets the next-timeout line" "$(has 'next-timeout: <seconds>' "$(cat "$STEM-judge-prompt.md")")"
-check "the prompt states the deadline that was hit" "$(has 'deadline of 600 seconds' "$(cat "$STEM-judge-prompt.md")")"
-check "the prompt asks for a next-timeout of at least the deadline that was hit" "$(has 'next-timeout, at least 600' "$(cat "$STEM-judge-prompt.md")")"
-check "the prompt does not require a deadline greater than the one that was hit" "$([ "$(has 'greater than 600' "$(cat "$STEM-judge-prompt.md")")" = "0" ] && echo 1 || echo 0)"
-check "the prompt says why the attempt stopped" "$(has 'its deadline passed' "$(cat "$STEM-judge-prompt.md")")"
+new_attempt i4 deadline
+run_gate issue --stem "$STEM" --deliv "$DELIV"
+refused "an attempt stopped at its deadline gets no judge"
+check "the refusal names the deadline and asks for the step to be split" "$(has_all "$ERR" 'deadline of 600 seconds' 'split its step')"
+check "a refused deadline judge leaves no manifest or prompt behind" "$([ ! -e "$STEM-evidence.json" ] && [ ! -e "$STEM-judge-prompt.md" ] && echo 1 || echo 0)"
 
 new_attempt i5
 rm -f "$STEM-stop.json"
@@ -219,7 +206,7 @@ check "a turn that writes no file passes a dash for the deliverable" "$([ "$RC" 
 new_attempt i12
 printf '{"type":"user","message":{"content":"no stamp"}}\n' > "$TRANS"
 run_gate issue --stem "$STEM" --deliv "$DELIV"
-check "a transcript with no stamped line gives no start time" "$([ "$RC" = "0" ] && [ -z "$(json_of "$STEM-evidence.json" t0)" ] && echo 1 || echo 0)"
+check "a transcript with no stamped line can still be judged" "$([ "$RC" = "0" ] && [ -s "$STEM-evidence.json" ] && echo 1 || echo 0)"
 
 new_attempt i13
 mk_stop "$STEM" somewhere ended CONFIRMED "[\"$TRANS\"]"
@@ -265,7 +252,6 @@ mk_pi_attempt p1
 run_gate issue --stem "$STEM" --raw "$RAW" --session-dir "$SD"
 check "Pi CLI: issue finds the attempt's session by the id on the raw stream's first line" "$([ "$RC" = "0" ] && [ "$(json_of "$STEM-evidence.json" files.1.kind)" = "transcript" ] && [ "$(has '11111111-aaaa' "$(json_of "$STEM-evidence.json" files.1.path)")" = "1" ] && echo 1 || echo 0)"
 check "Pi CLI: only that session is listed" "$([ "$(json_of "$STEM-evidence.json" files.1.kind)" = "transcript" ] && [ "$(json_of "$STEM-evidence.json" files.2.kind)" = "" ] && echo 1 || echo 0)"
-check "Pi CLI: the manifest takes the start from the session file" "$([ "$(json_of "$STEM-evidence.json" t0)" = "$(date -u -d "$T0" +%s)" ] && echo 1 || echo 0)"
 
 mk_pi_attempt p2
 run_gate issue --stem "$STEM"
@@ -574,75 +560,12 @@ else
   skip "path forms are checked on Windows only"
 fi
 
-issue_case d1 deadline
-deadline_record L2-L2 900
-ask
-allowed "after a deadline, a longer next-timeout backed by a line inside the attempt's run is accepted: the next attempt gets it" 900
-
-issue_case d2 deadline
+issue_case d1
+node -e 'const fs=require("fs");const f=process.argv[1];const m=JSON.parse(fs.readFileSync(f,"utf8"));m.cause="deadline";fs.writeFileSync(f,JSON.stringify(m));' "$STEM-evidence.json"
 allow_record
 ask
-refused "after a deadline, a record with no next-timeout is refused"
-
-issue_case d3 deadline
-deadline_record L2-L2 600
-ask
-allowed "after a deadline, a next-timeout equal to the deadline hit is accepted: the next attempt keeps it" 600
-
-issue_case d4 deadline
-deadline_record L2-L2 300
-ask
-refused "after a deadline, a next-timeout shorter than the deadline hit is refused"
-
-issue_case d5 deadline
-deadline_record L2-L2 abc
-ask
-refused "after a deadline, a next-timeout that is not an integer is refused"
-
-issue_case d6 deadline
-deadline_record L3-L3 900
-ask
-refused "after a deadline, the only cited transcript line stamped outside the attempt's run is refused"
-
-new_attempt d7 deadline
-printf '{"timestamp":"%s","note":"a stamped line that is not a transcript"}
-' "$T1" > "$DELIV"
-run_gate issue --stem "$STEM" --deliv "$DELIV"
-SENTINEL="$(json_of "$STEM-evidence.json" judge.sentinel)"
-mk_record <<EOF
-verdict: allow
-method: restart
-next-timeout: 900
-evidence:
-- $DELIV#L1-L1: only the deliverable
-limits: none
-EOF
-ask
-refused "after a deadline, citing no transcript line is refused"
-
-new_attempt d8 deadline
-printf '{"type":"user","message":{"content":"no stamp"}}\n{"type":"assistant","message":{"content":[]}}\n' > "$TRANS"
-run_gate issue --stem "$STEM" --deliv "$DELIV"
-refused "after a deadline, a transcript with no stamps cannot back the progress a judge must cite: no judge is issued"
-check "no manifest or prompt is left behind" "$([ ! -e "$STEM-evidence.json" ] && [ ! -e "$STEM-judge-prompt.md" ] && echo 1 || echo 0)"
-
-issue_case d9 deadline
-deadline_record L1-L1 900
-ask
-allowed "a line stamped at the very start of the run counts as inside it" 900
-
-issue_case d10 deadline
-mk_record <<EOF
-verdict: allow
-method: restart
-next-timeout: 900
-evidence:
-- $TRANS#L3-L3: late
-- $TRANS#L2-L2: in the run
-limits: none
-EOF
-ask
-allowed "one cited line inside the run is enough, whatever else is cited" 900
+refused "a manifest that records a stop at the deadline is refused at check, whatever the record says"
+check "the check's refusal asks for the step to be split" "$(has 'split its step' "$ERR")"
 
 echo
 echo "passed $PASS / $((N - SKIP)) (skipped $SKIP)"

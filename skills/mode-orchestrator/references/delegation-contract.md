@@ -288,7 +288,7 @@ vocabulary children return is unchanged.
   call's `timeout` on Pi, the turn watchdog's `--deadline` on Claude Code, the
   timeout `judge_gate.js issue` prints for a judge. Every turn and delegation
   carries it. A turn's first attempt carries the turn's deadline, and every
-  re-run carries at least the previous attempt's.
+  re-run carries the previous attempt's.
 - `effort_source`: `step-model` / `step-effort` / `workflow-effort` /
   `inferred-effort` / `policy-effort` / `inherited`. The v1 `source` field
   becomes `effort_source`; model provenance lives in `selection`. No

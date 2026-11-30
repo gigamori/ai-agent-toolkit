@@ -240,9 +240,8 @@ so know them before relying on them.
   are named when the continuation is accepted — as a `warning` event and a
   line in the run report, the same surface the protocol warnings use.
 - **Steps start slower.** A cold `pi -p` call takes on the order of fifteen
-  seconds before the model does any work. Size each step's `timeout=` with
-  that startup included; a step that would finish in a minute under run-cc
-  needs headroom here.
+  seconds before the model does any work. Size each step's `timeout=` from its
+  work with that startup included.
 
 ## Model names
 

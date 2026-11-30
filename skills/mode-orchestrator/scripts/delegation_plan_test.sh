@@ -1946,9 +1946,9 @@ expect_ok "a Pi call whose timeout is the approved deadline passes dispatch-chec
 expect_ok "a Pi call passes when --deadline repeats its timeout" dispatch-check --file ledger.jsonl --turn 03 --call pi.json --deadline 1800 "${EV[@]}"
 expect_violation "a Pi call is refused when --deadline is not its timeout" "--deadline (900) differs from the call's timeout (1800)" dispatch-check --file ledger.jsonl --turn 03 --call pi.json --deadline 900 "${EV[@]}"
 expect_usage "--deadline must be a whole number of seconds" "--deadline must be a whole number" dispatch-check --file ledger.jsonl --turn 03 --call cc.json --deadline abc "${EV[@]}"
-expect_violation "a re-run shorter than the previous attempt is refused at dispatch" "a re-run's deadline (1200) must be at least the previous attempt's (1800)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1200 "${EV[@]}"
+expect_violation "a re-run shorter than the previous attempt is refused at dispatch" "a re-run's deadline (1200) must equal the previous attempt's (1800)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1200 "${EV[@]}"
 expect_ok "a re-run with the previous attempt's deadline passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
-expect_ok "a re-run longer than the previous attempt passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 2400 "${EV[@]}"
+expect_violation "a re-run longer than the previous attempt is refused at dispatch" "a re-run's deadline (2400) must equal the previous attempt's (1800)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 2400 "${EV[@]}"
 
 build deadlines fresh
 expect_ok "a first Claude Code call carrying the approved deadline passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
@@ -1981,9 +1981,9 @@ expect_violation "a Pi call whose timeout differs from the turn's approved deadl
 build deadlines rerun
 expect_ok "a re-run that keeps the previous deadline audits" audit --file ledger.jsonl "${EV[@]}"
 build deadlines rerun-longer
-expect_ok "a re-run with a longer deadline audits" audit --file ledger.jsonl "${EV[@]}"
+expect_violation "a re-run with a longer deadline is rejected by audit" "a re-run's deadline (2400) must equal the previous attempt's (1800)" audit --file ledger.jsonl "${EV[@]}"
 build deadlines rerun-shorter
-expect_violation "a re-run with a shorter deadline is rejected by audit" "a re-run's deadline (1200) must be at least the previous attempt's (1800)" audit --file ledger.jsonl "${EV[@]}"
+expect_violation "a re-run with a shorter deadline is rejected by audit" "a re-run's deadline (1200) must equal the previous attempt's (1800)" audit --file ledger.jsonl "${EV[@]}"
 
 build deadlines rerun-gap
 expect_lacks "a delegation without a deadline does not turn the next attempt into a first attempt" "missing key: deadline" "must equal the turn's approved deadline" validate --file ledger.jsonl "${EV[@]}"

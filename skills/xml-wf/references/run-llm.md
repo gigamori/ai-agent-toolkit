@@ -248,8 +248,8 @@ $WFRUN poll <run>/steps/<id>_handle.json --wait
 #    there. If the watch ends first: done -> move 3 (pass --reply only if one
 #    has arrived); deadline-exceeded -> "On abort". A watch verdict that
 #    arrives after the attempt is recorded is stale: ignore it. On Pi make the
-#    `subagent` call of "Delegating on Pi" instead: there is no watch, the call
-#    blocks, and its `timeout` is the deadline
+#    `subagent` call of "Delegating on Pi" instead: there is no watch, and its
+#    `timeout` is the deadline
 
 # 3. Record (output = ok/error/aborted only; never look at the result body).
 #    Pass back exactly the one reply line the subagent gave you — it is a
@@ -281,7 +281,7 @@ $WFRUN record <xml> <id> --result <run>/steps/<id>_result.md \
 
 # No reply, a reply that is not a line starting with "OK <id>" / "ERROR:"
 # (interrupted mid-turn, connection drop, garbled output), or a call that
-# returned at its timeout: do NOT guess or wait indefinitely. Poll once —
+# ended at its timeout: do NOT guess or wait indefinitely. Poll once —
 $WFRUN poll <run>/steps/<id>_handle.json
 #   done(0)               -> the result file completed after all; record it
 #                            now (pass --reply if you did receive something,
@@ -334,15 +334,16 @@ now is a stop.
 The call carries no tool restriction and no working directory: the dispatch
 line's `tools=` is only the sentence in the message ("Enforcement boundaries").
 
-**The reply.** The returned content begins with one or more `[subagent]` lines
-(`evidence=`, then `outcome=`, and others). Split off every leading
-`[subagent]` line: they are the tool's control lines, not the child's reply.
+**The reply.** The child's result carries `[subagent]` lines (`evidence=`,
+then `outcome=`, and others) ahead of its own text. Split off those lines and
+everything before them: they are the tool's control output, not the child's
+reply.
 Give the `run=` value in the step's report line (move 4). Only the child's one
 reply line goes to `record --reply`.
 
 "Normal" below is `outcome=completed` with no `unconfirmed_descendants`. Every
-call carries a `timeout`, so a call that ran has an `outcome=` line. A call
-without one was refused before it ran (a schema rejection, `stale:` or
+call carries a `timeout`, so a call that ran gets an `outcome=` line. A call
+that has none was refused before it ran (a schema rejection, `stale:` or
 `blocked:`) and takes the "otherwise" column.
 
 | delegation | `timeout` | model | normal | otherwise |
@@ -631,9 +632,9 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
    it; nothing below applies
 2. **Request the stop, right after that check.** On Claude Code, TaskStop the
    step's Agent task — unless its completion notice already arrived, which
-   leaves nothing to stop. On Pi the `subagent` call's `timeout` already
-   requested the stop, cooperatively, and a call that returned before its
-   deadline has ended
+   leaves nothing to stop. On Pi the `subagent` call's `timeout` requests
+   the stop at its deadline, cooperatively, and a call whose result arrived
+   has ended
 3. **Observe the stop (Claude Code only; on Pi go on with 4 and do not run
    `$WFRUN stop`).**
 
@@ -665,7 +666,7 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
    the refusal check's verdict on a `deny-check:` line and in `steps.log`: a
    stop is not a denial. It looks at neither processes outside what it
    watches nor anything done outside files; the stop record names what it did
-   not observe. On Pi no facet exists for a `subagent` child: the call's
+   not observe. On Pi no facet exists for a `subagent` child: the result's
    `outcome=stopped` says a cooperative stop was confirmed and
    `outcome=stop_unconfirmed` says the child may still be running, but wfrun
    checks neither, so record the attempt (4), then stop and report
@@ -684,9 +685,11 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
    ```
 
    It refuses unless the attempt is recorded `aborted` with a confirmed stop
-   and a result still incomplete, and also when a tool call of the attempt
-   was refused, its transcript cannot be found, a decision is open, the
-   restart would be over budget, or this attempt already had its judge.
+   and a result still incomplete, and also when the attempt was stopped at
+   its deadline, a tool call of it was refused, its transcript cannot be
+   found, a decision is open, the restart would be over budget, or this
+   attempt already had its judge. An attempt stopped at its deadline is never
+   run again: the report advises splitting its step into smaller steps.
    Otherwise it lists the evidence with checksums and writes the judge's
    prompt. Delegate the judge like a step, with the printed model and tools
    and the fixed message "Read <judge prompt> and execute its instructions.
@@ -703,12 +706,8 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
    `prompt` admits it only when the record allows a restart from the start
    and nothing else, states its limits, cites at least one line range of a
    listed evidence file, leaves every listed file unchanged, was written
-   within the judge's deadline and ends in its end marker, and — after a
-   deadline — gives a `next-timeout` of at least the deadline hit, backed by a
-   cited transcript line from inside the attempt's run; the new attempt then
-   gets that timeout (`timeout=` on its dispatch line). Any refusal: stop and
-   report. The report on an attempt that hit its deadline advises splitting
-   its step into smaller steps.
+   within the judge's deadline and ends in its end marker. Any refusal: stop
+   and report.
 
 A second abort in the same cycle stops: `judge` and `prompt` refuse it. A
 result that completes after its attempt was stopped or recorded aborted is

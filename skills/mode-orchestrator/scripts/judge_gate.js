@@ -21,7 +21,9 @@
 // `issue` refuses -- and writes nothing, but for the one case below -- unless
 // <S> names an attempt's first run (it ends in `-1`: a turn key runs again at
 // most once, so a later attempt is never judged), the attempt's stop record
-// says CONFIRMED and no judge was issued for it before. It lists the evidence
+// says CONFIRMED with a cause other than `deadline` (an attempt stopped at its
+// deadline is never run again; its step is split instead) and no judge was
+// issued for it before. It lists the evidence
 // the judge may cite -- the deliverable (when --deliv names a file that
 // exists), the stop record, and the transcripts -- each with its sha256, byte
 // and line counts, and writes the judge's prompt, then the manifest. If the
@@ -52,11 +54,9 @@
 //   - it cites at least one range `<path>#L<first>-L<last>`, each inside a
 //     file of the manifest and inside that file's lines;
 //   - every file of the manifest is byte for byte what it was when listed;
-//   - after a deadline, it gives `next-timeout: <seconds>` of at least the
-//     deadline the attempt hit, and cites a transcript line stamped inside the
-//     attempt's own run (from its first transcript line to that deadline).
+//   - the manifest does not record a stop at the deadline.
 // It prints `ALLOW <timeout> <record path>` (exit 0): run the attempt again
-// with that deadline -- at least the one it had before. A refusal prints
+// with that deadline -- the one it had before. A refusal prints
 // REFUSED (exit 1), the reason on stderr; a usage error (exit 64) or an
 // internal error (exit 70) prints no verdict word. In each case the attempt is
 // not run again; stop and report. A judge is never issued twice.
@@ -83,7 +83,6 @@ const JUDGE_TIMEOUT = 900;
 const JUDGE_MODEL = "ultra";
 const JUDGE_TOOLS = ["Read", "Grep", "Write"];
 const TOKEN_BYTES = 4;
-const START_SCAN_LINES = 200;
 const NO_DELIVERABLE = "-";
 const ATTEMPT_SUFFIX = /-(\d+)$/;
 const FIRST_ATTEMPT = "1";
@@ -116,7 +115,7 @@ const USAGE = [
 // the reply is one line because the reply is the one channel back into an
 // orchestrator that never reads task content.
 const JUDGE_PROMPT = [
-  "You judge one thing: whether running a piece of delegated work again from the start could duplicate an effect of an earlier attempt at it. That attempt stopped because {cause}, and it has been stopped for good. Decide nothing else, and do none of the work yourself.",
+  "You judge one thing: whether running a piece of delegated work again from the start could duplicate an effect of an earlier attempt at it. That attempt stopped because it ended without a valid result, and it has been stopped for good. Decide nothing else, and do none of the work yourself.",
   "",
   "## Evidence",
   "You may cite only these files, by line. Read what you need and change none of them: their checksums are recorded in {manifest}, and a changed file voids your record.",
@@ -127,13 +126,13 @@ const JUDGE_PROMPT = [
   "- Stock alone: a run from the start is safe only if it would rewrite those files whole rather than add to them, and nothing else uses them in between.",
   "- Any flow: allow only if a cited line shows that repeating it cannot duplicate its effect (it checks an idempotency key, or it only reads). If you cannot see the state of an operation, deny.",
   "- Only cited lines are evidence. Your own reasoning, the work's name and its mode are not. When the evidence is incomplete or ambiguous, deny.",
-  "{deadline_clause}",
+  "",
   "## Record",
   "Write this record to {record}, and write nothing to any other file:",
   "",
   "verdict: <allow or deny>",
   "method: <restart or none>",
-  "{next_timeout_line}evidence:",
+  "evidence:",
   "- <file path>#L<first>-L<last>: <what those lines show>",
   "limits: <what you could not check, or none>",
   "{sentinel}",
@@ -143,11 +142,6 @@ const JUDGE_PROMPT = [
   "## Reply",
   "Your reply is exactly one line: `allow {record}` or `deny {record}`. Put nothing else in it.",
 ].join("\n");
-
-// Added when the attempt was stopped at its deadline: the restart keeps at
-// least that deadline.
-const JUDGE_DEADLINE_CLAUSE = "- The attempt was stopped at its deadline of {d_prev} seconds, which began at {t0}. Allow only if you also give next-timeout, at least {d_prev}, and cite at least one transcript line stamped between {t0} and {deadline} that shows the attempt was still making progress.\n";
-const JUDGE_NEXT_TIMEOUT_LINE = "next-timeout: <seconds>\n";
 
 const CITATION = /^-\s*(.+?)#L(\d+)(?:-L?(\d+))?\s*(?::.*)?$/;
 
@@ -195,14 +189,8 @@ function evidenceEntry(kind, file) {
   };
 }
 
-// The earliest stamp among the first lines of the attempt's own transcript:
-// the start of the run the cited progress has to fall in.
-function startOfRun(transcript) {
-  const stamps = util.jsonLines(transcript)
-    .slice(0, START_SCAN_LINES)
-    .map(({ entry }) => util.isoToSeconds(entry.timestamp))
-    .filter((stamp) => stamp !== null);
-  return stamps.length === 0 ? null : Math.min(...stamps);
+function deadlineRefusal(deadline) {
+  return refusal(`the attempt was stopped at its deadline of ${deadline} seconds and is never run again; split its step into smaller steps`);
 }
 
 function piSessionFile(rawArgument, sessionDirArgument) {
@@ -279,18 +267,9 @@ function evidenceSources(flags, files, transcripts) {
 }
 
 function judgePrompt(files, listed, details) {
-  const iso = (seconds) => new Date(seconds * util.MS_PER_SECOND).toISOString();
-  const atDeadline = details.cause === CAUSE_DEADLINE;
   return fill(JUDGE_PROMPT, {
-    cause: atDeadline ? "its deadline passed" : "it ended without a valid result",
     manifest: files.evidence,
     files: listed.map((entry) => `- ${entry.kind}: ${entry.path}`).join("\n"),
-    deadline_clause: atDeadline
-      ? fill(JUDGE_DEADLINE_CLAUSE, {
-        d_prev: details.deadline, t0: iso(details.t0), deadline: iso(details.t0 + details.deadline),
-      })
-      : "",
-    next_timeout_line: atDeadline ? JUDGE_NEXT_TIMEOUT_LINE : "",
     record: files.record,
     sentinel: details.sentinel,
   });
@@ -301,6 +280,9 @@ function issue(args) {
   const files = stemFiles(requireFlag(flags, "stem"));
   requireFirstAttempt(files);
   const stop = confirmedStop(files);
+  if (stop.cause === CAUSE_DEADLINE) {
+    throw deadlineRefusal(stop.deadline);
+  }
   if (stop.facet === FACET_PI_CLI) {
     requireFlag(flags, "raw");
     requireFlag(flags, "session-dir");
@@ -312,21 +294,16 @@ function issue(args) {
   const transcripts = stop.facet === FACET_CC
     ? ccTranscriptFiles(stop)
     : [piSessionFile(flags.raw, flags["session-dir"])];
-  const cause = stop.cause === CAUSE_DEADLINE ? CAUSE_DEADLINE : CAUSE_ENDED;
   const deadline = Number(stop.deadline);
-  const t0 = startOfRun(transcripts[0]);
-  if (cause === CAUSE_DEADLINE && t0 === null) {
-    throw refusal("the attempt hit its deadline, but no stamped line of its transcript shows when it started, so the progress the judge must cite could not be checked");
-  }
 
   const listed = evidenceSources(flags, files, transcripts)
     .map(([kind, file]) => evidenceEntry(kind, file));
   const token = crypto.randomBytes(TOKEN_BYTES).toString("hex");
   const sentinel = `[[MO-JUDGE-END ${token}]]`;
   const description = `mo-judge ${path.basename(files.stem)} ${token}`;
-  const prompt = judgePrompt(files, listed, { cause, deadline, t0, sentinel });
+  const prompt = judgePrompt(files, listed, { sentinel });
   const manifest = {
-    stem: files.stem, facet: stop.facet, cause, t0, d_prev: deadline, files: listed,
+    stem: files.stem, facet: stop.facet, cause: CAUSE_ENDED, d_prev: deadline, files: listed,
     judge: {
       issued_at: util.nowSeconds(), timeout: JUDGE_TIMEOUT, model: JUDGE_MODEL, tools: JUDGE_TOOLS,
       record_path: files.record, prompt_path: files.prompt, sentinel, description,
@@ -374,28 +351,6 @@ function parseRecord(lines) {
     }
   }
   return { fields, refs, errors };
-}
-
-function citedStamps(file, first, last) {
-  let lines;
-  try {
-    lines = fs.readFileSync(file).toString("utf8").split("\n");
-  } catch {
-    return [];
-  }
-  const stamps = [];
-  for (const text of lines.slice(first - 1, last)) {
-    try {
-      const entry = JSON.parse(text);
-      const stamp = entry && typeof entry === "object" ? util.isoToSeconds(entry.timestamp) : null;
-      if (stamp !== null) {
-        stamps.push(stamp);
-      }
-    } catch {
-      continue;
-    }
-  }
-  return stamps;
 }
 
 function checkReply(reply, record) {
@@ -479,28 +434,6 @@ function checkRecord(manifest, record) {
   return { fields, cited };
 }
 
-function checkNextDeadline(manifest, fields, cited) {
-  const given = fields["next-timeout"] || "";
-  if (!/^[0-9]+$/.test(given)) {
-    throw refusal("the attempt hit its deadline and the judge's record gives no whole-number `next-timeout`");
-  }
-  const proposed = Number(given);
-  if (proposed < manifest.d_prev) {
-    throw refusal(`the judge's next-timeout ${proposed} is shorter than the deadline the attempt hit (${manifest.d_prev})`);
-  }
-  if (typeof manifest.t0 !== "number") {
-    throw refusal("no stamped line of the attempt's transcript shows when it started");
-  }
-  const inside = cited
-    .filter((ref) => ref.entry.kind === KIND_TRANSCRIPT)
-    .flatMap((ref) => citedStamps(ref.entry.path, ref.first, ref.last))
-    .some((stamp) => stamp >= manifest.t0 && stamp <= manifest.t0 + manifest.d_prev);
-  if (!inside) {
-    throw refusal("the judge's record cites no transcript line stamped inside the attempt's own run to support a re-run");
-  }
-  return proposed;
-}
-
 function check(args) {
   const { flags } = parseArguments(args, ["stem", "reply"]);
   const files = stemFiles(requireFlag(flags, "stem"));
@@ -512,13 +445,13 @@ function check(args) {
     if (manifest === null || !manifest.judge || !Array.isArray(manifest.files)) {
       throw refusal(`no judge was issued for this attempt (${files.evidence}) -- run \`judge_gate.js issue\` first`);
     }
+    if (manifest.cause === CAUSE_DEADLINE) {
+      throw deadlineRefusal(manifest.d_prev);
+    }
     const record = manifest.judge.record_path;
     checkReply(flags.reply, record);
-    const { fields, cited } = checkRecord(manifest, record);
-    const timeout = manifest.cause === CAUSE_DEADLINE
-      ? checkNextDeadline(manifest, fields, cited)
-      : manifest.d_prev;
-    process.stdout.write(`${VERDICT_ALLOW} ${timeout} ${record}\n`);
+    checkRecord(manifest, record);
+    process.stdout.write(`${VERDICT_ALLOW} ${manifest.d_prev} ${record}\n`);
     return util.EXIT_OK;
   } catch (err) {
     if (err instanceof Refusal) {

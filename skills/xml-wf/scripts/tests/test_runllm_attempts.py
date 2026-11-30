@@ -181,14 +181,10 @@ class CcCase(ClockCase):
         return json.loads((self.steps / f"{stem}_evidence.json")
                           .read_text(encoding="utf-8"))
 
-    def write_record(self, refs, verdict="allow", method="restart",
-                     next_timeout=None):
+    def write_record(self, refs, verdict="allow", method="restart"):
         manifest = self.evidence()
         record = Path(manifest["judge"]["record_path"])
-        lines = [f"verdict: {verdict}", f"method: {method}"]
-        if next_timeout is not None:
-            lines.append(f"next-timeout: {next_timeout}")
-        lines.append("evidence:")
+        lines = [f"verdict: {verdict}", f"method: {method}", "evidence:"]
         lines += [f"- {path}#L{first}-L{last}: the attempt wrote its output"
                   for path, first, last in refs]
         lines += ["limits: none", end_marker(manifest)]
@@ -650,52 +646,39 @@ class TestStopAndJudge(CcCase):
                                   "around it")
 
 
-class TestDeadlineRestart(CcCase):
-    def stopped_at_deadline(self, at_offset=5):
+class TestDeadlineStop(CcCase):
+    def stopped_at_deadline(self):
         self.prompt()
         handle = self.handle()
-        path = self.transcript(self.work_lines(at=handle["dispatched_at"] + at_offset))
+        self.transcript(self.work_lines(at=handle["dispatched_at"] + 5))
         late = handle["dispatched_at"] + handle["timeout"] + 1
         with mock.patch("wfrun.llmgate._now", return_value=late):
             stop = self.stop("cc", "--task-stop", "stopped")
         self.assertEqual(stop[0], 12, stop)
-        self.record()
-        self.assertEqual(self.judge()[0], 0)
-        return path
+        self.assertEqual(self.record()[0], 3)
+        return handle
 
-    def test_a_longer_deadline_grounded_in_the_transcript_is_used(self):
-        path = self.stopped_at_deadline()
-        prompt_text = Path(self.evidence()["judge"]["prompt_path"]).read_text(encoding="utf-8")
-        self.assertIn("next-timeout", prompt_text)
-        self.assertIn("next-timeout, at least 100", prompt_text)
-        self.assertNotIn("greater than 100", prompt_text)
-        record = self.write_record([(str(path), 1, 2)], next_timeout=200)
-        code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.handle()["timeout"], 200)
+    def test_an_attempt_stopped_at_its_deadline_gets_no_judge(self):
+        self.stopped_at_deadline()
+        names = sorted(p.name for p in self.steps.iterdir())
+        code, _, err = self.judge()
+        self.assertEqual(code, 1)
+        self.assertIn("stopped at its deadline of 100 seconds", err)
+        self.assertIn("split the step", err)
+        self.assertEqual(sorted(p.name for p in self.steps.iterdir()), names,
+                         "a refused judge writes no evidence, prompt or handle")
 
-    def test_a_deadline_equal_to_the_one_hit_is_used(self):
-        path = self.stopped_at_deadline()
-        record = self.write_record([(str(path), 1, 2)], next_timeout=100)
-        code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.handle()["timeout"], 100)
-
-    def test_a_missing_or_shorter_deadline_is_refused(self):
-        path = self.stopped_at_deadline()
-        for proposed in (None, 99):
-            with self.subTest(proposed=proposed):
-                record = self.write_record([(str(path), 1, 2)], next_timeout=proposed)
-                code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
-                self.assertEqual(code, 1)
-                self.assertIn("next-timeout", err)
-
-    def test_progress_outside_the_attempts_run_is_refused(self):
-        path = self.stopped_at_deadline(at_offset=-50)
-        record = self.write_record([(str(path), 1, 2)], next_timeout=200)
+    def test_a_judge_record_for_a_deadline_stop_is_refused(self):
+        handle = self.stopped_at_deadline()
+        record = self.steps / "s1_c01_a01_judge.md"
+        record.write_text("verdict: allow\n", encoding="utf-8")
+        (self.steps / "s1_c01_a01_evidence.json").write_text(json.dumps({
+            "token": handle["token"], "cause": "deadline",
+            "judge": {"record_path": str(record)}}), encoding="utf-8")
         code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
         self.assertEqual(code, 1)
-        self.assertIn("stamped inside", err)
+        self.assertIn("stopped at its deadline", err)
+        self.assertEqual(self.handle()["attempt"], 1)
 
 
 class TestDebugVerdict(RunLlmCase):

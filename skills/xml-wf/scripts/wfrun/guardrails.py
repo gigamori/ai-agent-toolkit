@@ -255,7 +255,8 @@ ASK_SCHEMA = """\
 JUDGE_PROMPT = """\
 You judge one thing: whether running a piece of delegated work again from \
 the start could duplicate an effect of an earlier attempt at it. That attempt \
-stopped because {cause}, and it has been stopped for good. Decide nothing \
+stopped because it ended without a valid result, and it has been stopped for \
+good. Decide nothing \
 else, and do none of the work yourself.
 
 ## Evidence
@@ -275,13 +276,13 @@ duplicate its effect (it checks an idempotency key, or it only reads). If you \
 cannot see the state of an operation, deny.
 - Only cited lines are evidence. Your own reasoning, the work's name and its \
 mode are not. When the evidence is incomplete or ambiguous, deny.
-{deadline_clause}
+
 ## Record
 Write this record to {record}, and write nothing to any other file:
 
 verdict: <allow or deny>
 method: <restart or none>
-{next_timeout_line}evidence:
+evidence:
 - <file path>#L<first>-L<last>: <what those lines show>
 limits: <what you could not check, or none>
 {sentinel}
@@ -295,14 +296,3 @@ cited range. Copy the last line exactly as it stands.
 ## Reply
 Your reply is exactly one line: `allow {record}` or `deny {record}`. Put \
 nothing else in it."""
-
-# Added to JUDGE_PROMPT when the attempt was stopped at its deadline: the
-# restart keeps at least that deadline (llmgate.check_judge).
-JUDGE_DEADLINE_CLAUSE = """\
-- The attempt was stopped at its deadline of {d_prev} seconds, which began at \
-{t0}. Allow only if you also give next-timeout, at least {d_prev}, and cite at \
-least one transcript line stamped between {t0} and {deadline} that shows the \
-attempt was still making progress.
-"""
-
-JUDGE_NEXT_TIMEOUT_LINE = "next-timeout: <seconds>\n"
