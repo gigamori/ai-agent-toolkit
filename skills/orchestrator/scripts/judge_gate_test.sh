@@ -142,7 +142,7 @@ ask() {
 issue_case i1
 check "issue prints the delegation facts on one line" "$([ "$RC" = "0" ] && [ "$(printf '%s\n' "$OUT" | wc -l)" = "1" ] && echo 1 || echo 0)"
 check "the line starts with the judge's prompt path" "$([ -n "$OUT" ] && [ "$(printf '%s' "$OUT" | cut -d' ' -f1)" = "$(json_of "$STEM-evidence.json" judge.prompt_path)" ] && echo 1 || echo 0)"
-check "the line names the model class, the tools, the record, the timeout and the description" "$(has_all "$OUT" '(judge, model=ultra, tools=Read,Grep,Write, record=' 'timeout=900' 'description=mo-judge ')"
+check "the line names the model class, the tools, the record, the timeout and the description" "$(has_all "$OUT" '(judge, model=ultra, tools=Read,Grep,Write, record=' 'timeout=900' 'description=orch-judge ')"
 check "issue writes the judge prompt" "$([ -s "$STEM-judge-prompt.md" ] && echo 1 || echo 0)"
 check "issue writes the evidence manifest" "$([ -s "$STEM-evidence.json" ] && echo 1 || echo 0)"
 check "issue leaves the record to the judge" "$([ ! -e "$RECORD" ] && echo 1 || echo 0)"

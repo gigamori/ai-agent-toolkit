@@ -300,7 +300,7 @@ function issue(args) {
     .map(([kind, file]) => evidenceEntry(kind, file));
   const token = crypto.randomBytes(TOKEN_BYTES).toString("hex");
   const sentinel = `[[ORCH-JUDGE-END ${token}]]`;
-  const description = `mo-judge ${path.basename(files.stem)} ${token}`;
+  const description = `orch-judge ${path.basename(files.stem)} ${token}`;
   const prompt = judgePrompt(files, listed, { sentinel });
   const manifest = {
     stem: files.stem, facet: stop.facet, cause: CAUSE_ENDED, d_prev: deadline, files: listed,
