@@ -341,11 +341,8 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
 - A watchdog not stopped within the stall threshold of the child completing
   emits a stale `STALL`; the stale-verdict rule discards it — noise, not a
   defect.
-- `STALL` cannot tell a hang from thinking or a long tool call: a call that
-  holds the transcript idle for the whole threshold reads as a stall. A turn's
-  commands that may run that long run in the background and are polled (the
-  turn contract carries that rule); a wait between two polls that holds the
-  transcript idle for the whole threshold reads as a stall too.
+- `STALL` cannot tell a hang from thinking or a long tool call: any call or
+  wait that holds the transcript idle for the whole threshold reads as a stall.
 - A `CONFIRMED` stop speaks only for the transcripts of the turn and of the
   agents it started: processes its calls left running, detached or not, and
   anything done outside files are not observed (the stop record names them).

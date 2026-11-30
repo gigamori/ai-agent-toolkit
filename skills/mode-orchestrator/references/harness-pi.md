@@ -112,8 +112,9 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
   how to wait for the child, poll it, steer it and stop it: follow that
   description, and never take a status for the turn's result. The rules below
   read the result the tool returns once the child has ended.
-- The leading `[subagent]` lines of the returned content are the tool's, not
-  part of the turn's reply: on a pinned call `evidence=…` comes first, then the
+- Past any status header the tool prints first (one JSON line and a blank
+  line), the leading `[subagent]` lines of the returned content are the
+  tool's, not part of the turn's reply: on a pinned call `evidence=…` comes first, then the
   control line `outcome=…` (with `run=…` once a child session exists). Split
   them off. Read the turn's status from the child's own text, by Execution
   step 3, only when the control line says
@@ -273,8 +274,8 @@ Every delegated turn has a deadline: the value the approved plan shows for it
 (`SKILL.md`, Turn plan and index).
 
 - The subagent route: the call's top-level `timeout` is the deadline. It is at
-  most the host's limit for one delegation: the setting
-  `pi.childSession.timeoutSeconds`, default 3300 seconds.
+  most the `constraints.maxTimeoutSeconds` that `delegation_contract` `observe`
+  returned at Route selection.
 - The CLI route: pass the deadline as the `bash` call's `timeout` (seconds)
   explicitly — the tool has no default; its maximum is
   `MAX_TIMEOUT_MS = 2_147_483_647`.
@@ -282,8 +283,8 @@ Every delegated turn has a deadline: the value the approved plan shows for it
   `--decider=human` wait makes no call.
 - A re-run passes the seconds on its gate's `ALLOW` line instead (Re-run
   keying).
-- A stop inside a turn — a hang, a stalled generation — is found by the
-  parent's poll, every 10 minutes, and by the deadline.
+- A stop inside a turn — a hang, a stalled generation — is found by polling
+  the child as the tool's own description says, and by the deadline.
 - On the CLI route a timeout runs `killProcessTree` and the tool result is the
   string `Command timed out after <N> seconds`, verbatim.
 - On the CLI route nothing arrives late: P2 *is* the `bash` call, so the

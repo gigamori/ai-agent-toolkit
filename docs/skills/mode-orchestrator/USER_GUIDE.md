@@ -537,8 +537,9 @@ Each turn's deadline is the one its approved plan shows. It is decided from what
 the turn must do, never from how long an earlier run took, and it is at most
 3300 seconds; the orchestrator passes it to the watchdog, so the default applies
 only to a turn started without one. A long tool call looks exactly like a hang
-from outside — the transcript is idle either way — so a turn's commands that may
-run that long run in the background and are polled instead of waited on. The run index records which check fired.
+from outside — the transcript is idle either way — so a call that idles the
+transcript for the whole stall threshold reads as a stall. The run index records
+which check fired.
 A re-run runs under the seconds on its judge's `ALLOW` line, which are the
 aborted attempt's own deadline. An attempt that hits its deadline is never run
 again: no judge is issued for it, and the run's report advises splitting its
