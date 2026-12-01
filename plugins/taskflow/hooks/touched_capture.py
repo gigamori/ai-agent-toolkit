@@ -592,6 +592,11 @@ def normalize_path(p: str, cwd: str) -> str:
     if not p:
         return p
     p = p.replace('\\', '/')
+    # Git Bash spells C:\ as /c/; Windows only (a real /c/... root on POSIX).
+    if os.name == 'nt':
+        _m = re.match(r'^/([A-Za-z])/', p)
+        if _m:
+            p = f'{_m.group(1).upper()}:/{p[_m.end():]}'
     cwd_norm = cwd.replace('\\', '/').rstrip('/')
     # Case-insensitive prefix match (Windows paths are case-insensitive).
     if p.lower().startswith(cwd_norm.lower() + '/'):

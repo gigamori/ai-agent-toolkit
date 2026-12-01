@@ -122,7 +122,7 @@ from qmd_index import (  # noqa: E402
     follow_index,
     new_budget as qmd_budget,
 )
-from touched_capture import _find_state_root  # noqa: E402
+from touched_capture import _find_state_root, normalize_path  # noqa: E402
 from tstamp import now_iso  # noqa: E402
 
 # --- TWO ROOTS, DELIBERATELY DIFFERENT (02-plan.md §2 option (b) / §4.2) -----
@@ -258,17 +258,6 @@ _NEXT_STEPS_SECTION_RE = re.compile(
     r'^##\s+Next Steps\s*$([\s\S]*?)(?=^##\s+|^<!--\s*@log:begin|\Z)',
     re.MULTILINE,
 )
-
-
-def normalize_path(p: str, cwd: str) -> str:
-    if not p:
-        return p
-    p = p.replace('\\', '/')
-    cwd_norm = cwd.replace('\\', '/').rstrip('/')
-    # Case-insensitive prefix match (Windows paths are case-insensitive).
-    if p.lower().startswith(cwd_norm.lower() + '/'):
-        return p[len(cwd_norm) + 1:]
-    return p
 
 
 def read_touched(touched_path: str, cwd: str) -> list[str]:
