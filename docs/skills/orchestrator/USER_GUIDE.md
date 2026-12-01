@@ -81,9 +81,9 @@ that. A child may still load other skills. On Pi the check reads the host's
 `delegation_contract` answer (its `scope`); if that call fails or its `scope`
 cannot be read, the run stops and is handed to you, and a Pi session with no
 such tool stops `blocked`, naming it. Claude Code has no such tool, so the
-check does nothing there, and nothing in the skill stops a subagent that runs
-it; start it from your main session. A session that has `ORCHESTRATOR_DEPTH`
-set also stops at once.
+check does nothing there; it is not needed, because a Claude Code subagent
+cannot invoke a skill. A session that has `ORCHESTRATOR_DEPTH` set also stops
+at once.
 
 ## Invoking it — flags
 
