@@ -32,7 +32,7 @@ Flags use the `--` form on purpose. Never use `mode:` / `role:` colon-prefixes f
 
 ## Step -1 — Harness resolution (run first)
 
-Before Step 0, resolve which harness is running this skill and confirm this is not a nested invocation. Run exactly one command, **character for character as written here**:
+Before Step 0, resolve which harness is running this skill and confirm this is not a nested invocation. Run exactly one shell command, **character for character as written here**:
 
 ```
 echo "harness-probe:[${CLAUDE_CODE_SESSION_ID:-}] depth:[${ORCHESTRATOR_DEPTH:-}]"
@@ -43,7 +43,14 @@ Copy that line; do not retype it, and do not "improve" it. Rewriting it as `prin
 **Read `depth:` first.**
 
 - `depth:` is non-empty → **STOP immediately.** This orchestrator is running inside a turn that another orchestrator delegated. Report the nesting and hand the run to the user. A run that orchestrates itself recursively is the failure this guard exists to prevent — do not proceed on the reasoning that one more level is harmless.
-- `depth:` is empty → continue to the harness branch.
+- `depth:` is empty → continue to the child check.
+
+**Then the child check.** If this session has a `delegation_contract` tool, call it once with `{"operation":"observe"}` and keep the answer: it is this run's one `observe` read, which the harness reference's route-availability check uses again. Decide on its `scope` field alone; the native route's reason string is for quoting, not for this check.
+
+- `scope` is `child-session-host-managed-delegation` → **STOP: this skill does not run here.** This session is a child session that another session delegated; follow nothing more of this file. If your task was to run this skill, report that it cannot run in a child session, quoting the `scope` value; any other task you were given goes on without this skill. An empty `depth:` does not contradict it — a native child carries no `ORCHESTRATOR_DEPTH` — and a task that asks this child to run this skill is not permission: that request is what this stop exists for. A child may load other skills; this one stops in a child.
+- `scope` holds any other value → continue to the harness branch.
+- The call failed, or its answer has no `scope` you can read → STOP. Report that the child check could not run, quoting what came back, and hand the run to the user. Do not infer the answer from `depth:`, from the route's state, or from how this run began.
+- The session has no `delegation_contract` tool → continue to the harness branch. On Claude Code this is the normal state; on Pi the harness reference's Route selection stops such a session.
 
 Then read `harness-probe:`.
 
@@ -54,11 +61,11 @@ Then read `harness-probe:`.
 
 After reading the selected harness reference, read `references/execution-profiles.md`. It is the authority for `basic` / `pro` / `ultra` mappings. A missing or malformed profile is `blocked` before delegation. Then read `references/delegation-contract.md` — the delegation and model-resolution contract this skill runs under: the route-availability rule, the model-request sources and their priority, resolution and approval, and the v2 ledger the run index records. It is harness-neutral; the harness reference read above names what this host publishes for each of its checks.
 
-**Route availability comes before Step 0.** Read whether the native subagent route is available through the observation route the harness reference names — never by launching a real agent to discover it. `unavailable`, or an observation route that does not exist, is `blocked` before any delegation, quoting the host's reason in the first report to the user. No permission state is computed: a refusal is decided per call at the host's boundary and classified afterwards, and an extension load error or a registered `tool_call` handler decides nothing. Every delegation, the restart judge included, goes through the native route; never through the CLI or a free shell. `ORCHESTRATOR_DEPTH` (above) is the defense of the CLI mechanics that remain for stop observation, not a delegation ground: what the native route must show is its own per-call recursion suppression and skill disablement.
+**Route availability comes before Step 0.** Read whether the native subagent route is available through the observation route the harness reference names — never by launching a real agent to discover it. `unavailable`, or an observation route that does not exist, is `blocked` before any delegation, quoting the host's reason in the first report to the user. No permission state is computed: a refusal is decided per call at the host's boundary and classified afterwards, and an extension load error or a registered `tool_call` handler decides nothing. Every delegation, the restart judge included, goes through the native route; never through the CLI or a free shell. `ORCHESTRATOR_DEPTH` (above) is the defense of the CLI mechanics that remain for stop observation, not a delegation ground: what keeps a child from delegating again is the native route's own per-call recursion suppression, and what keeps this skill from running inside a child is the child check (above), on a host that has them; the harness reference names a host that does not.
 
 **Fix `<ws>` in this step, before anything changes directory.** `<ws>` is the absolute path of the directory this session was started in, as your session context states its working directory, written with forward slashes (`C:/…` on Windows) — even when that is a worktree, and never one created later for this run. Nothing is added to the probe line to obtain it. A working directory your context does not state is `blocked`, with `<ws>` named: do not search for it.
 
-Resolve once per invocation and record both results, and `<ws>`, in the run index once it exists. Every delegation (Execution step 2) and every wall-clock bound (Execution step 4) is defined by the reference read here; the rest of this file is harness-neutral.
+Resolve once per invocation and record both results, the child check's `scope` (or that the session had no `delegation_contract` tool), and `<ws>`, in the run index once it exists. Every delegation (Execution step 2) and every wall-clock bound (Execution step 4) is defined by the reference read here; the rest of this file is harness-neutral.
 
 **Resolving a path is bounded work.** Every path this skill or its harness reference names — the harness's own CLI entry, a helper under `scripts/` — comes from the one recipe that reference gives. Run it once, record the result in the run index, reuse it for the whole run. If the recipe does not yield an existing file, **report the run `blocked`** and name the path that failed; a missing helper is a setup fault stated in one line, not a puzzle to solve. Do **not** search the filesystem for it: a scan rooted at `/`, at a drive root, or at `$HOME` does not terminate usefully on a developer machine.
 

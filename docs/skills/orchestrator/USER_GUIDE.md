@@ -73,6 +73,18 @@ completed (one run each, headless and interactive). On Claude Code the restart g
 scripts also run on `node`: without it, an aborted turn is never run again.
 Nothing to do for an ordinary interactive run.
 
+**It does not run inside a child session.** Before Step 0 the skill also checks
+whether it is itself running as a child that another session delegated. If it
+is, it stops and reports that it cannot run there; any other task the child was
+given goes on, and a task that asks the child to run the skill does not change
+that. A child may still load other skills. On Pi the check reads the host's
+`delegation_contract` answer (its `scope`); if that call fails or its `scope`
+cannot be read, the run stops and is handed to you, and a Pi session with no
+such tool stops `blocked`, naming it. Claude Code has no such tool, so the
+check does nothing there, and nothing in the skill stops a subagent that runs
+it; start it from your main session. A session that has `ORCHESTRATOR_DEPTH`
+set also stops at once.
+
 ## Invoking it — flags
 
 | Flag | Effect |

@@ -82,7 +82,8 @@ try {
     assert.equal(result.status, 0, JSON.stringify(result));
     assert.equal(result.stderr, '');
     const received = JSON.parse(fs.readFileSync(`${test.stem}-argv.json`, 'utf8'));
-    assert.deepEqual(received.argv, ['-p', '--mode', 'json', '--model', 'fixture-model', '--no-skills', '--session-dir', `${test.runDir}/sessions`, prompt]);
+    assert.equal(received.argv.some(arg => arg === '--no-skills' || arg === '--skill'), false, 'the launch passes no skill option: a child may load skills, and ORCHESTRATOR_DEPTH=1 is the recursion guard');
+    assert.deepEqual(received.argv, ['-p', '--mode', 'json', '--model', 'fixture-model', '--session-dir', `${test.runDir}/sessions`, prompt]);
     assert.equal(received.depth, '1');
     assert.equal(fs.existsSync(`${test.stem}-recorder`), true);
     const terminal = fs.readFileSync(path.join(here, 'fixtures/stream-normal.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(event => event.type === 'turn_end').at(-1);

@@ -344,3 +344,9 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
 - A stop that cuts a running call, or a turn that started background work,
   stays `UNCONFIRMED`, so expect a deadline stop here to end at `needs-human`
   more often than in a re-run.
+- Claude Code publishes no child mark, and its `Agent` call carries no per-call
+  recursion suppression; a general-purpose subagent can start agents of its
+  own. So inside a subagent, `SKILL.md` Step -1's child check finds no
+  `delegation_contract` tool and continues, and Route availability above finds
+  `Agent` listed: nothing in this skill stops a subagent that runs it, or a
+  turn that delegates again.

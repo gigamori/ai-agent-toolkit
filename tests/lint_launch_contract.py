@@ -44,7 +44,6 @@ CONTRACT_ELEMENTS = (
     ("entry path", r"node_modules/@earendil-works/pi-coding-agent/dist/cli\.js"),
     ("launch through node", r"node <pi-cli-entry>"),
     ("stdin closed", r"< /dev/null"),
-    ("no skills", r"--no-skills"),
     ("session kept", r"--session-dir"),
     ("MSYS path conversion off", r"MSYS_NO_PATHCONV=1"),
     ("processes recorded", r"/proc/<pid>/winpid"),
@@ -64,7 +63,6 @@ LINE_ELEMENTS = (
     ("MSYS path conversion off", r"MSYS_NO_PATHCONV=1"),
     ("launch through node", r"node <pi-cli-entry>"),
     ("non-interactive", r"(?<![\w-])-p(?![\w-])"),
-    ("no skills", r"--no-skills"),
     ("session kept", r"--session-dir\s+\S+"),
     ("message passed through the variable", r'"\$PROMPT"(?=\s*(?:\\|<|&|$))'),
     ("stdin closed", r"<\s*/dev/null"),
@@ -78,7 +76,10 @@ NOT_SEEN = (
     "not seen by this gate: a launch line copied outside the marked blocks; "
     "wording around the blocks, and wording inside the contract block beyond "
     "the named elements (no second copy is compared); the skill's own options "
-    "(--mode, --tools, ORCHESTRATOR_DEPTH); prompt-file creation or overwrite "
+    "(--mode, --tools, ORCHESTRATOR_DEPTH) and any option added to the launch "
+    "line, --no-skills included (the gate checks that the named elements are "
+    "present, never that an option is absent); "
+    "prompt-file creation or overwrite "
     "safety; shell execution and the real CLI."
 )
 

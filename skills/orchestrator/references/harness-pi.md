@@ -42,8 +42,9 @@ whether a run may delegate at all. What a call reveals is not checked
 beforehand: make the call as The subagent route says and classify its result.
 A turn does not move to the CLI route.
 
-Once per run, before the first delegation, call the read-only
-`delegation_contract` tool with `{"operation":"observe"}`. It returns the
+That read is the `observe` answer `SKILL.md` Step -1's child check kept from
+the read-only `delegation_contract` tool (`{"operation":"observe"}`); do not
+call it again. It returns the
 native route's `available|unavailable` with a reason string (delegation disabled by
 configuration, profile invalid, tool absent), the constraints it enforces,
 the per-effort setting states, and on current builds `requestFields`.
@@ -52,11 +53,12 @@ delegation, quoting the reason. No permission is read or computed: whether
 a `tool_call` handler (taskflow's, for one) is registered, or an extension
 failed to load, decides nothing — a refusal is decided per call at the
 host's boundary and classified afterwards (the contract's host-result
-table). If the session has no `delegation_contract` tool, the running build
-predates the contract and cannot pin a model → `blocked`, naming the old
-build. A build that answers in the earlier vocabulary (overall
+table). If the session has no `delegation_contract` tool — an old build, or a child whose agent's `tools:` allowlist leaves it out —
+no model can be pinned and Step -1's child check could not run → `blocked`, naming
+the missing tool. A build that answers in the earlier vocabulary (overall
 `allow|deny|unknown`, route states `permitted|unsupported|denied|unknown`) is
-read only for its native route state: `permitted` counts as available; any
+read here only for its native route state (Step -1 reads its `scope` as on any
+build): `permitted` counts as available; any
 other value is treated as `unavailable` and quoted as that build's answer. The CLI entry of any answer is ignored. A tool being
 present is never itself a ground, and no live agent is launched to
 discover any of this.
@@ -174,8 +176,6 @@ it; the options each skill adds follow the block.
   TTY (`readPipedStdin()`, no timeout): an open stdin hangs the child with empty
   stdout and stderr, and a stdin that carries bytes is prepended to the prompt
   with no separator.
-- **No skills.** `--no-skills`. Never `--skill`: a child that can load a skill
-  can start the next orchestrator.
 - **Transcript kept.** `--session-dir <session-dir>` keeps the child's session
   on disk, out of the real session store. A skill's own text names any launch
   that keeps none (`--no-session`).
@@ -202,9 +202,12 @@ it; the options each skill adds follow the block.
 
 What this skill adds to the contract:
 
-- `ORCHESTRATOR_DEPTH=1` — recursion guard, layer 1. Step -1 stops on it. Pi's
-  `bash` tool passes `process.env` to children (verified end-to-end).
-- `--no-skills` is layer 2. Both layers are required.
+- `ORCHESTRATOR_DEPTH=1` — this route's recursion guard. Step -1 stops on it.
+  Pi's `bash` tool passes `process.env` to children (verified end-to-end).
+- No skill option: the launch passes neither `--no-skills` nor `--skill`, so
+  the child may load skills (Delegation contract §1, Recursion and skills). A
+  CLI child is not a host-marked child session, so `ORCHESTRATOR_DEPTH=1` is
+  what stops this skill there.
 - `--model` — pass the turn's approved binding on every launch. A rejected model → the
   extractor does not run → missing status → `aborted`; the CLI had started, so
   the restart gate decides (`aborted` handling below).
@@ -257,7 +260,7 @@ PROMPT=$(< "$PROMPT_FILE") || {
 }
 MSYS_NO_PATHCONV=1 ORCHESTRATOR_DEPTH=1 node <pi-cli-entry> -p --mode json \
    --model <the turn's resolved model> \
-   --no-skills --session-dir <run-dir>/sessions "$PROMPT" \
+   --session-dir <run-dir>/sessions "$PROMPT" \
    < /dev/null > <run-dir>/raw/<turn-key>-<attempt>.jsonl &
 child=$!
 node <pi-scripts>/stop_observe.js pids --stem <run-dir>/<turn-key>-<attempt> \
@@ -290,7 +293,7 @@ Every delegated turn has a deadline: the value the approved plan shows for it
 
 - The subagent route: the call's top-level `timeout` is the deadline. It is at
   most the `constraints.maxTimeoutSeconds` that `delegation_contract` `observe`
-  returned at Route selection.
+  returned in the run's one `observe` read (Route selection).
 - The CLI route: pass the deadline as the `bash` call's `timeout` (seconds)
   explicitly — the tool has no default; its maximum is
   `MAX_TIMEOUT_MS = 2_147_483_647`.
@@ -431,14 +434,13 @@ availability, not permission.
   "launch no further planned turns" can be broken there.
 
 - The call's own behavior is not checked before the first call. A shortfall
-  in enforcement of recursion suppression or skill disablement surfaces only
-  at or after launch. The planning-time thinking capability check above is
-  separate.
+  in enforcement of recursion suppression surfaces only at or after launch.
+  The planning-time thinking capability check above is separate.
 - `timeout` kills a legitimately slow turn exactly as hard as a hung one; what
   finds a stop inside a turn before the deadline is the parent's poll (P2).
-- Both recursion layers live on the same command line; a delegation written
-  without them defeats the guard at once, and nothing outside that string
-  enforces them.
+- The CLI route's recursion guard is one variable on its command line
+  (`ORCHESTRATOR_DEPTH=1`); a launch written without it defeats the guard at
+  once, and nothing outside that string enforces it.
 - A `CONFIRMED` stop speaks only for the processes the launch line recorded
   (the CLI's node and the shell around it): their descendants, detached or
   not, and anything done outside files are not observed. That the recorded

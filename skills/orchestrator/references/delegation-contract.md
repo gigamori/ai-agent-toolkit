@@ -27,7 +27,7 @@ state is therefore not computed, and the presence of a handler, a load error
 or an extension never decides whether to delegate. A refusal that does occur
 is classified afterwards (§6).
 
-The only question asked before the first delegation, and again at the launch
+The only route question asked before the first delegation, and again at the launch
 entry, is whether the **native route is available**, with its published
 constraints and reason. It is read through the route the harness reference
 names — structured startup information or a read-only query the host
@@ -41,9 +41,9 @@ launches a real agent to discover it.
 | no observation route (a build before the contract) | the model cannot be fixed: `blocked` before delegation, naming the old build |
 | extension load error, presence of `tool_call` handlers | not a delegation input. The parent doing the work itself is in the same state |
 
-What a call reveals — the model-fixing field, recursion suppression, skills
-disabled, the evidence lines — is not checked before delegating. Every call
-carries the approved binding and recursion off, and a shortfall is classified
+What a call reveals — the model-fixing field, recursion suppression, the
+evidence lines — is not checked before delegating. Every call
+carries the approved binding, and recursion off where the host publishes per-call recursion suppression; a shortfall is classified
 from the call's result (§6).
 
 A v2 run never starts a child through the CLI or a free shell, the judge
@@ -52,17 +52,25 @@ grounds for delegation, and a refused or disabled capability is not
 re-created by a CLI that could run it.
 
 Constraint comparisons that may be coded: allowed-tools subsets, non-growth of
-recursion caps, launch counts and deadlines, fixed cwd equality, skill
-disablement kept. The meaning of an arbitrary hook or policy sentence is not
+recursion caps, launch counts and deadlines, fixed cwd equality. The meaning
+of an arbitrary hook or policy sentence is not
 generally comparable in code.
 
-Recursion and skills: a child never re-delegates. The call must carry the
-host's per-call recursion suppression (a `nested: false` equivalent). The
-child must not load skills — host-fixed or call-specified. "Don't use them" in
-the prompt is not an equivalent guarantee. The orchestrator is never
-restarted from a child. `ORCHESTRATOR_DEPTH` stays as the defense of the CLI
-mechanics that remain only for stop observation, not as a delegation ground.
-A refused operation is not retried in another shape; a withdrawn permission
+Recursion and skills: a child never re-delegates. The call carries the host's
+per-call recursion suppression (a `nested: false` equivalent) where the host
+publishes one. A child may load skills: skill disablement, whether host-fixed,
+call-specified or published as a constraint, is neither required nor checked,
+and is not a recursion guard. The orchestrator is not restarted from a child:
+`SKILL.md` Step -1 stops when the host marks the session as a child (its child
+check) and when `ORCHESTRATOR_DEPTH` is set. A host that publishes neither a
+child mark nor per-call recursion suppression has neither stop; its harness
+reference says so. The child check is the skill's own prompt-level stop; the
+host does not know the skill's name. Per-call recursion suppression covers
+only the native route: a fresh CLI process that a child starts from its shell,
+directly or through a skill that does, is outside both that suppression and
+the child check. This is accepted, not guarded. `ORCHESTRATOR_DEPTH` stays as
+the defense of the CLI mechanics that remain only for stop observation, not as
+a delegation ground. A refused operation is not retried in another shape; a withdrawn permission
 stops the run. Only an ordinary transient launch failure feeds the existing
 not-started/`aborted` rules.
 
@@ -145,7 +153,7 @@ never-newest rule applies.
   recorded as satisfied. Record the host's confirmed effective binding;
   a request the harness cannot carry or confirm is `blocked` before approval.
 - On a route change, the model name is not the only thing carried: effective
-  thinking, tool constraints, skill disablement and cwd are maintained too. A
+  thinking, tool constraints and cwd are maintained too. A
   route that inherits parent thinking under an explicit model is not treated
   as equal to a route applying an effort's thinking.
 - A model id resolved from natural language is not streamed into an existing
