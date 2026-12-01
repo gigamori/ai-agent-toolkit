@@ -350,6 +350,7 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
   `delegation_contract` tool and continues. A custom agent whose definition
   preloads this skill through its `skills:` field is outside that statement and
   is not guarded.
-- Claude Code publishes no child mark, and its `Agent` call carries no per-call
-  recursion suppression; a general-purpose subagent can start agents of its
-  own. Nothing in this skill stops a turn that delegates again.
+- A Claude Code subagent cannot start a subagent of its own either (stated by
+  the user, 2026-12-02), so a turn cannot delegate again. Claude Code publishes
+  no child mark and its `Agent` call carries no per-call recursion flag; that
+  structural limit, not anything in this skill, is what stops recursion here.
