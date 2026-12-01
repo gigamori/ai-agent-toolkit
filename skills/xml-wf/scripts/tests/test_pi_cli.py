@@ -525,7 +525,7 @@ class RunPiTests(unittest.TestCase):
         self.assertEqual(res.error_class, "env")
         self.assertIn("not launchable", res.error)
 
-    def test_no_session_and_no_skills_always_in_argv(self):
+    def test_no_session_always_in_argv_and_skills_left_enabled(self):
         captured = {}
 
         def capture(cmd, prompt, timeout, cwd):
@@ -535,7 +535,8 @@ class RunPiTests(unittest.TestCase):
         with self._patch_tree_kill(capture):
             pi_cli.run_pi("do the thing")
         self.assertIn("--no-session", captured["cmd"])
-        self.assertIn("--no-skills", captured["cmd"])
+        self.assertNotIn("--no-skills", captured["cmd"],
+                         "step children may load skills, as claude -p step children do")
         self.assertNotIn("--no-extensions", captured["cmd"])
 
     def test_effort_passed_through_unconverted(self):

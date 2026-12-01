@@ -439,11 +439,11 @@ def run_pi(prompt: str, *, system_prompt: str | None = None,
     - tools is translated from CC names to pi names (TOOL_NAME_MAP)
       and rejected (error_class="env") if any name is outside the
       table or the converted set would be empty.
-    - --no-session and --no-skills are always passed:
-      one run launches "steps x attempts" child pi processes, and wfrun
-      already persists prompt/result under steps/<id>_NN/ itself, so
-      per-child transcripts and skill discovery are both unneeded overhead
-      (and skills reopen a recursive-invocation surface). --no-extensions
+    - --no-session is always passed: one run launches "steps x attempts"
+      child pi processes, and wfrun already persists prompt/result under
+      steps/<id>_NN/ itself, so per-child transcripts are unneeded
+      overhead. Skills are NOT disabled: a step child may load skills, as
+      a claude -p step child (run_claude) already does. --no-extensions
       is deliberately NOT passed: canonical model names resolve through the
       pi-claude-agent-sdk extension.
     - the prompt travels as a positional argv argument, not stdin (as
@@ -493,7 +493,7 @@ def run_pi(prompt: str, *, system_prompt: str | None = None,
             return claude_cli.CliResult(ok=False, exit_code=-1,
                                         error_class="env", error=tools_error)
 
-    cmd = [*launcher, "-p", "--mode", "json", "--no-session", "--no-skills"]
+    cmd = [*launcher, "-p", "--mode", "json", "--no-session"]
 
     resolved_file = Path(system_prompt_file).resolve() if system_prompt_file else None
     has_content = bool(system_prompt) or (
