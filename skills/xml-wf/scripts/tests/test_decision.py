@@ -13,7 +13,7 @@ from test_executor import ExecutorTestCase  # noqa: E402
 from wfrun import adjudicate as adjudicate_mod  # noqa: E402
 from wfrun import decision as decision_mod  # noqa: E402
 from wfrun import pi_cli, stepio  # noqa: E402
-from wfrun.__main__ import AnswerError, _ingest_answers  # noqa: E402
+from wfrun.__main__ import AnswerError, _ingest_answers, _resolve_cycle  # noqa: E402
 from wfrun.claude_cli import (CliResult, classify_result, is_debuggable,  # noqa: E402
                               is_retryable)
 from wfrun.executor import DecisionRequested, WorkflowFailure  # noqa: E402
@@ -1194,6 +1194,31 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
         status, message = self.answer("option: 1\npick the first")
         self.assertEqual(status, "rerun")
         self.assertIn(decision_mod.B_REASON_OPTION_NOT_RECOMMENDED, message)
+
+    def seed_layer_a_decision(self, text):
+        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.root / "steps" / "s1_c01_handle.json").write_text(
+            json.dumps({"cycle": 1}), encoding="utf-8")
+        ledger = [{"seq": 1, "class": "decision", "ended_at": 1}]
+        (self.root / "steps" / "s1_c01_attempts.json").write_text(
+            json.dumps(ledger), encoding="utf-8")
+        stepio.persist_decision_request(text, self.dec, "s1_c01")
+        return ledger
+
+    def test_form_a_on_a_layer_a_request_closes_its_cycle(self):
+        self.seed_layer_a_decision(payload())
+        status, _ = self.answer("option: 1\ngo with A")
+        self.assertEqual(status, "ok")
+        self.assertEqual(_resolve_cycle(self.root, "s1", False), (2, []),
+                         "the verdict marker the real writer files must close the cycle")
+
+    def test_form_b_on_a_layer_a_request_keeps_its_cycle(self):
+        ledger = self.seed_layer_a_decision(
+            payload(work_state="stopped", output=None))
+        status, _ = self.answer("option: 2\nB please")
+        self.assertEqual(status, "rerun")
+        self.assertEqual(_resolve_cycle(self.root, "s1", False), (1, ledger),
+                         "a form (b) re-run stays in the same cycle")
 
     def test_second_answer_is_refused(self):
         (self.root / "art.txt").write_text("deliverable", encoding="utf-8")

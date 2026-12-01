@@ -1645,6 +1645,10 @@ def _resolve_cycle(run_dir: Path, step_id: str, force_new: bool
       so a further dispatch of the same step can only be the next loop
       iteration. Inferred automatically so the common case costs the
       orchestrator nothing.
+    - the previous cycle's last attempt raised a decision and the ruling was
+      form (a). `record --answer` told the caller it continues without
+      re-running, so the next dispatch is the next iteration. Read from the
+      ruling's own verdict marker, so settling writes nothing else.
 
     Resetting the ledger is safe because it is not the global runaway
     backstop -- `wf.max` (counted from steps.log, and never reset) is.
@@ -1652,14 +1656,21 @@ def _resolve_cycle(run_dir: Path, step_id: str, force_new: bool
     latest = _latest_cycle(run_dir / "steps", step_id)
     if latest is None:
         return 1, []
-    return _next_cycle(latest, stepio.load_attempts(
-        _a_layer_paths(run_dir, step_id, latest)["attempts"]), force_new)
+    attempts = stepio.load_attempts(
+        _a_layer_paths(run_dir, step_id, latest)["attempts"])
+    ruled_a = (bool(attempts) and isinstance(attempts[-1], dict)
+               and attempts[-1].get("class") == "decision"
+               and decision_mod.closing_verdict(
+                   decision_mod.decisions_dir(run_dir),
+                   f"{step_id}_c{latest:02d}") == "a")
+    return _next_cycle(latest, attempts, force_new or ruled_a)
 
 
 def _next_cycle(latest: int, attempts: list, force_new: bool) -> tuple[int, list]:
     """(cycle, attempts-so-far-in-that-cycle) after cycle `latest`, whose
-    ledger is `attempts`: a new cycle after a success or on `--new-cycle`,
-    else the same one. Shared by `dispatch` (via `_resolve_cycle`) and
+    ledger is `attempts`: a new cycle after a success or when the caller
+    judged the cycle over (`force_new`: `--new-cycle`, or `dispatch` reading
+    a form-(a) ruling), else the same one. Shared by `dispatch` (via `_resolve_cycle`) and
     run-llm's `prompt --result` (via `_admit_step_attempt`)."""
     last_class = attempts[-1].get("class") if attempts else None
     if force_new or last_class == "ok":
@@ -2982,7 +2993,8 @@ def main(argv=None) -> int:
                                  "retry. Only needed when the previous "
                                  "iteration ended in a failure the workflow "
                                  "tolerated (on-error=ignore); a new cycle "
-                                 "after a success is detected automatically")
+                                 "after a success or a form-(a) ruling is "
+                                 "detected automatically")
     p_dispatch.set_defaults(func=cmd_dispatch)
 
     p_wrapper = sub.add_parser(

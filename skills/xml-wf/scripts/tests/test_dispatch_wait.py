@@ -314,7 +314,7 @@ class DispatchTests(DispatchWaitTestCase):
         self.assertEqual(code, 0, err)
         popen.assert_called_once()
 
-    def file_decision(self, rid, answered=True):
+    def file_decision(self, rid, answered=True, verdict="b"):
         dec = self.run_dir / "decisions"
         dec.mkdir(parents=True, exist_ok=True)
         (dec / f"{rid}_request.md").write_text("DECISION: which one?",
@@ -323,7 +323,8 @@ class DispatchTests(DispatchWaitTestCase):
             answer = dec / f"{rid}_answer.md"
             answer.write_text("option: 1\ngo", encoding="utf-8")
             (dec / f"{rid}_verdict.json").write_text(json.dumps(
-                {"request_id": rid, "answer_path": str(answer)}), encoding="utf-8")
+                {"request_id": rid, "answer_path": str(answer),
+                 "verdict": verdict}), encoding="utf-8")
 
     def test_dispatch_refuses_to_rerun_a_class_that_is_never_retried(self):
         self.write_xml(retry="2")
@@ -371,6 +372,55 @@ class DispatchTests(DispatchWaitTestCase):
         code, out, err, popen = self.dispatch()
         self.assertEqual(code, 0, err)
         self.assertIn("cycle=1", out)
+
+    def test_a_form_a_ruling_opens_the_next_cycle(self):
+        self.seed_cycle([{"seq": 1, "class": "decision", "ended_at": 1}])
+        self.file_decision("s1_c01_d01", verdict="a")
+        code, out, err, popen = self.dispatch()
+        self.assertEqual(code, 0, err)
+        self.assertIn("cycle=2", out,
+                      "form (a) continues without re-running, so the next dispatch is the next iteration")
+        self.assertTrue(self.paths(cycle=2)["handle"].is_file())
+
+    def test_the_cycle_after_form_a_carries_no_earlier_ruling(self):
+        self.seed_cycle([{"seq": 1, "class": "decision", "ended_at": 1}])
+        self.file_decision("s1_c01_d01", verdict="a")
+        code, out, err, popen = self.dispatch()
+        self.assertEqual(code, 0, err)
+        p = self.paths(cycle=2)
+        for name in ("prompt", "system"):
+            self.assertTrue(p[name].is_file(), f"cycle 2 {name} was not written")
+            self.assertNotIn("## Decisions resolved",
+                             p[name].read_text(encoding="utf-8"),
+                             "a new iteration must not inherit the previous visit's ruling")
+
+    def test_a_form_b_rerun_stays_and_carries_the_ruling(self):
+        self.seed_cycle([{"seq": 1, "class": "decision", "ended_at": 1}])
+        self.file_decision("s1_c01_d01", verdict="b")
+        code, out, err, popen = self.dispatch()
+        self.assertEqual(code, 0, err)
+        self.assertIn("cycle=1", out)
+        self.assertIn("## Decisions resolved",
+                      self.paths(cycle=1)["prompt"].read_text(encoding="utf-8"),
+                      "a form (b) re-run is the same visit and must see the ruling")
+
+    def test_form_a_waits_while_an_older_request_is_open(self):
+        self.seed_cycle([{"seq": 1, "class": "decision", "ended_at": 1}])
+        self.file_decision("s1_c01_d01", answered=False)
+        self.file_decision("s1_c01_d02", verdict="a")
+        code, out, err, popen = self.dispatch()
+        self.assertEqual(code, 1, "an open request blocks every new attempt")
+        self.assertIn("s1_c01_d01", err)
+        popen.assert_not_called()
+
+    def test_an_unreadable_verdict_refuses_instead_of_closing(self):
+        self.seed_cycle([{"seq": 1, "class": "decision", "ended_at": 1}])
+        self.file_decision("s1_c01_d01", verdict="a")
+        (self.run_dir / "decisions" / "s1_c01_d01_verdict.json").write_text(
+            "not json", encoding="utf-8")
+        code, out, err, popen = self.dispatch()
+        self.assertEqual(code, 2, "an unreadable ruling must not be skipped")
+        popen.assert_not_called()
 
     def test_fix_dispatch_follows_a_debug_retry(self):
         self.write_xml(on_error="debug")

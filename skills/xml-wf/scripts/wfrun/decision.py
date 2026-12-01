@@ -569,6 +569,27 @@ def settled_request_ids(dec_dir: str | Path, prefix: str) -> list[str]:
     return [name[:-len(VERDICT_SUFFIX)] for name in names]
 
 
+def closing_verdict(dec_dir: str | Path, prefix: str) -> str | None:
+    """The verdict of `prefix`'s newest request once nothing under it is open.
+
+    Lets `dispatch` read whether form (a) closed a cycle from the ruling's own
+    marker, so settling writes nothing besides it. None while any request is
+    still open, when nothing is settled, or when the newest marker cannot be
+    read as an object: only a ruling that can be read closes anything.
+    """
+    if pending_request_id(dec_dir, prefix) is not None:
+        return None
+    settled = settled_request_ids(dec_dir, prefix)
+    if not settled:
+        return None
+    try:
+        recorded = json.loads(
+            verdict_marker(dec_dir, settled[-1]).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return recorded.get("verdict") if isinstance(recorded, dict) else None
+
+
 def llm_adjudications(dec_dir: str | Path, prefix: str) -> int:
     """How many of `prefix`'s settled requests an llm decider ruled on (§7).
 
