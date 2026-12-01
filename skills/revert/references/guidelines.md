@@ -10,25 +10,6 @@
 
 ---
 
-## 設計判断（Q1〜Q5 確定）
-
-### Q1 確認の granularity — B
-layer 影響表（記録／構成／内容）で境界を引く。「変更を全部戻す」を毎回 y/n させるのは UX 重く、「commit を消す」「branch を消す」のような ref 改変は必ず確認。詳細は G3。
-
-### Q2 protected branch policy — C-ii
-`main` で直接作業するワークフローが現に存在するため、protected hardcode しない。警告も出さず Q1=B の通常確認に完全委任する。protected list の取得経路・default 値は不要。
-
-### Q3 revert action の loggability — A
-cc-log は harness が必ず記録する（追加実装不要）。bias isolation 原理から main agent は revert 判定に触れず、自動再帰経路は存在しない。再帰 revert は user の能動操作でしか発火しないため、深度制限は仕様化しない。
-
-### Q4 failure 時 policy — A
-observability over autonomy。proposed_op は serialize protocol で single shell command 固定（複数 op 連鎖は仕様外）。失敗時は exit code・stderr・現状の `git status` / `git log -1` を dump して終了し、user 判断に escalate。
-
-### Q5 confirmation channel — B 精神（簡素化）
-LLM は proposed_op と影響 layer / scope を提示し、user の y/n 相当 reply を待ち、`y` で実行に進む。UI primitive 抽象化 record（`{confirmation_required: ...}` 等）は不要。plain text 対話に委任。
-
----
-
 ## G1: Pre-flight checks
 
 proposed_op 実行前に repository state を確認する。以下のいずれかに該当する場合、実行に進まず ask_user に降格して user に状況を提示する。
@@ -71,11 +52,11 @@ retrievability が無い op（例: `restore <file>` で worktree 変更を上書
 
 ### bypass 条件
 
-なし。Q5=B 精神に従い、自動 bypass は導入しない。
+なし。自動 bypass は導入しない。
 
 ### 二重確認条件
 
-なし。Q2=C-ii により、protected branch 等の特別な再確認も導入しない。
+なし。protected branch 等の特別な再確認・警告も導入しない。
 
 ## G4: Atomicity
 

@@ -141,7 +141,7 @@ select attribution_skill, count(*) calls
 from cc_event where attribution_skill is not null
 group by 1 order by 2 desc;
 
--- Resolve a past session by title (extract-cc-log replacement), then read its turns
+-- Resolve a past session by title, then read its turns
 select b.ts, b.role, left(b.text, 200)
 from cc_session s join cc_block b using (session_id)
 where s.title ilike '%bridge-session%' order by b.ts;

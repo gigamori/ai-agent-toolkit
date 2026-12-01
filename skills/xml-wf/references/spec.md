@@ -4,11 +4,8 @@ Defines the definition format and execution semantics for workflows that
 decompose a task into a sequence of single-responsibility steps, each executed
 as an **independent subagent** (a `claude -p` headless process).
 
-The fundamental change from v1 (the Roo-Code-era LLM-orchestrator design):
-**the orchestrator is Python (wfrun), not an LLM**. The XML is not something an
-LLM reads — Python parses it and executes it deterministically. The defensive
-constraints that filled over half of the v1 prompt (NO SKIP, no optimizing, no
-fabricating variables, …) became structurally unnecessary and were removed.
+**The orchestrator is Python (wfrun), not an LLM**. The XML is not something an
+LLM reads — Python parses it and executes it deterministically.
 An LLM is involved in exactly four places:
 
 1. **Step execution** — an independent `claude -p` subprocess per `<step>`
@@ -20,7 +17,7 @@ An LLM is involved in exactly four places:
    at a `<replan>` node (optional, one level deep)
 
 A step may declare a **role** (WHO the agent is) and an execution **mode** (HOW
-it processes; a bundled snapshot of the role-mode prompt set). Both are
+it processes; the bundled, independently maintained mode prompt set). Both are
 optional and both are injected into the step prompt by wfrun — `--agent` is
 never passed to the CLI, so what the subagent sees is exactly what the prompt
 file shows.
@@ -40,8 +37,7 @@ file shows.
 
 ## Notation rules
 
-- Identifiers and scalar settings are **attributes only** (v1's dual
-  attribute/child-element notation is gone)
+- Identifiers and scalar settings are **attributes only**
 - Only long-form blocks are child elements: `<task>` bodies, inline `<rules>`
   bodies, and the `<then>`/`<else>`/`<do>` containers
 - Variable references are `{name}` (Python identifiers). Literal braces are
@@ -64,7 +60,6 @@ file shows.
 ### `<param>` (direct child of workflow)
 
 Workflow arguments, injected at run time with `wfrun run wf.xml -p key=value`.
-Replaces v1's "external `<set>`".
 
 | Attribute | Required | Meaning |
 |---|---|---|
@@ -92,7 +87,7 @@ instruction body; `<role>` (see below) may hold an inline role definition.
 | `id` | ✔ | - | Unique identifier. Key for logs, the steps/ directory, and resume |
 | `role` | - | - | Named role: a `.claude/agents/*.md` definition (project first, then the user agents dir — `$CLAUDE_CONFIG_DIR` or `~/.claude` — `/agents/`) whose **body is injected** as the `<role>` block. At most one of `role=` or an inline `<role>` child; declaring neither runs the step role-less |
 | `mode` | - | - | Execution mode (see "Execution modes" below) |
-| `model` | - | role frontmatter | Canonical difficulty name — `haiku`/`sonnet`/`opus` only (step attribute wins over the named role's frontmatter). Bound to an actual model per runner at dispatch (see "Model resolution"); other strings pass through, and warn (`model-not-canonical`) under `--backend pi`, where the resolved name is also checked against pi's live catalog |
+| `model` | - | role frontmatter | Canonical difficulty name — `basic`/`pro`/`ultra` (step attribute wins over the named role's frontmatter). Legacy `haiku`/`sonnet`/`opus` are read as `basic`/`pro`/`ultra` and warn (`model-legacy-name`). Bound to an actual model per runner at dispatch (see "Model resolution"); other strings pass through, and warn (`model-not-canonical`) under `--backend pi`, where the resolved name is also checked against pi's live catalog |
 | `effort` | - | - | `low`…`max` (forwarded to `--effort`) |
 | `output` | - | - | Variable name that receives the result |
 | `output-type` | - | `file` | See below |
@@ -269,7 +264,7 @@ validation. Quote string variables in comparisons: `test="'{status}' == 'ok'"`
 ```
 
 - Exactly one of `test` and `ask`. The `ask` question is `{var}`-interpolated
-  and judged by **haiku** (changeable via the `ask-model` attribute) with the
+  and judged by **basic** (changeable via the `ask-model` attribute) with the
   structured output `{answer: boolean, reason: string}`. The judgment agent is
   allowed only the `Read` tool, so it can actually read file paths named in
   the question. The reason is recorded in events.jsonl
@@ -282,9 +277,9 @@ validation. Quote string variables in comparisons: `test="'{status}' == 'ok'"`
 
 ## Execution modes (`mode=`)
 
-Derived from the role-mode plugin's `prompts/modes/` (snapshot 2026-07-19 into
-`scripts/wfrun/modes/`, then **rewritten for batch workflow execution** —
-maintained independently). Setting `mode=` on a step injects the `mode:<name>`
+Derived from the role-mode plugin's `prompts/modes/` into
+`scripts/wfrun/modes/`, **rewritten for batch workflow execution** and
+maintained independently. Setting `mode=` on a step injects the `mode:<name>`
 declaration, the mode body, and the all-modes rules (`_common.md`); a
 framework header is injected for every step, mode or not.
 
@@ -362,8 +357,7 @@ Because the role body travels inside the prompt, `--agent` is never passed to
 the CLI; the named role's frontmatter `model`/`tools` are resolved by wfrun
 and passed as explicit `--model`/`--allowedTools` flags (step attributes win).
 
-**Guardrails** (the sole survivor of the v1 defensive prose; appended to every
-step):
+**Guardrails** (appended to every step):
 
 > You are an agent executing a single step within a workflow.
 > 1. If an error blocks you, do NOT self-repair and do NOT fabricate
@@ -377,9 +371,9 @@ step):
 ### Model resolution (`model_map.json`)
 
 `model=` names a **difficulty class**, not a deployment: the canonical
-vocabulary is `haiku` (mechanical extraction / formatting / simple
-transforms), `sonnet` (standard analysis and writing — the default when
-unsure), `opus` (design, diagnosis, review, replan building). Builders judge
+vocabulary is `basic` (mechanical extraction / formatting / simple
+transforms), `pro` (standard analysis and writing — the default when
+unsure), `ultra` (design, diagnosis, review, replan building). Builders judge
 against these anchor words; `scripts/wfrun/model_map.json` binds them to the
 models that actually run, **once, deterministically, at dispatch**:
 
@@ -395,10 +389,11 @@ models that actually run, **once, deterministically, at dispatch**:
   canonical names live in this table, not `cc`'s. **Which facility that is
   depends on the harness**: the table has one set of values, so a map
   hand-edited for one orchestrator's names will not resolve under another.
-  The bundled identity map avoids the problem entirely — the canonical names
-  resolve as-is on both the claude CLI and pi
+  The bundled map avoids the problem entirely — it binds the canonical names
+  to names that resolve on both the claude CLI and pi
 
-The bundled map is the identity (zero-config = current behavior). Unmapped
+The bundled map binds `basic`/`pro`/`ultra` to `haiku`/`sonnet`/`opus`
+(zero-config dispatch). Unmapped
 names pass through. Applied mappings are recorded as `model-map` events;
 a broken map file is a startup error, never silently ignored. Resume note:
 replayed steps are untouched, but steps that actually re-run resolve against
@@ -411,8 +406,7 @@ which is what retry/debug policy (next section) actually keys on — not
 string-matching `error`.
 
 1. A refused tool call listed in `permission_denials` on any result event →
-   `denied`. Checked first and independent of `is_error` (observed with
-   `is_error:false`, exit 0). Every call streams (`--output-format
+   `denied`. Checked first and independent of `is_error`. Every call streams (`--output-format
    stream-json`), and the union over all result events is read: a refusal
    inside an agent the step started in the background is listed only on the
    result of the turn that started it, never on the last one. The other
@@ -425,8 +419,7 @@ string-matching `error`.
    parsing is attempted before the exit code is consulted; only an
    unparseable stdout counts as a launch failure (`env`). Do not classify
    on the result JSON's `subtype` field — it is not a reliable
-   success/error signal (`is_error:true` has been observed together with
-   `subtype:"success"`); classify on `terminal_reason` / `api_error_status`
+   success/error signal; classify on `terminal_reason` / `api_error_status`
    instead: `terminal_reason:"api_error"` with a retry-safe HTTP status
    (429/5xx) → `transient`; with any other status (including a
    missing/unrecognized one — fail-closed) → `env`; any other
@@ -437,7 +430,7 @@ string-matching `error`.
    the line is recorded as the error reason) → `refusal`
 6. Response body opens with `DECISION:` — **or** contains, below preamble
    prose, a line-anchored `DECISION:` line whose tail parses as a complete
-   5-field payload (a measured model behaviour; a mere mention never
+   5-field payload (a mere mention never
    matches) → `decision`. **Not a failure**: a well-formed request stops
    the run for adjudication instead of entering retry/on-error (see
    "Decision requests" below); only a malformed payload fails the run
@@ -446,7 +439,7 @@ string-matching `error`.
 8. `schema` was given but no structured output came back → `behavioral`
 9. The result would pass, but some result event carries no
    `permission_denials` field → `unchecked`: the refusal check could not
-   run. Every result measured carries the field, so its absence is a CLI
+   run. Every result carries the field, so its absence is a CLI
    format change, and an empty union proves nothing
 10. A path named in `expect-file` does not exist after the response
     (checked by the executor, not `classify_result()`) → `behavioral`
@@ -501,9 +494,7 @@ repair.
 `transient` is retried (an upstream hiccup can clear on its own) but is
 *never* handed to debug even when retries are exhausted: classifying a
 transient API error as a fixable "failed" and routing it into the debug/
-recovery loop is the exact misclassification that produced a retry-storm
-incident this design responds to (a permission-denied `bash` tool call,
-misclassified as fixable, spawned dozens of child sessions per minute).
+recovery loop is the misclassification that starts a retry storm.
 
 1. **Deterministic retry**: re-run `retry` times with the identical prompt
    (absorbs transient failures), skipped for `error_class` in
@@ -515,8 +506,6 @@ misclassified as fixable, spawned dozens of child sessions per minute).
    `{action: RETRY|FAIL, reason, fix_instruction?}`
    - `RETRY`: re-run **exactly once** with the fix instruction appended to the
      original task. A second failure fails unconditionally
-   - v1's `RESOLVE` (synthesizing substitute output) was removed as a
-     fabrication risk
 3. `fail`: stop execution. The full context is saved under runs/, and **a
    human (or the xml-wf skill) fixing the cause and running `wfrun resume` is
    the primary recovery path**
@@ -716,8 +705,8 @@ requests).
 
 1. **Single responsibility**: one step = one task one agent can complete.
    Always split at boundaries where the role, mode, or rules change
-2. **Model by difficulty, canonical names only**: `haiku` for mechanical
-   steps, `sonnet` for standard analysis (and when unsure), `opus` for
+2. **Model by difficulty, canonical names only**: `basic` for mechanical
+   steps, `pro` for standard analysis (and when unsure), `ultra` for
    design/diagnosis/review-grade judgment. Never write other model ids —
    binding to actual models is `model_map.json`'s job (see Model resolution)
 3. **Role per step**: prefer a named `.claude/agents` definition when a
@@ -743,7 +732,7 @@ requests).
 
 ## Complete examples
 
-A verified minimal example is `../scripts/examples/hello.xml`; a
+A minimal example is `../scripts/examples/hello.xml`; a
 production-scale example (monthly sales analysis) is
 `../scripts/examples/monthly_sales.xml`.
 

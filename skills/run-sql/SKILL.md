@@ -34,7 +34,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/run_sql.py query --connection <name> --max-ro
 Note: statements are auto-committed — DML/DDL apply immediately and cannot be rolled back. Exceptions:
 
 - **Databricks**: AUTOCOMMIT is not applied and whether DML persists is unverified; SELECT works.
-- **DuckDB**: AUTOCOMMIT is not applied either. Against a *file* database, DDL/DML is rolled back when the connection closes unless the statement batch ends with `COMMIT;` — verified: a `CREATE TABLE` / `CREATE MACRO` run without it is gone on the next invocation. Against an *in-memory* database (`:memory:`) nothing persists by design, so `COMMIT` is irrelevant.
+- **DuckDB**: AUTOCOMMIT is not applied either. Against a *file* database, DDL/DML is rolled back when the connection closes unless the statement batch ends with `COMMIT;`. Against an *in-memory* database (`:memory:`) nothing persists by design, so `COMMIT` is irrelevant.
 
 ## Procedure
 

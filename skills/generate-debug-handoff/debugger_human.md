@@ -2,7 +2,7 @@
 
 ## Execution context
 
-This mode does not delegate to a fork; it runs inline in the main session (because multi-step approval is interactive and sequential). The approval flow below is unchanged.
+This mode does not delegate to a fork; it runs inline in the main session (because multi-step approval is interactive and sequential).
 
 ## The LLM's role
 

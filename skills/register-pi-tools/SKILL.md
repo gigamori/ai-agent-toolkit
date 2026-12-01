@@ -16,7 +16,7 @@ Always confirm both with the user before starting work:
   - `$PI_CODING_AGENT_DIR` when that variable is set and non-blank (`~` **is** expanded, the opposite of Claude Code's `CLAUDE_CONFIG_DIR`),
   - `~/.pi/agent` otherwise.
 
-  Resolve it to a single directory, never a union: a registry written anywhere else is silently never read. **Cross-harness caveat**: environment variables are not inherited across harnesses, so if you moved pi's config root, set `PI_CODING_AGENT_DIR` as an **OS user environment variable** (machine-wide) — otherwise this skill, run from Claude Code or any other harness that never saw pi's env, writes to the `~/.pi` fallback that pi no longer reads.
+  Resolve it to a single directory, never a union: a registry written anywhere else is silently never read. **Cross-harness caveat**: environment variables are not inherited across harnesses, so if you moved pi's config root, set `PI_CODING_AGENT_DIR` as an **OS user environment variable** (machine-wide) — otherwise this skill, run from Claude Code or any other harness that never saw pi's env, writes to the `~/.pi` fallback that pi does not read.
 
 ## Per-script migration loop
 

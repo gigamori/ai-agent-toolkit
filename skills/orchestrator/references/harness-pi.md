@@ -54,12 +54,10 @@ failed to load, decides nothing — a refusal is decided per call at the
 host's boundary and classified afterwards (the contract's host-result
 table). If the session has no `delegation_contract` tool, the running build
 predates the contract and cannot pin a model → `blocked`, naming the old
-build. A build that still answers in the earlier vocabulary (overall
-`allow|deny|unknown`, route states `permitted|unsupported|denied|unknown`;
-pi-extensions `ea1007a` / pi-studio `52a0444`) is read only for its native
-route state: `permitted` counts as available; any other value is treated
-as `unavailable` and quoted as that build's answer (a transitional stop, no
-worse than before). The CLI entry of any answer is ignored. A tool being
+build. A build that answers in the earlier vocabulary (overall
+`allow|deny|unknown`, route states `permitted|unsupported|denied|unknown`) is
+read only for its native route state: `permitted` counts as available; any
+other value is treated as `unavailable` and quoted as that build's answer. The CLI entry of any answer is ignored. A tool being
 present is never itself a ground, and no live agent is launched to
 discover any of this.
 
@@ -117,10 +115,7 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
   `timeout`, and waits for each child as the tool's description says; a
   turn's result is read only once its own child has ended. The children run
   concurrently when the launching call returns before its child ends, and
-  when one message's calls overlap: measured 2026-11-28 on a Pi Studio host
-  (settings revision `5fc85f3b`, a build whose call returned the finished
-  result), two calls from one message started 2 ms apart, ran their commands
-  in the same seconds, and each returned its own control line and result.
+  when one message's calls overlap.
   Each finished result's control line carries its own `run=`, `started=` and
   `returned=`; record them in the run index prose, where children that ran
   one after another show up. A host whose results cannot be told apart per
@@ -202,8 +197,7 @@ What this skill adds to the contract:
 
 - `ORCHESTRATOR_DEPTH=1` — recursion guard, layer 1. Step -1 stops on it. Pi's
   `bash` tool passes `process.env` to children (verified end-to-end).
-- `--no-skills` is layer 2. Both layers are required; an unbounded recursive Pi
-  subagent swarm has happened.
+- `--no-skills` is layer 2. Both layers are required.
 - `--model` — pass the turn's approved binding on every launch. A rejected model → the
   extractor does not run → missing status → `aborted`; the CLI had started, so
   the restart gate decides (`aborted` handling below).
@@ -314,7 +308,7 @@ route, whose `aborted` attempt has an `UNCONFIRMED` stop and ends
 never issues a judge. The moves below, including the native judge launch in
 move 4, apply to recorded CLI-route runs and to a subagent route that one day
 gains a stop observer; `issue` still takes the CLI raw stream (`--raw`), which
-the subagent route does not produce. Until both change, no judge runs here.
+the subagent route does not produce. While the subagent route has no stop observer and produces no raw stream, no judge runs here.
 
 The moves of `SKILL.md`'s restart gate on this route, after a call that
 returned `Command timed out after <N> seconds`, or one whose extractor gave no
@@ -397,7 +391,7 @@ the session path in the run index.
   (`reported_status: null`, `effective_status: "aborted"`, `file: "-"`) and
   re-run it directly as the next attempt number (Execution step 4), with the
   turn's own `timeout`. Re-issuing under the same key makes two commands name one
-  attempt (`U-COMMAND-ATTEMPT` in the adaptive audit).
+  attempt.
 
 ## `--decider=human` waiting
 
@@ -442,23 +436,16 @@ availability, not permission.
   (the CLI's node and the shell around it): their descendants, detached or
   not, and anything done outside files are not observed. That the recorded
   node is the process doing the work is unverified on a real host.
-- Builds that publish native `available|unavailable` with a reason
-  (pi-extensions `ea497f6`, pi-studio `00bcd6a`) carried one live run in a
-  taskflow-enabled session (a `tool_call` handler loaded): observe
-  `available`, resolve, approval, pinned launch, evidence with approved =
-  dispatched = reported, a completed turn, and a ledger that validated and
-  audited. One run of one survey turn; recovery, decision and parallel paths
-  were not exercised live. Older builds (pi-extensions `ea1007a`, `fd9a789`;
-  pi-studio `52a0444`) still compute a permission state that reads `unknown`
-  under any `tool_call` handler; Route selection reads them as stated
+- Recovery, decision and parallel paths of the subagent route are not
+  exercised live. A build that answers in the earlier vocabulary reads
+  `unknown` under any `tool_call` handler; Route selection reads it as stated
   there, and a run in such a session stops before delegating. Further
   published limits to carry into any claim: the
   launch-time payload guard holds only for providers honoring the before-send
   payload callback (not a universal transport boundary), and the unpinned
   legacy model path still expands aliases/prefixes — v2 runs never use it,
   since the binding must be pinned.
-- From pi-extensions `c647291` a taskflow child (`child-ledger` mode) runs
-  taskflow's project-notes scan denial too; on older builds that denial does
-  not reach the child. The denial judges the `grep` tool only: a scan through
+- A taskflow child (`child-ledger` mode) runs taskflow's project-notes scan
+  denial too. The denial judges the `grep` tool only: a scan through
   `bash` or `find`/`read` is not judged, in the parent or the child, so it does
   not make a project-notes scan impossible in a child.

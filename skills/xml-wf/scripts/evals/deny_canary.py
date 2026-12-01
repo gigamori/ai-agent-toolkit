@@ -7,7 +7,7 @@ and the wrapper that `dispatch` launches,
 lines (run-llm, `ccdeny`). Either can move under a Claude Code upgrade
 without any unit test noticing -- their fixtures are fixed. This harness
 launches real `claude -p` children and checks that each measured shape still
-classifies as it did (docs/dev/test-constraints.md, 2026-09-26).
+classifies as it did (docs/dev/test-constraints.md).
 
 Usage, after every Claude Code upgrade:
     uv run python evals/deny_canary.py [--model NAME]

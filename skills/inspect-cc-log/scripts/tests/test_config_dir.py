@@ -2,16 +2,15 @@
 
 Run: uv run --with duckdb python -m unittest discover -s tests -v
 
-Covers the skills half of
-`_projects/llm-wiki/project-notes/specs/cc-config-dir-skills.md`:
-  - C4: the loader rewrites views.sql's anchor glob, and ONLY when the env var
+Covers:
+  - the loader rewrites views.sql's anchor glob, and ONLY when the env var
     is set (unset => byte-identical SQL => zero behaviour change);
-  - A-D3': universes holding no logs are filtered out first, because a glob that
+  - universes holding no logs are filtered out first, because a glob that
     matches nothing aborts CREATE VIEW in DuckDB;
-  - AC-A5: views.sql keeps the anchor literal, exactly once.
+  - views.sql keeps the anchor literal, exactly once.
 
 Also here (same hermetic subprocess harness, not env-dir related): the UTF-8
-stdout regression test for the 2026-07-30 cp932 corruption.
+stdout test for cp932 console codepages.
 
 Hermetic: the end-to-end cases spawn query.py with HOME *and* USERPROFILE
 redirected to a tmp dir, so the real ~/.claude is never read. USERPROFILE is the
@@ -100,7 +99,7 @@ class GlobRewriteTest(unittest.TestCase):
         self.assertNotIn("~/.claude", out)
 
     def test_glob_metacharacters_in_the_env_path_are_escaped(self):
-        """F1: `[`/`]` (legal in Windows dir names) must be class-escaped, or the
+        """`[`/`]` (legal in Windows dir names) must be class-escaped, or the
         existence filter (pathlib, root literal) and DuckDB's glob diverge and
         CREATE VIEW aborts."""
         cfg = self.tmp / "cfg [test]"
@@ -137,7 +136,7 @@ class GlobRewriteTest(unittest.TestCase):
 
 
 class AnchorContractTest(unittest.TestCase):
-    """AC-A5: the literal-replace contract the rewrite depends on."""
+    """The literal-replace contract the rewrite depends on."""
 
     def test_views_sql_holds_the_anchor_exactly_once(self):
         sql = (_SCRIPTS / "views.sql").read_text(encoding="utf-8")
@@ -183,7 +182,7 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual([r[0] for r in out["rows"]], ["sid-def", "sid-env"])
 
     def test_env_universe_alone_still_loads_the_views(self):
-        """Without the A-D3' filter this died with IOException at CREATE VIEW."""
+        """Without the empty-universe filter, CREATE VIEW dies with IOException."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             home, cfg = tmp / "home", tmp / "cfg"
@@ -194,7 +193,7 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual([r[0] for r in out["rows"]], ["sid-env"])
 
     def test_bracketed_config_dir_reads_end_to_end(self):
-        """F1 end to end: a `[`/`]` config-dir path loads and reads via DuckDB."""
+        """A `[`/`]` config-dir path loads and reads via DuckDB end to end."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             home, cfg = tmp / "home", tmp / "cfg [test]"
@@ -228,8 +227,7 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(len(out["rows"]), 1)
 
     def test_non_ascii_content_survives_as_utf8_bytes(self):
-        """Regression for the 2026-07-30 cp932 corruption: query.py's stdout
-        must be UTF-8 bytes regardless of the parent process' console
+        """query.py's stdout must be UTF-8 bytes regardless of the parent process' console
         codepage. Checked at the raw byte level -- `text=True` would decode
         with this test's own locale, laundering the very corruption being
         guarded against."""
@@ -247,8 +245,8 @@ class EndToEndTest(unittest.TestCase):
             env = {k: v for k, v in os.environ.items()
                    if k not in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
                                 "CLAUDE_CONFIG_DIR",
-                                # These would force UTF-8 stdout on their own
-                                # (measured), masking removal of the script's
+                                # These force UTF-8 stdout on their own,
+                                # masking removal of the script's
                                 # reconfigure -- scrub them so the fix alone
                                 # carries the test.
                                 "PYTHONIOENCODING", "PYTHONUTF8")}

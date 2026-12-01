@@ -75,7 +75,7 @@ def _lint_pi_models(wf: model.Workflow, steps, backend: str) -> list[Finding]:
             # bypass model_map.json -- lint()'s backend-agnostic
             # model-legacy-name check already covers it with an accurate
             # message, and this warning's "it bypasses model_map.json" would
-            # be false for a name the D4 alias resolves.
+            # be false for a name the legacy alias resolves.
             if (step.model not in modelmap.CANONICAL_MODELS
                     and step.model not in modelmap.LEGACY_ALIASES):
                 findings.append(Finding(
@@ -185,11 +185,11 @@ def lint(wf: model.Workflow, base_dir: str | Path = ".",
                 f"(available: {', '.join(modes.available_modes())})")
 
     # --- decider ---------------------------------------------------------------
-    # `decider="llm"` is implemented (§15) and valid XML under run-cc and
-    # run-llm, so lint only checks the vocabulary. The backend that cannot
-    # support it refuses at startup instead: adjudication runs on the claude
-    # CLI whichever backend executes the steps, so pi_cli.pi_compat_errors
-    # rejects it there, beside the schema= / on-error="debug" fail-fasts it
+    # `decider="llm"` is valid XML under run-cc and run-llm, so lint only
+    # checks the vocabulary. The backend that cannot support it refuses at
+    # startup instead: adjudication runs on the
+    # claude CLI whichever backend executes the steps, so
+    # pi_cli.pi_compat_errors rejects it there, beside the schema= / on-error="debug" fail-fasts it
     # shares a cause with (§4, §15.8).
     valid_deciders = "/".join(model.DECIDER_VALUES)
     if wf.decider is not None and wf.decider not in model.DECIDER_VALUES:
@@ -216,7 +216,7 @@ def lint(wf: model.Workflow, base_dir: str | Path = ".",
         if step.on_error == "ignore":
             warn("on-error-ignore",
                  f"step '{step.id}': failures will be silently ignored")
-        # D4 migration layer, model= only -- never decider_model (a raw model
+        # Legacy-name alias, model= only -- never decider_model (a raw model
         # id there, e.g. "opus", is meant to reach the runner literally).
         # Backend-agnostic on purpose: model-not-canonical above only checks
         # under backend="pi", but a legacy name reaches the alias on every

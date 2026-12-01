@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # deny_scan.sh — mechanical permission-denial check for one finished turn.
 #
-# Why this exists (reliability-spec.md §8.1 defect 4): the reply contract
-# makes any permission denial `blocked`, but the status line is the turn's
-# self-report — a real run returned `ok` after judging its denied `rm -f`
-# inessential. The denial *is* machine-visible: the subagent transcript
+# The reply contract makes any permission denial `blocked`, but the status
+# line is the turn's self-report. The denial *is* machine-visible: the subagent transcript
 # records it as a tool_result with `"is_error":true` and, on the same line, a
 # `"toolDenialKind"` field; transcripts older than that field carry only a
-# stable phrase (first measured on the incident transcript: "Permission for
-# this action was denied by the Claude Code auto mode classifier"). This
+# stable phrase ("Permission for this action was denied by the Claude Code
+# auto mode classifier"). This
 # script greps for both, so the orchestrator can override a self-reported
 # `ok` with `blocked` on evidence instead of trust.
 #
@@ -32,18 +30,16 @@
 #                  in the run index, do not silently treat it as CLEAN)
 #
 # --out <file> writes the same verdict to <file> as its first line, followed
-# by the description, the transcript scanned and the scan time. A verdict
-# that exists only on stdout is lost whenever the harness drops the tool
-# result from the session log: 13 calls in one run (2026-09-17) left no
-# result there, and nothing showed what they had printed. A failed write is
+# by the description, the transcript scanned and the scan time. The harness can
+# drop the tool result from the session log, so a verdict printed only on
+# stdout can be lost. A failed write is
 # reported on stderr and changes neither the verdict nor the exit code.
 #
 # Resolution reuses the watchdog's key: the delegation call's description,
 # matched verbatim against agent-*.meta.json of the calling session only —
 # the one CLAUDE_CODE_SESSION_ID names, which Claude Code sets in its Bash
 # tool (the Step -1 probe in SKILL.md reads it). Descriptions repeat across
-# sessions (287 distinct values did on this machine, measured 2026-09-23),
-# so a machine-wide search can take another run's turn for this one. With
+# sessions, so a machine-wide search can take another run's turn for this one. With
 # the variable empty or unset the search is machine-wide again, which is how
 # a transcript of another session is scanned on purpose (the canary). Within
 # one session descriptions are unique per delegation by contract (SKILL.md);
@@ -54,46 +50,30 @@ set -u
 # Denial patterns, matched as FIXED STRINGS (grep -F) and only on lines that
 # also carry "is_error":true. That guard does not exclude program output: a
 # failing Bash command's stdout is written to an "is_error":true line too, so
-# a turn that greps or diffs a file containing these phrases trips the scan
-# (measured 2026-09-23: one such line on this machine, a `diff` of this
-# script). The structural field below cannot be tripped that way.
+# a turn that greps or diffs a file containing these phrases trips the scan.
+# The structural field below cannot be tripped that way.
 #
 # Every entry here must be MEASURED on a real transcript, never guessed: a
 # pattern that matches nothing is indistinguishable from a run with no denial,
 # and this script fails open. Keep superseded phrases rather than replacing
 # them — old logs stay scannable and a reverted wording still trips the scan.
 #
-#   1. Auto-mode classifier wording, measured on the defect-4 incident
-#      transcript.
-#   2. Manual-deny wording; UNVERIFIED against a real manual deny in this
-#      repo's logs so far.
-#   3. Current template family, measured 2026-08-12 on two independent
-#      transcripts from the decision-point E2E (both real Bash denials that
-#      patterns 1-2 missed entirely — see the drift note below). The two
-#      observed texts were
+#   1. Auto-mode classifier wording.
+#   2. Manual-deny wording; UNVERIFIED against a real manual deny.
+#   3. Current template family. The texts take the forms
 #        "Error: Permission to use Bash has been denied. IMPORTANT: ..."
 #        "Error: Permission to use Bash with command hostname has been denied."
 #      so the tool name and an optional " with command <cmd>" clause both vary.
 #      The pattern is therefore the invariant prefix, deliberately stopping
 #      before the tool name so an Edit/Write/WebFetch denial trips it too. It
-#      is NOT narrowed to Bash: this repo has only ever measured Bash denials,
-#      and over-fitting to that sample is how patterns 1-2 went stale.
-#   4. Permission-rule wording for a file access, measured 2026-11-06 on a
-#      real child transcript from Claude Code 2.1.318 (`claude -p`, a
-#      `permissions.deny` rule on Read): the tool_result carries
+#      is NOT narrowed to Bash.
+#   4. Permission-rule wording for a file access: the tool_result carries
 #        "<tool_use_error>File is in a directory that is denied by your
 #        permission settings.</tool_use_error>" with "is_error":true and no
-#      "toolDenialKind" field, so patterns 1-3 and the field all missed it.
-#      Only this Read wording is measured; other tools' wording is not.
+#      "toolDenialKind" field, so patterns 1-3 and the field do not match it.
 #
-# DRIFT INCIDENT 2026-08-12: patterns 1-2 detected nothing on either of the
-# two denials above while `"is_error":true` still matched, i.e. only the
-# phrasing moved. Both turns happened to self-report `blocked` honestly, so
-# nothing was misclassified — but the machine backstop that exists precisely
-# for a turn that does NOT self-report was inert. `deny_scan_test.sh` stayed
-# green throughout, because fixed fixtures cannot notice the real format
-# changing underneath them. That is why the canary in harness-cc.md is a
-# manual step, and why it is worth running.
+# `deny_scan_test.sh` runs on fixed fixtures, so it cannot notice the real
+# format changing; the canary in harness-cc.md is the manual check.
 PATTERNS=(
   'Permission for this action was denied'
   "The user doesn't want to proceed"
@@ -108,15 +88,9 @@ PATTERNS=(
 # primary key; the PATTERNS above remain for transcripts written before the
 # field existed. Observed shapes and dates: docs/dev/test-constraints.md.
 #
-# DRIFT INCIDENT 2026-09-22: a PreToolUse hook refused a Grep in three turns
-# of one run with its own reason text, which no pattern matched. All three
-# scanned CLEAN; two of those turns had self-reported `ok`, and the run went
-# on past both. A phrase list cannot know a hook's wording in advance; the
-# field does not depend on wording at all.
-#
 # Every kind counts, `cancelled` (the call was interrupted) and
 # `automode-unavailable` (the classifier could not be reached) included:
-# each is a call the turn asked for that did not run (ruled 2026-09-25).
+# each is a call the turn asked for that did not run.
 DENIAL_FIELD='"toolDenialKind":"'
 
 PROJECT_ROOT="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
@@ -186,9 +160,7 @@ candidate_metas() {
   find "$PROJECT_ROOT" -maxdepth 4 -name 'agent-*.meta.json' -print0 2>/dev/null
 }
 
-# One grep over the whole candidate set, not one per file. The per-file loop
-# spawned a grep for every meta.json on the machine — 4793 of them at ~15.6 ms
-# each, ~73 s per call (measured 2026-09-23); the find alone takes 0.4 s.
+# One grep over the whole candidate set, not one per file.
 # Only matching files reach the loop, so mtime_of runs once per match.
 needle="\"description\":\"$DESC\""
 transcript=""
@@ -217,9 +189,7 @@ fi
 
 # Every agent the turn started, at any depth, is scanned with it: a denial in
 # an agent the turn delegated to is still a refused call of the turn's work,
-# and the turn's own transcript shows only that agent's final reply (measured
-# 2026-09-25: one denial of 279 orchestrated turns sat in such an agent and
-# scanned CLEAN). A child names its parent in its meta.json one of two ways:
+# and the turn's own transcript shows only that agent's final reply. A child names its parent in its meta.json one of two ways:
 # `toolUseId`, the id of the Agent call that started it, or `parentAgentId`,
 # the parent's agent id, which is all a child forked by a Skill carries.
 AGENT_DIR="$(dirname "$transcript")"

@@ -28,7 +28,7 @@ import duckdb
 
 # CC logs contain non-ASCII (JP titles/prompts, em-dashes, ...). Force UTF-8
 # stdout/stderr so redirected output isn't re-encoded to the legacy console
-# codepage (cp932 corruption measured 2026-07-30 on JA Windows).
+# codepage (e.g. cp932 on JA Windows).
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
@@ -41,13 +41,12 @@ VIEWS_SQL = Path(__file__).resolve().parent / "views.sql"
 # Duplicated on purpose: these skill scripts are self-contained (`uv run` with
 # PEP 723 deps, no shared package). The same logic lives in
 # `plugins/llm-wiki/llmwiki/ingest/cc_paths.py` for the vendored copy of
-# views.sql, and in `skills/revert/scripts/revert_cc_log_extract.py`. Design:
-# `_projects/llm-wiki/project-notes/specs/cc-config-dir-skills.md`.
+# views.sql, and in `skills/revert/scripts/revert_cc_log_extract.py`.
 #
-# Semantics replicate Claude Code's own handling of the value (verified on
-# Windows, 2026-07-28): it is LITERAL — no `~`-expansion, no env-var expansion —
-# and a relative value resolves against the process cwd. Only the built-in
-# default `~/.claude` is expanduser'd. Readers scan the union of both universes,
+# Semantics replicate Claude Code's own handling of the value: it is LITERAL —
+# no `~`-expansion, no env-var expansion — and a relative value resolves
+# against the process cwd. Only the built-in default `~/.claude` is
+# expanduser'd. Readers scan the union of both universes,
 # env first.
 _CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 _DEFAULT_PROJECTS_GLOB = "~/.claude/projects/**/*.jsonl"
@@ -65,7 +64,7 @@ def _escape_glob_dir(dir_path: str) -> str:
     DuckDB treats the whole injected string as a glob, while `_has_logs` treats
     the root literally — a `[`/`]` in the config-dir path (legal on Windows)
     would pass the filter yet match nothing and abort CREATE VIEW. A character
-    class (`[` -> `[[]`) makes DuckDB match literally (probed 2026-07-29).
+    class (`[` -> `[[]`) makes DuckDB match literally.
     """
     return "".join("[" + ch + "]" if ch in "[]*?" else ch for ch in dir_path)
 

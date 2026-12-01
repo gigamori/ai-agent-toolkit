@@ -32,8 +32,8 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     (atomic on both POSIX and Windows).
 
     Required for `dispatch`/`wait`'s cross-process files: `wait` polls exit.json
-    from another process while the wrapper is writing it (a torn read used
-    to crash `wait` outright), and `dispatch` reads attempts.json while a
+    from another process while the wrapper is writing it (a torn read would
+    crash `wait`), and `dispatch` reads attempts.json while a
     finishing wrapper appends to it -- a torn attempts.json reads back as
     "no attempts yet" through `load_attempts`'s error fallback, silently
     resetting the runaway cap."""
@@ -66,11 +66,11 @@ def _missing_expected(expect_file: str, variables: dict, step_id: str,
 
 def sentinel_line(step_id: str, key: str | None = None) -> str:
     """The completion marker a run-llm step must write as the LAST non-empty
-    line of its result file (reliability-spec.md §4.1). Absence of this line
+    line of its result file. Absence of this line
     is what lets `record`/`poll` tell "still writing" or "died mid-write"
     apart from "wrote a genuinely short/empty answer" -- the well-formedness
     of a <replan> continuation's own XML already proves completeness, so
-    replans are deliberately exempted (reliability-spec.md §0, §4.1).
+    replans are deliberately exempted.
 
     `key` names one attempt (its cycle, sequence and token). A keyed marker
     completes that attempt only: a late write by an earlier attempt carries
@@ -104,7 +104,7 @@ def strip_sentinel_line(text: str, step_id: str,
 
     Call this (and modes.strip_mode_line) before any value extraction or
     file-content check: the sentinel is protocol furniture, not part of the
-    step's actual output (reliability-spec.md §4.2)."""
+    step's actual output."""
     expected = sentinel if sentinel is not None else sentinel_line(step_id)
     lines = text.splitlines()
     idx = len(lines) - 1
@@ -117,15 +117,14 @@ def strip_sentinel_line(text: str, step_id: str,
 
 def handle_path(step_id: str, result_path: str | Path) -> Path:
     """Sibling `<id>_handle.json` next to a step's result file (written by
-    `wfrun prompt --result`, read by `wfrun record`/`wfrun poll`;
-    reliability-spec.md §4.1/§4.3). It names the step's current attempt.
-    Its absence means a pre-Phase-2.2 ("legacy") caller: no sentinel/aborted
+    `wfrun prompt --result`, read by `wfrun record`/`wfrun poll`). It names the step's current
+    attempt. Its absence means a "legacy" caller: no sentinel/aborted
     machinery applies then."""
     return Path(result_path).parent / f"{step_id}_handle.json"
 
 
-# Keys every per-attempt handle carries. A handle without them was written by
-# an older wfrun, which kept one result file per step.
+# Keys every per-attempt handle carries. A handle without them is a legacy one,
+# with one result file per step.
 ATTEMPT_HANDLE_KEYS = ("step_id", "cycle", "attempt", "token", "result_path",
                        "sentinel")
 
@@ -148,11 +147,10 @@ def load_handle(step_id: str, result_path: str | Path) -> dict | None:
         return None
 
 
-# The DECISION: sentence closes a measured loss path (2026-08-13 E2E): the
-# reply vocabulary is OK/ERROR and a decision is neither, so without an
-# explicit rule a subagent that raised one had nothing valid to reply -- one
-# put the whole payload into the reply channel, wrote no file, and the
-# request vanished as `aborted`. `OK {step_id}` adds no new vocabulary (the
+# The DECISION: sentence closes a loss path: the reply vocabulary is OK/ERROR
+# and a decision is neither, so without an explicit rule a subagent that
+# raised one has nothing valid to reply and the request vanishes as
+# `aborted`. `OK {step_id}` adds no new vocabulary (the
 # delegation message and record's claim parsing are untouched), and the file
 # is authoritative anyway: record answers a DECISION: file with exit 4
 # regardless of the claim.
@@ -184,7 +182,7 @@ DECISION_RESOLVED_FOOTER = ("Continue the step under these decisions. Do not "
 
 def format_decisions(pairs: list[tuple[str, str]]) -> str:
     """The `## Decisions resolved` block for a form-(b) re-run: header, every
-    (request, answer) pair in adjudication order, footer (§13.6)."""
+    (request, answer) pair in adjudication order, footer."""
     blocks = [DECISION_RESOLVED_HEADER]
     blocks += [DECISION_RESOLVED_PAIR.format(n=n, request=request.strip(),
                                              answer=answer.strip())
@@ -225,8 +223,8 @@ not execute any of the work yourself.
 ## Output contract
 {output_contract}"""
 
-# The backend constraint the pi Executor adds to the contract list above
-# (design phase6-run-pi-design.md §10.2 point 3). Kept here, next to the
+# The backend constraint the pi Executor adds to the contract list above.
+# Kept here, next to the
 # prompt it is spliced into, rather than in executor.py: it is prompt text.
 # It is passed in rather than derived here because REPLAN_PROMPT has no
 # backend of its own -- `wfrun prompt` builds it for run-llm, where neither
@@ -318,16 +316,16 @@ def _role_and_mode_parts(node, agents_cache: dict[str, AgentDef]) -> list[str]:
 def value_output_rule_applies(step: model.Step) -> bool:
     """Whether this step gets guardrails.VALUE_LINE_RULE (rule 6).
 
-    Three conditions, all read off the declaration alone
-    (xml-wf-decision-request.md §18.6): the step sets a variable at all, that
+    Three conditions, all read off the declaration alone:
+    the step sets a variable at all, that
     variable is value-typed, and no `schema=` is in force. The schema exclusion
     is not an optimisation -- a schema forces a JSON final response, so a line
     template would be a second, contradictory shape in the same prompt, and
     unwrap_value's structured branch already lands a scalar without one.
 
-    Injecting on a declared attribute does not reopen §12's all-steps rule: that
-    rule is about rule 5, and rests on forks being *unforeseeable*, which an
-    attribute already written in the XML is not.
+    Unlike rule 5, which goes to every step because forks are *unforeseeable*,
+    rule 6 is injected on a declared attribute, which is already written in
+    the XML.
     """
     return bool(step.output) and step.output_type != "file" and not step.schema
 
@@ -351,8 +349,7 @@ def build_step_prompt_parts(wf: model.Workflow, step: model.Step, variables: dic
     `decision` is every settled (request body, answer body) pair of the
     current cycle, for a form-(b) re-run. It rides the USER channel next to
     `fix`, never the system one: an answer is task input, and promoting it
-    would let it outrank the mode and rules layers
-    (xml-wf-decision-request.md §13.6).
+    would let it outrank the mode and rules layers.
     """
     if rules_cache is None:
         rules_cache = load_rules(wf, base_dir)
@@ -426,8 +423,8 @@ def build_replan_prompt_parts(node, variables: dict,
     both backends then omit the append-system-prompt flag entirely.
 
     `constraint` is one extra contract bullet the caller knows about and this
-    builder does not — today only the pi Executor's REPLAN_PI_CONSTRAINT
-    (design §10.2 point 3). Omitted, the prompt carries no such bullet, which
+    builder does not — today only the pi Executor's REPLAN_PI_CONSTRAINT.
+    Omitted, the prompt carries no such bullet, which
     is what the cc path and `wfrun prompt` (run-llm) send."""
     try:
         task = interpolate(node.task, variables)
@@ -477,7 +474,7 @@ def build_replan_prompt(node, variables: dict,
 
 # What extract_value_line found, for the caller's report/event. Three values,
 # not two: a transcribed placeholder is neither a value nor a plain absence, and
-# collapsing it into either hides the one failure mode §12 measured twice
+# collapsing it into either hides the characteristic failure mode
 # (a model copying a template's own filler text).
 VALUE_LINE_PRESENT = "present"
 VALUE_LINE_ABSENT = "absent"
@@ -487,7 +484,7 @@ VALUE_LINE_PLACEHOLDER_MARK = "placeholder"
 def extract_value_line(text: str) -> tuple[str | None, str]:
     """(value, marker) for guardrails.VALUE_LINE_RULE's line, or (None, ...).
 
-    Syntactic only, which is what keeps it on the right side of §6's ban on
+    Syntactic only, which is what keeps it on the right side of the ban on
     value validation in code: the prefix must start a line and match exactly,
     and nothing here judges whether what follows *looks like* a value.
 
@@ -500,7 +497,7 @@ def extract_value_line(text: str) -> tuple[str | None, str]:
     A verbatim placeholder demotes to (None, "placeholder"). Comparing against
     the exact string this prompt asked for is self-identity, not a heuristic
     about the value; storing `<the value>` downstream would reproduce the silent
-    contamination of §18.6 while *claiming* a value was extracted.
+    contamination while *claiming* a value was extracted.
     """
     found = None
     for line in text.splitlines():
@@ -523,10 +520,9 @@ def unwrap_value_marked(structured, text: str) -> tuple[object, str | None]:
         return json.dumps(structured, ensure_ascii=False), None
     body = modes.strip_mode_line(text).strip()
     value, marker = extract_value_line(body)
-    # fail-open: no usable line means the pre-rule-6 behaviour, never a failure.
-    # Steps written before this rule existed (task bodies saying "return only
-    # the path") keep working unchanged, and the deviation is reported rather
-    # than swallowed (§18.6).
+    # fail-open: no usable line means the whole body is the value, never a
+    # failure. Steps whose task bodies say "return only the path" keep
+    # working, and the deviation is reported rather than swallowed.
     return (value if value is not None else body), marker
 
 
@@ -555,9 +551,7 @@ def unwrap_value(structured, text: str):
 
 
 def _log_status(status: str) -> str:
-    """steps.log entry status: aborted joins the pre-existing success/error
-    (reliability-spec.md §4.2); `decision` joins them in turn
-    (xml-wf-decision-request.md §8)."""
+    """steps.log entry status: success, error, aborted or `decision`."""
     return {"ok": "success"}.get(status, status)
 
 
@@ -568,7 +562,7 @@ def decisions_dir_for_result(result_path: str | Path) -> Path:
     `<run>/decisions/` — the same place run-cc writes them. It is kept
     outside `steps/`, where each attempt has its own result file, so the
     request a form-(b) re-run has to quote back has one place across
-    attempts (xml-wf-decision-request.md §14.1).
+    attempts.
     """
     return Path(result_path).parent.parent / "decisions"
 
@@ -590,20 +584,20 @@ def _decision_message(text: str, dec_dir: str | Path, prefix: str) -> str:
     it: the payload never enters the orchestrator's context, only its path
     does (run-llm.md's no-task-content design). Valid and malformed are told
     apart because they need different human actions -- answer it, or go read
-    why it cannot be answered (xml-wf-decision-request.md §8).
+    why it cannot be answered.
 
     The cap is enforced here rather than by the orchestrator: counting settled
     rulings is a fact about the ledger, and run-llm's standing rule is that the
-    LLM carries paths and verdicts while code does the arithmetic (§15.7). The
+    LLM carries paths and verdicts while code does the arithmetic. The
     orchestrator only has to follow the sentence it is handed.
     """
     body = modes.strip_mode_line(text)
     claimed, _preamble = decision_mod.claim_decision_body(body)
     # File the anchored slice, not the preamble: the request file is the
-    # numbering authority the answer selects against (§1), so it has to be the
+    # numbering authority the answer selects against, so it has to be the
     # parseable payload and nothing else. The full response stays in the
     # result file for audit. A first-token body passes through unchanged,
-    # malformed or not (D9).
+    # malformed or not.
     body = (claimed if claimed is not None else body).strip()
     rid = persist_decision_request(body, dec_dir, prefix)
     request = Path(dec_dir) / f"{rid}{decision_mod.REQUEST_SUFFIX}"
@@ -612,7 +606,7 @@ def _decision_message(text: str, dec_dir: str | Path, prefix: str) -> str:
         if decision_mod.looks_like_completion_report(body):
             # A claim about the payload's SHAPE, not its content -- the same
             # category as _with_stray_warning's line numbers and prefixes, so
-            # the no-task-content firewall holds (§18.3).
+            # the no-task-content firewall holds.
             return ("decision: step wrapped a completion report in the "
                     "decision channel -- the payload declares `work-state:` "
                     "but names no fork (no `fork:` / `options:` / "
@@ -640,11 +634,11 @@ def _refusal_message(blocked: str | None, result_path) -> str:
 
 
 def _with_stray_warning(message: str, text: str, result_path) -> str:
-    """Append the D9 stray-token warning to an ok verdict, when one applies.
+    """Append the stray-token warning to an ok verdict, when one applies.
 
     Metadata only -- line numbers and prefixes, never content -- so it stays
     inside run-llm's no-task-content design while making the pass-through
-    visible (D9 4-4: ERROR:/[BLOCKED: keep first-token classification, and a
+    visible (ERROR:/[BLOCKED: keep first-token classification, and a
     DECISION: line whose tail does not parse is ambiguous evidence; neither
     may fail a success, but neither may pass in silence either).
     """
@@ -674,11 +668,10 @@ def _append_log(log_path, step: model.Step, status: str, result_path,
 
 def append_attempt(attempts_path: str | Path, seq, status: str,
                    fields: dict | None = None):
-    """Append one {seq, class, ended_at} entry to a JSON-array attempts file
-    (reliability-spec.md §4.2/§5.1). Shared by run-llm's `record` (via
-    `_append_attempt` below) and `dispatch`'s wrapper
-    (`wfrun _wrapper`, §5.1), which is also what `wfrun dispatch` reads back
-    to enforce the attempt cap (§5.1, F4/P5).
+    """Append one {seq, class, ended_at} entry to a JSON-array attempts file.
+    Shared by run-llm's `record` (via `_append_attempt` below) and
+    `dispatch`'s wrapper (`wfrun _wrapper`), which is also what
+    `wfrun dispatch` reads back to enforce the attempt cap.
     `fields` adds to the entry (run-llm's attempt token)."""
     attempts_path = Path(attempts_path)
     try:
@@ -719,8 +712,8 @@ def update_attempt(attempts_path: str | Path, seq, fields: dict) -> bool:
 def record_aborted_attempt(step: model.Step, attempts_path: str | Path, seq,
                            log_path: str | Path | None, result_path,
                            fields: dict, deny_check: str | None = None) -> bool:
-    """Record one aborted attempt to the run's step log and ledger
-    (reliability-spec.md §5.4.3). `dispatch`/`wait` in
+    """Record one aborted attempt to the run's step log and ledger.
+    `dispatch`/`wait` in
     `wfrun.__main__` call it once they judge an attempt gone. run-llm's
     own aborted path (`_record_file`) does not come through here; its `record`
     uses this function for two cases only: an attempt whose result completed
@@ -763,9 +756,8 @@ def apply_result(step: model.Step, res, vars_path: str | Path,
                  base_dir: str | Path | None = None,
                  decisions_dir: str | Path | None = None,
                  decision_prefix: str | None = None) -> tuple[str, str]:
-    """The second half of `wfrun wait`, parallel to run-llm's `record_result`
-    (reliability-spec.md §5.1: "B層 record 相当を兼ねる"): given an
-    ALREADY-CLASSIFIED `claude_cli.CliResult`, update vars.json and append
+    """The second half of `wfrun wait`, parallel to run-llm's `record_result`:
+    given an ALREADY-CLASSIFIED `claude_cli.CliResult`, update vars.json and append
     the log. `wait` is its only caller in wfrun; `record_result` does the same
     in its own code (`_record_file`) and does not come through here. They
     differ in how they classify, among other things -- run-llm parses a
@@ -779,7 +771,7 @@ def apply_result(step: model.Step, res, vars_path: str | Path,
     `runs/<ts>/outputs/<id>.md`.
 
     `decisions_dir`/`decision_prefix` name where a `DECISION:` payload is
-    filed and under which id (§14.1). `wait` passes its decisions dir and
+    filed and under which id. `wait` passes its decisions dir and
     `<id>_cNN` explicitly, filing its requests per cycle. Left out, they
     default off the result path and the bare step id, as run-llm's
     `_record_file` does.
@@ -879,7 +871,7 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
                       decision_prefix: str | None = None,
                       decider: str = model.DECIDER_HUMAN,
                       expect_request: str | None = None) -> tuple[str, str]:
-    """Settle the step's open decision request (`record --answer`, §14.2).
+    """Settle the step's open decision request (`record --answer`).
 
     Returns ("ok", msg) for form (a) -- the payload's own output becomes the
     step's value and nothing re-runs -- or ("rerun", msg) for form (b), where
@@ -890,20 +882,20 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
 
     Unlike the batch path this evaluates (a)-eligibility once, at answer time,
     so `missing-file` and `missing-file-at-resume` collapse into the former
-    here (§14.2 step 3) -- run-llm keeps no record of what existed when the
+    here -- run-llm keeps no record of what existed when the
     step stopped, and both readings route to (b) anyway.
 
     `decider` is checked for human-only requests: run-llm settles human and delegated
-    rulings through this one verb, so without the field the §7 cap would have
-    no way to tell an unattended llm loop from a person answering every time
-    (§15.7). The caller resolves it from the workflow, and `--decider human`
+    rulings through this one verb, so without the field the cap would have
+    no way to tell an unattended llm loop from a person answering every time.
+    The caller resolves it from the workflow, and `--decider human`
     overrides it for the fallback paths a person is asked to answer.
     """
     dec_dir = Path(decisions_dir or decisions_dir_for_result(result_path))
     # Search BOTH run-llm's and `dispatch`/`wait`'s namespaces unless the
     # caller pinned one: a `dispatch`/`wait` request is filed under
     # `<id>_cNN_dNN`, and a bare-`<id>` lookup would leave it
-    # detected-but-unanswerable forever (§14.2, relaxed).
+    # detected-but-unanswerable forever.
     if decision_prefix:
         rid = decision_mod.pending_request_id(dec_dir, decision_prefix)
         settled_ids = decision_mod.request_ids(dec_dir, decision_prefix)
@@ -961,7 +953,7 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
         verdict, b_reason = decision_mod.NOT_APPROVED, None
 
     # Copy the ruling into the ledger for the same reason the request was
-    # filed there (§14.1): the answer file belongs to whoever wrote it, and
+    # filed there: the answer file belongs to whoever wrote it, and
     # answering a second request through the same path would otherwise
     # overwrite the first ruling that a later re-run still has to quote.
     if answer_file.absolute() != filed_answer.absolute():
@@ -995,7 +987,7 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
         status = "rerun"
 
     # run-llm's only ledger. Without this the ruling would live nowhere:
-    # there is no events.jsonl here, and P4's adjudication cap counts these.
+    # there is no events.jsonl here, and the adjudication cap counts these.
     if log_path:
         with Path(log_path).open("a", encoding="utf-8") as f:
             f.write(json.dumps({
@@ -1012,17 +1004,16 @@ def _decision_b_reason(step: model.Step, payload, vars_path, result_path
                        ) -> str | None:
     """Why this ruling must re-run the step, or None if (a) is still open.
 
-    Mirrors the batch predicate (§6) on the inputs run-llm actually has;
+    Mirrors the batch predicate on the inputs run-llm actually has;
     expect-file resolves against the caller's cwd, run-llm's standing
     "orchestrator cwd = subagent cwd" premise.
     """
     if not payload.work_complete:
         return decision_mod.B_REASON_WORK_STATE_STOPPED
     # Same order as the batch predicate, including its two guards: a step with
-    # no `output=` has nowhere to put the value so its absence demotes nothing
-    # (§18.5), and a value-typed output would be adopted verbatim from what the
-    # step wrote before the ruling existed, so only file-typed steps keep (a)
-    # (§18.2).
+    # no `output=` has nowhere to put the value so its absence demotes nothing,
+    # and a value-typed output would be adopted verbatim from what the step
+    # wrote before the ruling existed, so only file-typed steps keep (a).
     if step.output and payload.output is None:
         return decision_mod.B_REASON_NO_OUTPUT
     if step.output and step.output_type != "file":
@@ -1044,8 +1035,8 @@ def _decision_b_reason(step: model.Step, payload, vars_path, result_path
 
 def _append_attempt(step_id: str, result_path, handle: dict, status: str):
     """run-llm (`record`) attempts file: the cycle's ledger next to the
-    handle, keyed by the handle's own `attempt` and carrying its token
-    (reliability-spec.md §4.2). Handle-bearing runs only — legacy callers get
+    handle, keyed by the handle's own `attempt` and carrying its token.
+    Handle-bearing runs only — legacy callers get
     no attempts file, matching their no-handle, no-sentinel treatment
     throughout this module."""
     if is_attempt_handle(handle):
@@ -1061,7 +1052,7 @@ def _reply_claim(reply: str | None) -> str | None:
     """'ok' / 'error' / None (no usable claim) from the orchestrator-supplied
     --reply line. Only a clean prefix counts as a claim — anything else
     (garbled, empty, unrelated text) is treated the same as no reply at all
-    for the liveness decision below (reliability-spec.md §4.2, F3)."""
+    for the liveness decision below."""
     if not reply:
         return None
     head = reply.strip().upper()
@@ -1078,8 +1069,7 @@ def record_result(step: model.Step, result_path: str | Path,
     """Read a subagent's result file, update the vars file, append the log.
 
     Returns (status, message): status is "ok" / "error" / "aborted" /
-    "decision" (reliability-spec.md §4.2's decision table plus
-    xml-wf-decision-request.md §8; CLI exit codes 0/1/3/4 are
+    "decision" (CLI exit codes 0/1/3/4 are
     __main__.cmd_record's job, not this function's). message never contains
     step output content — failures point at the result file instead of
     quoting it.
@@ -1087,14 +1077,13 @@ def record_result(step: model.Step, result_path: str | Path,
     `reply` is the single line the orchestrator received back from the
     subagent (the reply CHANNEL), independent of the result FILE this
     function otherwise reads — the two are cross-checked below. Passing
-    None reproduces pre-Phase-2.2 behavior exactly for callers with no
-    handle file (a "legacy" run: no `wfrun prompt --result` ever wrote one),
-    with one exception made deliberately non-legacy: a genuinely missing
-    result file used to report "error"/exit 1 for every caller; it now
-    reports "aborted"/exit 3 unless `reply` claims "ok" — reply presence is
-    the liveness signal that tells a dead/interrupted subagent (no reply at
+    None gives callers with no handle file (a "legacy" run: no
+    `wfrun prompt --result` ever wrote one) the no-sentinel, no-attempts
+    treatment, with one exception made deliberately non-legacy: a genuinely
+    missing result file reports "aborted"/exit 3 unless `reply` claims "ok" —
+    reply presence is the liveness signal that tells a dead/interrupted subagent (no reply at
     all) apart from one that finished but never touched the file (reply
-    claims ok) (reliability-spec.md §1.3, §4.2).
+    claims ok).
 
     expect-file paths are checked here too (relative paths resolve against the
     orchestrator's cwd — where the subagent also ran).
@@ -1186,9 +1175,9 @@ def _record_file(step: model.Step, result_path: Path, vars_path: str | Path,
         message = _refusal_message(blocked, result_path)
     elif decision_mod.claim_decision_body(
             modes.strip_mode_line(text))[0] is not None:
-        # The second classification site (xml-wf-decision-request.md §3): this
+        # The second classification site: this
         # path never reaches claude_cli.classify_result(), so the prefix is
-        # recognized here too -- including the D9 preamble claim, which
+        # recognized here too -- including the preamble claim, which
         # _decision_message re-derives to file the anchored slice. Peer of the
         # two branches above, and likewise ahead of the expect-file/schema
         # checks below -- a decision response produces no step output to
@@ -1234,7 +1223,7 @@ def _record_file(step: model.Step, result_path: Path, vars_path: str | Path,
     if ok and claim == "error":
         # The file looks like a clean success, but the reply channel
         # explicitly claimed ERROR: do not silently trust the file over a
-        # deliberate error claim (reliability-spec.md §4.2, row 6).
+        # deliberate error claim.
         ok = False
         message = "error: reply/file mismatch"
 

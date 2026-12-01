@@ -65,7 +65,7 @@ Omitting `--output-path` writes to the one path pi loads the global registry fro
 
 It is a single directory, never a union: a registry written anywhere else is silently never read — the build reports success and pi still sees no tools.
 
-**Cross-harness caveat**: environment variables are not inherited across harnesses. If you moved pi's config root, set `PI_CODING_AGENT_DIR` as an **OS user environment variable** (machine-wide). Otherwise a build driven from Claude Code — or any other harness that never saw pi's env — falls back to `~/.pi/agent`, which pi no longer reads.
+**Cross-harness caveat**: environment variables are not inherited across harnesses. If you moved pi's config root, set `PI_CODING_AGENT_DIR` as an **OS user environment variable** (machine-wide). Otherwise a build driven from Claude Code — or any other harness that never saw pi's env — falls back to `~/.pi/agent`, which pi does not read.
 
 Output entry format:
 

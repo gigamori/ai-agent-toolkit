@@ -18,12 +18,9 @@ scans settings files or reads private configuration to find out earlier.
 
 Why delegating does not widen authority: a general-purpose subagent's tool
 calls are subject to the same permission rules and PreToolUse hooks as the
-parent's. Measured 2026-11-05 on Claude Code 2.1.318, `claude -p`, three
-single runs with a control arm, each in a throwaway workspace with the rule
-or hook passed through `--settings`: with no rule or hook the child read the file and ran
-the command; with a `Read` deny rule the child's read was refused; with a
-PreToolUse hook the child's Bash call was refused and the hook payload named
-the child (`agent_id`, `agent_type`). Not verified: other rule shapes and
+parent's. A `Read` deny rule refuses the child's read; a PreToolUse hook
+refuses the child's Bash call and its payload names the child (`agent_id`,
+`agent_type`). Not verified: other rule shapes and
 hook events, permission modes, user/managed/plugin layers, MCP tools in the
 child, other versions or models. Do not extend the claim past those.
 
@@ -152,10 +149,9 @@ Sending and recording it:
   overwrites an earlier verdict. The file's first line is the verdict; the
   lines after it name the description and the transcript scanned.
 - Send the command as the only tool call in its message — after the
-  watchdog's stop, never beside it. This is mitigation, not a guarantee: in
-  one session, all 13 checks whose result never reached the session log had
-  shared their message with another call (11 with the watchdog's stop), while
-  all 17 sent alone kept theirs.
+  watchdog's stop, never beside it. This is mitigation, not a guarantee: a
+  check that shares its message with another call, the watchdog's stop above
+  all, can lose its result from the session log.
 - Record in the run index the verdict line and the file's path. A verdict in
   neither the command's output nor the file is not recordable: run the check
   again — it only reads the transcript and rewrites its file.
@@ -178,9 +174,7 @@ turn is known to have been denied — scan a transcript containing a real denial
 and confirm `DENIED` (for a transcript of another session, put
 `CLAUDE_CODE_SESSION_ID=` in front of the command: the scan otherwise searches
 only the calling session). A `CLEAN` there means the field or the phrases at the top
-of `deny_scan.sh` moved and need re-measuring. This has fired twice (the
-phrasing moved to `Permission to use <Tool> ... has been denied`; a PreToolUse
-hook refused with its own wording); treat it as an obligation.
+of `deny_scan.sh` moved and need re-measuring. Treat this as an obligation.
 
 ### Running this skill itself under `claude -p`
 
@@ -200,14 +194,12 @@ A second rule the headless run needs: `--allowedTools` carries an allow **list**
 denied in `-p` mode, and the run blocks on unreadable references, a stop
 unrelated to delegation. Add the skill directory for the session —
 `--add-dir C:/Users/<user>/.claude/skills/orchestrator` — alongside the
-probe rule (measured 2026-11-04, E2E round: two runs lost to exactly this
-before the third completed).
+probe rule.
 
 Whether the P2 command `exec bash …` runs depends on the permission mode. With
-an exact allow rule under `claude -p` (Claude Code 2.1.318, 2026-11-06, one run
-per mode) it was refused under `default` and `acceptEdits` (`'exec' evaluates
-arguments as shell code`) and ran under `auto`; it was also refused under
-`--permission-prompts none` (2.1.286, 2026-10-02, one run). Where it is refused,
+an exact allow rule under `claude -p` it is refused under `default` and
+`acceptEdits` (`'exec' evaluates arguments as shell code`) and runs under
+`auto`; it is also refused under `--permission-prompts none`. Where it is refused,
 the run stops `blocked` at its first turn (Wakes).
 
 ## Stop and restart (Execution step 4)
@@ -291,10 +283,7 @@ On `TIMEOUT`, on `STALL`, or on a reply whose last line is not a well-formed
 7. **Re-run** on `ALLOW`, keyed as below.
 
 **A stop is not a denial.** A TaskStop that cuts a running call can leave
-that call recorded as a refused one, and `deny_scan.sh` counts it. Observed
-once (2026-10-02, Claude Code 2.1.284): a turn stopped at its `TIMEOUT`
-scanned `DENIED 1`, kind `user-rejected`, its one entry stamped the second of
-the stop (attributed by that time alone; the transcript body was not read).
+that call recorded as a refused one, and `deny_scan.sh` counts it.
 The check cannot tell such a cut from a permission refusal, so on an attempt
 you called TaskStop for, whatever it reported, `DENIED` cannot be read as a
 permission denial: adopt no reply over it, do not restart, and stop with
@@ -305,7 +294,7 @@ reads as on any turn: `blocked`.
 
 ### Late reply
 
-There is no grace window past the deadline (ruled 2026-10-02): a reply counts
+There is no grace window past the deadline: a reply counts
 only if it is in hand at move 1 or move 4. A reply that arrives after move 4
 never classifies the turn; record it as late. After a `CONFIRMED` stop it also
 shows that the stop was not real: record that, TaskStop whatever of the turn
@@ -354,5 +343,4 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
   unmeasured.
 - A stop that cuts a running call, or a turn that started background work,
   stays `UNCONFIRMED`, so expect a deadline stop here to end at `needs-human`
-  more often than in a re-run (the one real stopped turn checked, 2026-10-02,
-  came out `UNCONFIRMED`).
+  more often than in a re-run.

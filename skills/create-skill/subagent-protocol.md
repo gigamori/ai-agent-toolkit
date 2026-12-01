@@ -13,7 +13,7 @@
     └── mode-definitions.md
 ```
 
-Non-runtime docs (user guides, authoring/design contracts) live outside the skill tree under `docs/skills/{skill-name}/` — see "Skill File Structure" in `SKILL.md` for the general convention. For the SubAgent pattern specifically: when a skill's prompt templates share global rules, capture them as an `AUTHORING_CONTRACT.md` under `docs/skills/{skill-name}/`. It is the shared spec the prompt templates must jointly satisfy — NOT literally inlined into them; each prompt independently re-expresses the relevant rules in its own `<rules>`. Edit the contract and every affected prompt together so they stay consistent. (This replaces the older in-tree `only_for_human/` convention.)
+Non-runtime docs (user guides, authoring/design contracts) live outside the skill tree under `docs/skills/{skill-name}/` — see "Skill File Structure" in `SKILL.md` for the general convention. For the SubAgent pattern specifically: when a skill's prompt templates share global rules, capture them as an `AUTHORING_CONTRACT.md` under `docs/skills/{skill-name}/`. It is the shared spec the prompt templates must jointly satisfy — NOT literally inlined into them; each prompt independently re-expresses the relevant rules in its own `<rules>`. Edit the contract and every affected prompt together so they stay consistent.
 
 ## Prompt Template Structure
 

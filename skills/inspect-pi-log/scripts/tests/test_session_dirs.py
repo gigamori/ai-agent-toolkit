@@ -2,8 +2,7 @@
 
 Run: uv run --with duckdb python -m unittest discover -s tests -v
 
-Covers WP-A of
-`pi/_projects/pi-extensions-dev/project-notes/specs/agent-dir-env-support-design.md`:
+Covers:
   - the loader rewrites views.sql's anchor glob, and ONLY when an env var is set
     (unset => byte-identical SQL => zero behaviour change for other harnesses);
   - the union order is flat SESSION_DIR -> AGENT_DIR/sessions -> home default,
@@ -15,7 +14,7 @@ Covers WP-A of
   - views.sql keeps the anchor literal, exactly once.
 
 Also here (same hermetic subprocess harness, not env-dir related): the UTF-8
-stdout regression test for the 2026-07-30 cp932 corruption.
+stdout test for cp932 console codepages.
 
 Hermetic: the end-to-end cases spawn query.py with HOME *and* USERPROFILE
 redirected to a tmp dir, so the real ~/.pi is never read. USERPROFILE is the one
@@ -276,8 +275,8 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(out["rows"][0][0], 2)  # the fixture's 2 lines
 
     def test_nested_roots_do_not_double_the_rows(self):
-        """The containment case end to end: equality-only dedupe read the
-        per-cwd subdir once via each glob and returned every row twice."""
+        """The containment case end to end: a per-cwd subdir read once via
+        each glob would return every row twice."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             home, agent = tmp / "home", tmp / "agent"
@@ -328,8 +327,7 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual([r[0] for r in out["rows"]], [_SID_ENV])
 
     def test_non_ascii_content_survives_as_utf8_bytes(self):
-        """Regression for the 2026-07-30 cp932 corruption: query.py's stdout
-        must be UTF-8 bytes regardless of the parent process' console
+        """query.py's stdout must be UTF-8 bytes regardless of the parent process' console
         codepage. Checked at the raw byte level -- `text=True` would decode
         with this test's own locale, laundering the very corruption being
         guarded against."""
@@ -355,8 +353,8 @@ class EndToEndTest(unittest.TestCase):
             env = {k: v for k, v in os.environ.items()
                    if k not in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
                                 "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR",
-                                # These would force UTF-8 stdout on their own
-                                # (measured), masking removal of the script's
+                                # These force UTF-8 stdout on their own,
+                                # masking removal of the script's
                                 # reconfigure -- scrub them so the fix alone
                                 # carries the test.
                                 "PYTHONIOENCODING", "PYTHONUTF8")}

@@ -1,12 +1,11 @@
-"""Autonomous Debugging Protocol, modernized.
+"""Autonomous Debugging Protocol.
 
-v1 delegated every failure to an LLM debug agent that could RETRY / RESOLVE /
-FAIL. v2 keeps only the useful half:
+Failure handling:
 
 - deterministic retries happen first (executor, `retry` attribute);
 - on `on-error="debug"`, a debug role (.claude/agents/debug.md) diagnoses the
   failure and may grant exactly ONE extra attempt with a fix instruction
-  appended to the task. RESOLVE (fabricating substitute output) is gone.
+  appended to the task.
 
 Like step roles, the debug definition's body is injected into the prompt as a
 <role> block and its frontmatter model/tools are passed explicitly.

@@ -22,8 +22,8 @@ without stopping.
 
 `resume` does **not** re-detect. `run` records the resolved backend in
 `<run-dir>/backend.json`, and `resume` reads it, so a run cannot execute its
-first half on one CLI and its second on another. A run directory from before
-this was tracked has no `backend.json` and resumes as `cc`.
+first half on one CLI and its second on another. A run directory without
+`backend.json` resumes as `cc`.
 
 `--inherit-model <model>` should also be given, with the model this session
 is currently running as (a concrete identifier, not a canonical difficulty
@@ -31,9 +31,8 @@ class such as `basic`/`ultra` — it bypasses `model_map.json` and is used
 as-is). Without it, a step with no `model=` of its own (no step attribute, no
 role-frontmatter default) does not fall back to any documented default — pi
 picks from whatever providers happen to be enabled in the local config, which
-is per-machine, undocumented, and was observed in practice to land on a
-completely different provider (`openai-codex/gpt-5.4-mini`) than the one this
-very session was running under. A `note:` line at run start names which
+is per-machine, undocumented, and can land on a
+different provider than the one this session is running under. A `note:` line at run start names which
 step(s) would be affected. `resume` inherits `--inherit-model` the same way
 it inherits `--backend`, via `<run-dir>/inherit_model.json` — there is no
 override flag on `resume` itself.

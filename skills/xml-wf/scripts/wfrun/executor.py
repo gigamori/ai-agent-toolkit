@@ -160,7 +160,7 @@ class Executor:
         # Which execution facility this run is on ("cc" | "pi"), for the
         # checks a startup validator cannot reach: a replan continuation is
         # built mid-run, so its backend compatibility is only knowable from
-        # here (design phase6-run-pi-design.md §10.2 point 1).
+        # here.
         #
         # NOT derived from `_model_runner`. That field's vocabulary is
         # "cc"/"llm" (which model_map table to resolve names through) and this
@@ -189,9 +189,9 @@ class Executor:
         # from the exception because a `<parallel>` sibling failure outranks
         # a decision (§9) and the payloads must still be listed.
         self.decisions_raised: list[dict] = []
-        # D9's warning face: stray line-anchored protocol tokens observed in
-        # successful responses. Never affects classification; the report
-        # prints these so a silent pass-through leaves a trace.
+        # Stray line-anchored protocol tokens observed in successful responses.
+        # Never affects classification; the report prints these so a silent
+        # pass-through leaves a trace.
         self.protocol_warnings: list[str] = []
 
         self._resolve_params(params)
@@ -417,7 +417,7 @@ class Executor:
                     # Same belt-and-braces as the refusal check above: both
                     # backends classify this already, but the executor must
                     # not depend on a particular runner having done so. The
-                    # claim covers the D9 preamble shape too.
+                    # claim covers the preamble shape too.
                     res.ok = False
                     res.error_class = "decision"
                     res.error = claimed.strip()
@@ -524,20 +524,18 @@ class Executor:
     def _map_model(self, name: str | None, where: str) -> str | None:
         """Canonical name -> the model this runner actually dispatches
         (model_map.json, runner table selected at construction -- "cc" for
-        run-cc, "llm" for run-pi, design phase6-run-pi-design.md §1). This
-        one path also carries ask='s model resolution (_eval_cond) and
-        replan's (_exec_replan), so making it variable here covers all
-        three call sites. Mappings are recorded for audit.
+        run-cc, "llm" for run-pi). This one path also carries ask='s model resolution
+        (_eval_cond) and replan's (_exec_replan), so making it variable here
+        covers all three call sites. Mappings are recorded for audit.
 
         When `name` is None -- no step-level model= and no role-frontmatter
         model -- the backend CLI would otherwise pick for itself, silently
         and per-machine, and not necessarily from anything it calls a
-        configured default (design phase6 review point 2, 2026-07-30 E2E: an
-        inline-role step with no model landed on whichever provider happened
-        to be enabled in the local pi config, bypassing even pi's own
-        `defaultModel`, and not this session's model). `--inherit-model`
-        supplies the session's own model for exactly this case, symmetric
-        across both backends. It is a concrete model identifier already, not
+        configured default: an inline-role step with no model lands on
+        whichever provider happens to be enabled in the local pi config,
+        bypassing even pi's own `defaultModel`, and not this session's model.
+        `--inherit-model` supplies the session's own model for exactly this
+        case, symmetric across both backends. It is a concrete model identifier already, not
         a canonical difficulty class, so it bypasses modelmap.resolve
         entirely and is used as-is."""
         if name is None:
@@ -554,9 +552,8 @@ class Executor:
     def model_inherit_warnings(self) -> list[str]:
         """One combined advisory line (not one per step) when
         --inherit-model was not given and at least one step/replan would be
-        left to the backend CLI's own model choice (design phase6 review
-        point 2). Called by the CLI layer once, right after construction and
-        before .run(), so it surfaces at run start rather than being
+        left to the backend CLI's own model choice. Called by the CLI layer once, right after
+        construction and before .run(), so it surfaces at run start rather than being
         discovered only from a step's own result.json; empty when
         --inherit-model was given (nothing falls through in that case) or
         every step already resolves a model of its own."""
@@ -569,7 +566,7 @@ class Executor:
         return ["no --inherit-model given; step(s) with no model= (no step "
                 "attribute, no role-frontmatter default) will run on "
                 "whatever model the backend CLI picks for itself -- not "
-                "necessarily one it calls a default (measured under pi: an "
+                "necessarily one it calls a default (under pi: an "
                 "enabled provider, chosen over pi's own defaultModel) -- "
                 "rather than this session's: " + ", ".join(missing)]
 
@@ -601,7 +598,7 @@ class Executor:
 
     def _warn_stray_prefixes(self, step: model.Step, res) -> None:
         """One warning when a success carries a line-anchored protocol token
-        it did not open with (D9 rulings 4-2 residue and 4-4).
+        it did not open with.
 
         Observability only, never reclassification: ERROR: and [BLOCKED: have
         no parseable structure to gate a mid-body match on -- relaxing them
@@ -677,7 +674,7 @@ class Executor:
         # and nothing else; the full response stays in the attempt record. A
         # first-token body passes through whole, malformed or not, and a body
         # this method somehow got without a claim falls through whole to the
-        # malformed path below rather than being guessed at (D9).
+        # malformed path below rather than being guessed at.
         body = (claimed if claimed is not None else full).strip()
         with self._lock:
             key = (step.id, cycle)
@@ -691,7 +688,7 @@ class Executor:
         if errors:
             # The shape marker rides on the event so the misuse rate can be
             # recounted from a run's log later (§11, §18.3). Nothing branches
-            # on it -- the run still fails, as a malformed payload always has.
+            # on it -- the run still fails.
             misused = decision_mod.looks_like_completion_report(body)
             self.state.event("decision", key=step.id, request_id=rid,
                              cycle=cycle, seq=seq, valid=False,
@@ -863,7 +860,7 @@ class Executor:
             return decision_mod.B_REASON_NO_OUTPUT, []
         # A value-typed output is adopted verbatim into the variable, so form
         # (a) would hand downstream whatever the step wrote BEFORE the ruling
-        # existed -- measured never to be the ruling's value (§18.2). Only
+        # existed -- never the ruling's value (§18.2). Only
         # file-typed steps can take (a); everything else re-runs and produces
         # the value itself.
         if step.output and step.output_type != "file":
@@ -1095,23 +1092,21 @@ class Executor:
         """The extra contract bullet the builder prompt gets on this backend.
 
         None on cc (and on the run-llm path, which never comes through here),
-        so the prompt those see carries no backend bullet (design §10.2
-        point 3)."""
+        so the prompt those see carries no backend bullet."""
         return stepio.REPLAN_PI_CONSTRAINT if self.backend == "pi" else None
 
     def _validate_continuation(self, node: model.Replan, res):
         """Parse + lint a generated continuation. Returns (errors, child, xml).
 
         Linted AS the live backend, and on pi also checked for the two
-        attributes the startup fail-fast refuses (design §10.2 point 2).
-        `pi_cli.pi_compat_errors` only ever sees the statically-declared
-        steps, and `lint()` defaulted to backend="cc" here, so before this a
+        attributes the startup fail-fast refuses. `pi_cli.pi_compat_errors` only
+        ever sees the statically-declared steps, so without this check a
         continuation could carry `schema=` / `on-error="debug"` / a model name
         pi cannot resolve all the way to the point where the step launched and
-        died. Everything found lands in the same `errors` list, which
-        `_exec_replan` feeds back to the builder as `fix=`: the generator that
-        wrote the violation is the one asked to correct it, and the run stops
-        before any of the continuation runs.
+        died. Everything found lands in the
+        same `errors` list, which `_exec_replan` feeds back to the builder as
+        `fix=`: the generator that wrote the violation is the one asked to
+        correct it, and the run stops before any of the continuation runs.
         """
         if not res.ok:
             return [res.error or "claude call failed"], None, ""
@@ -1135,7 +1130,7 @@ class Executor:
     def _warn_continuation_tool_widening(self, node: model.Replan,
                                          child: model.Workflow) -> None:
         """One warning per continuation step whose tools= carries an argument
-        specifier pi cannot enforce (design §10.2, disposition (e)).
+        specifier pi cannot enforce.
 
         `pi_tool_widening_notes` scans only the statically-declared steps and
         `run_pi` discards `_convert_tools`' per-call warnings on the grounds

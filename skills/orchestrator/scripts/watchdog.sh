@@ -26,10 +26,9 @@
 # SKILL.md, Execution step 4). This script never kills anything: stopping the
 # subagent is the orchestrator's call, made with the harness's own task tools.
 #
-# Observed harness facts this depends on (measured 2026-07-28, claude v2.1.218,
-# win32-x64) — re-verify before relying on them elsewhere:
+# Harness facts this depends on — re-verify before relying on them elsewhere:
 #   - The session log directory does NOT exist when the turn starts; it appears
-#     a few seconds after the delegation call (~3s measured). So the transcript
+#     a few seconds after the delegation call. So the transcript
 #     has to be resolved by polling, not once at startup.
 #   - `<session>/subagents/agent-<agentId>.jsonl` IS appended live while the
 #     subagent works, so its mtime is a valid liveness signal.
@@ -48,8 +47,7 @@
 #     makes the observation answerable for this turn, and therefore what the
 #     verdict messages can rely on.
 #   - TaskStop ends this script without running its EXIT trap: the process
-#     dies as under SIGKILL or `taskkill /F`, not SIGTERM/SIGHUP (measured
-#     2026-09-29, claude v2.1.280, win32-x64). The normal path always ends in
+#     dies as under SIGKILL or `taskkill /F`, not SIGTERM/SIGHUP. The normal path always ends in
 #     TaskStop, so this script creates no temp files — nothing could remove them.
 
 set -u

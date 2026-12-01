@@ -9,12 +9,11 @@ Usage:
 
 officecli draws a `--grid` contact sheet inside a fixed viewport
 (1600 x `--screenshot-height`, default 1200) and clips the rows that do
-not fit. `--grid auto` also leaves slides out once the deck is large (a
-20-slide deck rendered 12 tiles), and the html renderer scales the
-viewport down when either side exceeds 1920 px, which clips the other
-axis. All three measured on officecli 1.0.148.
+not fit. `--grid auto` also leaves slides out once the deck is large, and
+the html renderer scales the viewport down when either side exceeds
+1920 px, which clips the other axis.
 
-So this script reads the slide count and the slide aspect ratio from the
+This script reads the slide count and the slide aspect ratio from the
 deck, picks the fewest columns whose rows fit a 1600 x 1920 viewport, and
 splits the deck over several sheets with `--page` when even the widest
 grid does not fit.

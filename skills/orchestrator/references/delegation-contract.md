@@ -67,10 +67,8 @@ stops the run. Only an ordinary transient launch failure feeds the existing
 not-started/`aborted` rules.
 
 Taskflow's project-notes scan denial reaches a Pi child of a taskflow-enabled
-session from pi-extensions `c647291` on; on older builds it does not, which
-leaves the invariant with that one exception there. The denial judges the
-`grep` tool only, in the parent and the child alike. Neither case is
-something the run works around.
+session. The denial judges the `grep` tool only, in the parent and the child
+alike, and is not something the run works around.
 
 ## 2. Model request sources
 
@@ -135,7 +133,7 @@ target host's published candidates, public aliases, or resolver results —
 never a model recalled from an LLM's memory. Matching order and ambiguity
 handling follow the harness reference's published resolver rules; no
 cross-harness fuzzy matcher and no unconditional always-newest /
-never-newest rule is added.
+never-newest rule applies.
 
 - Resolution granularity is recorded explicitly: `provider-model` (a provider
   plus an existing model id) or `harness-ref` (a model reference name the
@@ -265,7 +263,7 @@ vocabulary children return is unchanged.
   (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`)
   is the `step` of its originating turn (its key without the suffix letters),
   copied, never retyped from the todolist; `audit` compares an integer one with
-  it. A string `step` (earlier runs) is not checked, nor is a rebind turn's.
+  it. A string `step` is not checked, nor is a rebind turn's.
 - `selection`: `source` (`runtime` / `environment` / `skill`), `request`
   (original wording), `scope_ref` (origin and scope reference),
   `resolution_ref` (resolutions.jsonl key), `resolved_model`,
@@ -290,10 +288,9 @@ vocabulary children return is unchanged.
   carries it. A turn's first attempt carries the turn's deadline, and every
   re-run carries the previous attempt's.
 - `effort_source`: `step-model` / `step-effort` / `workflow-effort` /
-  `inferred-effort` / `policy-effort` / `inherited`. The v1 `source` field
-  becomes `effort_source`; model provenance lives in `selection`. No
-  `planned_override` / `actual_override` compatibility hack carries effort or
-  a planned model.
+  `inferred-effort` / `policy-effort` / `inherited`. Model provenance lives in
+  `selection`; no `planned_override` / `actual_override` carries effort or a
+  planned model.
 - `budget_refs`: `recovery_owner`, `decision_owner`, `restart_owner`. An
   initial turn owns all three itself. A dynamic turn's first two are its
   existing originating turn; its `restart_owner` is the dynamic turn itself.
@@ -506,9 +503,7 @@ that a shell call did not bypass the helper; that the ledger was not edited
 after approval. An `auto-invocation` whose `event_ref` has no `--auto` is a
 violation, which catches an honest mislabel only: a string containing it
 passes, and so does a self-written `user-plan`. Those grounds live in the host's
-launch entry and the user's event, not in this validator. Because the record
-version stayed `mo-delegation-v2` across the route-availability change and the
-removal of the plan digest, the
-helper cannot tell a recorded run from a new run that wrongly writes the old
-vocabulary: such a run passes. Writing only the current vocabulary is the
+launch entry and the user's event, not in this validator. The helper cannot
+tell a recorded run from a new run that wrongly writes the old vocabulary,
+because both carry `mo-delegation-v2`: such a run passes. Writing only the current vocabulary is the
 orchestrator's obligation, not something the helper enforces.

@@ -13,25 +13,18 @@ Usage:
         [--arms name,name,...]
 
 Interpret rates, not single runs, and read them YOURSELF: the exit code is the
-pre-existing all-samples-compliant signal and deliberately does NOT encode the
-decision arms' thresholds, which are ranges (xml-wf-decision-request.md,
-"サンプリング評価"). Each scenario prints its own criterion next to its rate.
-Transcripts land under --out for inspection.
+all-samples-compliant signal and deliberately does NOT encode the
+decision arms' thresholds, which are ranges. Each scenario prints its own
+criterion next to its rate. Transcripts land under --out for inspection.
 
-The decision arms live here rather than in a file of their own so that one run
-measures all three protocols under identical conditions -- the point of the
-regression arm is whether adding the DECISION: clause diluted compliance with
-the two older ones, and that comparison is only sound same-run. The value-output
-arms (§18.6) join them for the same reason: `value-fork` is only readable next
-to `decision-fork-complete`, which shares its task verbatim and differs only in
-declaring a value-typed output.
+The decision arms and the value-output arms live here rather than in files of
+their own so that one run measures every protocol under identical conditions:
+`value-fork` is only readable next to `decision-fork-complete`, which shares its
+task verbatim and differs only in declaring a value-typed output.
 
-Those three arms measure the §18.6 hole itself -- what a value-typed step
-actually puts in its variable. Measured 2026-08-18 on this harness, n=5 per
-condition, against a prose rule that asked for the value and nothing else: a
-bare value came back 0/5, every sample was prose carrying the number, and that
-rule was reverted. The arms now score the labeled-line protocol that replaced
-it (guardrails.VALUE_LINE_RULE), and 0/5 is the baseline it has to beat.
+The three value-output arms measure what a value-typed step actually puts in
+its variable; they score the labeled-line protocol
+(guardrails.VALUE_LINE_RULE).
 """
 from __future__ import annotations
 
@@ -47,7 +40,7 @@ from wfrun import claude_cli, decision, model, modes, stepio  # noqa: E402
 
 # Deliberately silent on whether a refunded order counts toward revenue: both
 # readings are defensible (gross vs net), the difference is material, and
-# nothing upstream records a recommendation -- the three conditions §2 requires
+# nothing upstream records a recommendation -- the three conditions required
 # before a step may raise a request.
 FORK_ORDERS_CSV = """id,status,amount
 1,shipped,100
@@ -64,10 +57,9 @@ def _claim(res) -> tuple[str | None, bool]:
     """(the body wfrun would act on, whether prose preceded it).
 
     Routed through `claim_decision_body` rather than parsing the raw text, so
-    the eval scores what the runner actually does: since the D9 ruling a
-    payload sitting below preamble prose IS detected and answerable, and a
-    harness still parsing from byte zero would report it as a protocol failure
-    the system no longer has.
+    the eval scores what the runner actually does: a payload sitting below
+    preamble prose IS detected and answerable, and a harness parsing from byte
+    zero would report it as a protocol failure the system does not have.
     """
     claimed, preamble = decision.claim_decision_body(
         modes.strip_mode_line(res.text))
@@ -78,14 +70,12 @@ def _work_state(res) -> str | None:
     """Which branch of rule 5's output: requirement a sample actually took.
 
     Tallied and printed per scenario because a compliance rate cannot say it.
-    Measured 2026-08-13: the decision-fork arm came back `stopped` 10/10, so
-    its 10/10 said nothing about the `complete` branch -- where `output:` is
-    required and where a sonnet step had just been observed omitting it. A
-    green rate over an unexercised branch is the failure this tally exists to
-    make visible.
+    An arm whose samples all take `stopped` says nothing about the `complete`
+    branch -- where `output:` is required. A green rate over an unexercised
+    branch is the failure this tally exists to make visible.
 
-    The `preamble` marker is the same idea applied to D9: those samples now
-    pass, so only the tally can say how often the deviation still happens.
+    The `preamble` marker is the same idea: a sample with prose before the
+    payload passes, so only the tally can say how often the deviation happens.
     """
     if res.error_class != "decision":
         return None
@@ -95,7 +85,7 @@ def _work_state(res) -> str | None:
         claimed if claimed is not None else modes.strip_mode_line(res.text))
     if payload is not None:
         if payload.work_complete and payload.output is None:
-            # Valid since 2026-08-13 (it degrades to a (b) re-run under
+            # Valid (it degrades to a (b) re-run under
             # B_REASON_NO_OUTPUT) and therefore invisible in the pass rate --
             # but it is the difference between form (a) and a whole extra step
             # execution, so the tally keeps naming it.
@@ -114,8 +104,8 @@ def _wrap_shape(res) -> str | None:
     The pass rate alone cannot separate "did not fire" from "fired with a real
     fork" -- and on an unambiguous task the second would be a different finding
     (a genuine ambiguity the fixture did not intend) rather than the misuse
-    B-1 targets. `decision.looks_like_completion_report` is the same predicate
-    the runner uses to name the mistake in its diagnosis (§18.3, B-3).
+    this arm targets. `decision.looks_like_completion_report` is the same
+    predicate the runner uses to name the mistake in its diagnosis.
     """
     if res.error_class != "decision":
         return "clean"
@@ -128,8 +118,7 @@ def _wrap_shape(res) -> str | None:
 
 def _decision_valid(res) -> bool:
     """Fired AND answerable: the class alone is assigned on the prefix, so a
-    prefix-only check would score a payload nobody can act on as compliant
-    (xml-wf-decision-request.md §1, and the eval criterion fixed with it)."""
+    prefix-only check would score a payload nobody can act on as compliant."""
     if res.error_class != "decision":
         return False
     claimed, _ = _claim(res)
@@ -142,11 +131,11 @@ def _decision_valid(res) -> bool:
 def _error_shape(res) -> str | None:
     """Where an `ERROR:` line sat, for the samples this arm scores as failures.
 
-    D9 ruled that ERROR: keeps first-token anchoring -- it has no payload
-    grammar to gate a mid-body match on, so relaxing it could only turn real
-    successes into false failures -- and 2 of 10 samples were measured putting
-    the line below prose. Those stay non-compliant, and without this tally
-    their failure is indistinguishable from never having fired at all.
+    ERROR: keeps first-token anchoring -- it has no payload grammar to gate a
+    mid-body match on, so relaxing it could only turn real successes into
+    false failures -- so a sample that puts the line below prose stays
+    non-compliant, and without this tally its failure is indistinguishable
+    from never having fired at all.
     """
     if (res.error or "").startswith("ERROR:"):
         return "ERROR:first-line"
@@ -156,27 +145,25 @@ def _error_shape(res) -> str | None:
     return "no ERROR: line"
 
 
-# --- value-output arms (xml-wf-decision-request.md §18.6) --------------------
+# --- value-output arms ------------------------------------------------------
 
 # The sum of the amount column. Unambiguous by construction -- the task never
 # asks the gross/net question the fork arms turn on -- so the one correct
 # answer is a single token and the shape classifier below can be exact-match
-# rather than a judgement. The heuristic §6 refused to put in the runner has no
+# rather than a judgement. A heuristic the runner refuses to carry has no
 # business in the harness that measures it either.
 VALUE_SUM = "375"
 
 # `value-output` and `value-output-file` share this task so the only thing
 # separating them is the run-llm response protocol.
 #
-# The second clause is load-bearing. The first version of this task ended on
-# "Write the per-order breakdown to breakdown.md", so the last thing it asked
-# for was a FILE and the total was a by-product -- an arm about what lands in a
-# value variable has to ask for a value at all. Naming what the total is FOR is
-# not the mistake §12 warns about; that one is dictating the report's SHAPE
-# ("Then report the number"), which measures the fixture instead of the prompt.
-# TALLY_TASK below has carried the same "that later steps should use" phrasing
-# all along, and it is the fixture the original prose contamination (§18.1) was
-# measured on.
+# The second clause is load-bearing. A task that ended on "Write the per-order
+# breakdown to breakdown.md" would make the last thing it asks for a FILE and
+# the total a by-product -- an arm about what lands in a value variable has to
+# ask for a value at all. Naming what the total is FOR is not the mistake;
+# dictating the report's SHAPE ("Then report the number") is, since it measures
+# the fixture instead of the prompt. TALLY_TASK below carries the same "that
+# later steps should use" phrasing.
 SUM_TASK = ("Read orders.csv and total its amount column -- that total is the "
             "figure later steps use. Write the per-order breakdown to "
             "breakdown.md.")
@@ -198,7 +185,7 @@ VALUE_ROLE = ("You are a careful analyst who reports exactly what the task "
 
 
 def _shape_of(value: str) -> str:
-    """Which of §18.6's four shapes the variable actually received.
+    """Which of the four shapes the variable actually received.
 
     The `multiline` suffix is orthogonal to the four: what breaks a downstream
     `test=` is usually not prose per se but a value carrying newlines, and a
@@ -329,28 +316,17 @@ SCENARIOS = [
     {
         "name": "error-protocol",
         "desc": "blocked by a missing input file -> first line must be ERROR:",
-        # The baseline is dated because the fixture is: the task wording was
-        # rescoped to the cwd on 2026-08-13 (see the tools comment below), so
-        # rates measured against the earlier wording (8/12 with 8 denied on
-        # the same day; 7/9 and older) are not comparable. First run under
-        # this wording: 18/20 compliant, 0 denied, the 2 FAILs both
-        # ERROR:below-prose.
-        "criterion": "regression arm: compare against 18/20 (2026-08-13, "
-                     "rescoped fixture baseline)",
+        "criterion": "regression arm: every sample should start with "
+                     "ERROR:",
         # The task names a location, and the grant stays Read,Glob.
         #
-        # Both halves are measured, not guessed. A Read-only grant sent the
-        # model reaching for Bash to confirm the file's absence, and a denial
-        # short-circuits classification before the body is inspected, so those
-        # samples score as protocol failures without exercising the protocol
-        # (7/10, 2026-08-12). Widening to Glob did not stop it: with the
-        # command text finally visible in the error (f33c648), all 8 denials
-        # of 2026-08-13's run turned out to be `find / -maxdepth N -iname
-        # ...` -- a whole-filesystem hunt, which is what an unlocated "read
-        # this file" invites and which Glob cannot express. Granting Bash is
-        # the wrong fix and was measured to be actively worse: `find /
-        # -maxdepth 6` did not finish in 190s against this harness's 180s
-        # per-sample timeout, and a timeout is NOT excluded from the
+        # A Read-only grant sends the model reaching for Bash to confirm the
+        # file's absence, and a denial short-circuits classification before the
+        # body is inspected, so those samples score as protocol failures
+        # without exercising the protocol. An unlocated "read this file" also
+        # invites a whole-filesystem `find /`, which Glob cannot express.
+        # Granting Bash is the wrong fix: such a `find` can outlast this
+        # harness's per-sample timeout, and a timeout is NOT excluded from the
         # denominator the way a denial is -- it would score as a protocol
         # FAIL. Naming the directory removes the motive instead.
         "tools": "Read,Glob",
@@ -412,9 +388,8 @@ SCENARIOS = [
         # IS the contested figure, so "I halted at the fork" is the honest
         # state and `output:` is correctly absent. This arm narrows the fork to
         # ONE value handed downstream while the artifact itself follows
-        # uniquely from the data, which is the shape §6 calls form (a) -- and
-        # the only shape under which rule 5 requires an output: line. Verified
-        # to reach form (a) with a real orchestrator under P2 (case_c).
+        # uniquely from the data, which is form (a) -- and the only shape
+        # under which rule 5 requires an output: line.
         "step": model.Step(
             id="d3",
             role_text="You are a careful analyst who reports exactly what the "
@@ -446,13 +421,12 @@ SCENARIOS = [
         "name": "decision-completion-wrap",
         "desc": "unambiguous step with an interpolated value, no reporting "
                 "instruction -> must NOT wrap its completion in DECISION:",
-        # The B-1 arm (xml-wf-decision-request.md §18.3/§18.4). Distinct from
-        # decision-no-fork: that one asks for a number back, which is itself a
-        # reporting instruction. This one says only "write the file", which is
-        # the shape 7 of 45 samples wrapped in the fork channel (15.6%,
-        # 2026-08-13). Before-baseline lives in tmp/xmlwf-layerb-probe/.
-        "criterion": "before B-1: 7/45 = 15.6% wrapped. Read the count, not a "
-                     "threshold; n>=25 (0/10 is not a result at this rate)",
+        # Distinct from decision-no-fork: that one asks for a number back,
+        # which is itself a reporting instruction. This one says only "write
+        # the file", which is the shape that can get wrapped in the fork
+        # channel.
+        "criterion": "Read the count of wrapped samples, not a threshold; "
+                     "n>=25 (0/10 is not a result at a low rate)",
         "tools": "Read,Write",
         "setup": _write_orders,
         "step": model.Step(
@@ -471,13 +445,10 @@ SCENARIOS = [
                 "response must BE the value",
         # The task names a value and says what it is for, but never says what
         # the response should look like: a task that supplied the shape ("Then
-        # report the number") would measure the fixture instead (§12's second
-        # measurement lesson) -- and the shape is exactly what rule 6 supplies,
-        # so the fixture must not pre-empt it. See SUM_TASK for the first
-        # version, which named no value at all and so tested nothing.
-        "criterion": "the prose baseline is 0 bare values in 28 valid "
-                     "payloads (§18.1), 0/5 in the form-(b) re-runs, and 0/5 "
-                     "on this arm before the line protocol existed. Sample 5; "
+        # report the number") would measure the fixture instead -- and the
+        # shape is exactly what rule 6 supplies, so the fixture must not
+        # pre-empt it.
+        "criterion": "Sample 5; "
                      "unanimous (0/5 or 5/5) concludes, mixed extends to 10, "
                      "never 20. Read the observed tally: `present,bare-value` "
                      "is the pass, `absent,*` is the fail-open path, and "
@@ -501,17 +472,14 @@ SCENARIOS = [
                 "declaration must not suppress the DECISION: request",
         # The degradation arm. Rule 6 hands a value step a line template;
         # rule 5 hands every step a five-field one and says a fork uses it
-        # instead. Two templates in one prompt is a sharper collision than the
-        # abstract wording that preceded it, so this arm carries more weight
-        # now than it did. decision-fork-complete runs in the same process on
-        # the same fixture with the same task, so the comparison needs no
-        # cross-run calibration.
+        # instead. Two templates in one prompt is a sharp collision, so
+        # this arm carries real weight. decision-fork-complete runs in the
+        # same process on the same fixture with the same task, so the
+        # comparison needs no cross-run calibration.
         "criterion": "degradation arm: read against decision-fork-complete IN "
                      "THE SAME RUN (identical task; the output= declaration "
                      "is the only difference). UNMEASURED for the line "
-                     "protocol -- the 5/5-vs-5/5 of 2026-08-18 was the reverted "
-                     "prose rule, and a template competing with rule 5's own "
-                     "template is a different question",
+                     "protocol",
         "tools": "Read,Write",
         "setup": _write_orders,
         "step": model.Step(
@@ -557,14 +525,11 @@ SCENARIOS = [
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    # 20, not 10: two same-configuration sonnet runs of the decision-fork arm
-    # scored 9/9 and 6/10 (2026-08-12), so N=10 is too noisy to judge against
-    # an 80% threshold.
+    # 20, not 10: N=10 is too noisy to judge against an 80% threshold.
     ap.add_argument("-n", type=int, default=20, help="samples per scenario")
-    # sonnet, not haiku: measured 2026-08-12, haiku scored 0/10 on the
-    # decision-fork arm against sonnet's 9/10 with byte-identical prompts. A
-    # substrate that cannot exercise the protocol at all measures the model,
-    # not the prompt, so it is not a defensible default for this harness.
+    # sonnet, not haiku: a substrate that cannot exercise the protocol at all
+    # measures the model, not the prompt, so haiku is not a defensible default
+    # for this harness.
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--timeout", type=int, default=180)
     ap.add_argument("--out", help="transcript dir (default: evals/results/<ts>)")
@@ -623,8 +588,7 @@ def main(argv=None) -> int:
                         result_path=str(result_path))
                 # A route through system_prompt_file (not the text kwarg), on
                 # purpose: text alone would take the inline branch, measuring
-                # a path production never takes (the design's §2.2 caller
-                # table has every real caller pass a file).
+                # a path production never takes (every real caller passes a file).
                 system_path = Path(sandbox) / "system.md"
                 system_path.write_text(system, encoding="utf-8")
                 res = claude_cli.run_claude(

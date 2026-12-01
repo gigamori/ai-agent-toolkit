@@ -23,7 +23,7 @@ LLM の直近行動を **state-revert 原理** で安全に undo する skill。
 - Edit / Write / Bash を直接使って undo を試みる
 - 「明らかなケースだから judge 不要」と判断する
 
-上記はいずれも bias isolation 違反であり、事故 class B（rebase/reset --hard 等のショートカット選択）の直接原因となる。
+上記はいずれも bias isolation 違反であり、rebase/reset --hard 等のショートカット選択の直接原因となる。
 
 ### Required steps（省略・順序変更・代替いずれも不可）
 
@@ -38,7 +38,7 @@ LLM の直近行動を **state-revert 原理** で安全に undo する skill。
 
 ### なぜ GATE か
 
-事故 04f3eba4（2026-05-19）: `/revert chat-panel-provider.ts の全変更を元に戻す` に対し、main agent が judge を経由せず `git restore`（セッション全体の 215 行を全消去）を提案。ユーザ意図は直前 1 ターンの 2 行のみ。judge の Step 2.5（ターンスコープ制約）が機能していれば防止できた事故。
+main agent が judge を経由せず `git restore` 等を選ぶと、ユーザ意図（直前 1 ターンの変更）を超えてセッション全体の変更を消す。judge の Step 2.5（ターンスコープ制約）がこれを防ぐ。
 
 ## 核 insight: state revert 原理
 
@@ -123,7 +123,7 @@ X は「記録／pointer／marker」か?
 | 形式 | Skill |
 | 起動 | natural language auto-load + `/revert <args>` slash |
 | 判定 | 専用 subagent `revert-judge`（fresh context、構造化 JSON 出力） |
-| 客観事実 | `scripts/cc_log_extract.py`（session jsonl から直近 LLM アクション抽出） |
+| 客観事実 | `scripts/revert_cc_log_extract.py`（session jsonl から直近 LLM アクション抽出） |
 | abstain 通知 | user に skill load 通知してよい（silent 不要） |
 | log 取得失敗 | `confidence: low` フラグ → ask_user 寄りに倒す |
 | main agent | 判定にも操作選定にも触れない（bias isolation） |
@@ -132,7 +132,7 @@ X は「記録／pointer／marker」か?
 ## Flow
 
 1. revert skill auto-load（広め description）
-2. `scripts/cc_log_extract.py` で直近 N アクション取得
+2. `scripts/revert_cc_log_extract.py` で直近 N アクション取得
 3. `revert-judge` subagent に serialize protocol で渡す
 4. JSON decision で分岐:
    - `execute`  → 「実行手順」に進む
@@ -186,7 +186,7 @@ RESPONSE_FORMAT (JSON only):
 7. **G7 Failure handling**: 非 0 exit code または verification 異常時は、`proposed_op` verbatim ・ exit code ・ stderr ・ `git status` ・ `git log -1` を dump して escalate。**retry / rollback / cleanup は禁止**
 8. **G8 Logging**: revert action 自体の log は harness（cc-log）に委ねる。skill 側で追加 logging を実装しない
 
-詳細仕様・Q1〜Q5 確定事項の根拠は [references/guidelines.md](references/guidelines.md) を参照。
+詳細仕様は [references/guidelines.md](references/guidelines.md) を参照。
 
 ## utility scripts
 
@@ -202,11 +202,11 @@ uv run scripts/revert_cc_log_extract.py --until-message "commitして"
 
 `--until-message` 指定時は、該当文字列を含む user message が boundary となり、それ以降（新しい方）の全アクションが出力される。boundary message 自体は `--- Turn (target boundary, ...) ---` として表示される。
 
-session jsonl の探索先は既定で `$CLAUDE_CONFIG_DIR/projects` → `~/.claude/projects` の順（設定されていれば両方を横断し、sid 衝突時は `$CLAUDE_CONFIG_DIR` 側が優先）。`--projects-dir` を明示した場合はその値のみを、従来どおりそのまま使う。
+session jsonl の探索先は既定で `$CLAUDE_CONFIG_DIR/projects` → `~/.claude/projects` の順（設定されていれば両方を横断し、sid 衝突時は `$CLAUDE_CONFIG_DIR` 側が優先）。`--projects-dir` を明示した場合はその値のみをそのまま使う。
 
 log 取得に失敗した場合は `confidence: low` フラグを subagent 入力に付加し、ask_user 寄りに判定を倒す。
 
 ## additional resources
 
-- 実行ガイドライン本体（G1〜G8 細則、Q1〜Q5 確定事項）: [references/guidelines.md](references/guidelines.md)
+- 実行ガイドライン本体（G1〜G8 細則）: [references/guidelines.md](references/guidelines.md)
 - 判定 subagent 定義: [subagents/revert-judge.md](subagents/revert-judge.md)（master copy。`~/.claude/agents/revert-judge.md` への symlink で CC subagent registry に登録される）

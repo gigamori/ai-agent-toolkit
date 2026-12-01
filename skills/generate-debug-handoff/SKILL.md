@@ -19,16 +19,13 @@ Roles of the handoff:
 runs the test — do not use it: use `/session-handoff` instead.** Its whole
 output shape assumes a person at an interactive terminal (session-start rows,
 multi-turn chat rows, "open the file and read it" rows), none of which an LLM
-tester can execute. A `tester:llm` axis was dropped from this skill only
-because that case was rare, not because it misbehaved — so its absence is not
-a reason to bend a human-tester handoff into an LLM one.
+tester can execute.
 
 An LLM-executed handoff is a different artifact: each step is one
 non-interactive command whose stdout is the observable, and a child session is
 pinned with `claude -p --session-id <uuid>` then continued with
-`claude -p --resume <uuid>`. Writing it here by hand is what scattered such
-handoffs into `project-notes/` — `/session-handoff` exists to land them in the
-transient tree instead.
+`claude -p --resume <uuid>`. `/session-handoff` lands such handoffs in the
+transient tree.
 
 ## Tester premise and invariants
 
@@ -163,7 +160,7 @@ Separately from the handoff, generate one setup script that bundles the determin
   - `current_project=<non-empty>` readable → suggest `_projects/<current_project>/project-notes/checks/<slug>.md`
   - not readable (no such line, or empty) → suggest `<cwd>/_handoffs/checks/<slug>.md` (`<cwd>` = the session's working directory; do not walk up to a git root or any parent)
   - the user retargets with `pj:<name>` and forces the second case with `pj:none`; taskflow resolves both before this skill runs, so just read the resulting header
-- Never invent a destination outside these two. An undefined location decided per-invocation is what scattered earlier handoffs across unrelated directories
+- Never invent a destination outside these two
 - This handoff is a **durable** verification document — the tester is a human, and the filled-in result is a record worth keeping. In the first case that means `project-notes/checks/`, never the transient `llm-handoff/` tree (which is for LLM-to-LLM messages); in the second, `_handoffs/checks/` carries the same durable role
 - Create the chosen destination directory when it is missing (`_handoffs/checks/` normally is). Do not create any OTHER directory in the repository
 - Save the setup script in the same directory as the handoff, and after saving fill its absolute path into the Scenario 0 run command of the handoff

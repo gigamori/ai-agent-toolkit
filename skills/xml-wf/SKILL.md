@@ -61,7 +61,7 @@ $WFRUN {validate|run|resume|plan|viz|prompt|record|decide|models|poll|stop|judge
   running on whatever model the backend CLI picks for itself. Omitting it is
   not an error -- a `note:` line at run start names the step(s) left that way
   -- but the choice is per-machine and undocumented, and not necessarily one
-  the CLI calls a default (under pi, measured selecting an enabled provider
+  the CLI calls a default (under pi, it can select an enabled provider
   over its own `defaultModel`), so pass it whenever this session's own model
   is known. Symmetric across both backends
 - A bare `.xml` path is ambiguous between Run and Build. Resolve by intent, not

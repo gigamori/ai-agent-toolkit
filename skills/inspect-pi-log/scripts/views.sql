@@ -31,7 +31,7 @@ SELECT
   filename                                         AS file_path_raw,
   regexp_replace(filename, '^.*[\\/]', '')         AS file_name,
   -- session_id = the 36-char UUID in the file name `<ts>_<uuid>.jsonl`
-  -- (spec decision: derive from file name, not from any in-line field).
+  -- (derived from the file name, not from any in-line field).
   regexp_extract(
     regexp_replace(filename, '^.*[\\/]', ''),
     '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})', 1

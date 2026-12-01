@@ -57,5 +57,5 @@
 # - SERVER_HOSTNAME / HTTP_PATH: SQL Warehouse の Connection details タブから取得
 #   (SQL warehouse の http_path は /sql/1.0/warehouses/<id> 形式)
 # - 認証は Personal Access Token (PAT)。<ACCESS_TOKEN> は直書きせず安全に管理すること
-# - SELECT は実行可。DML/UPDATE が確定するかは未検証 (残課題)
-# - サーバ側クエリキャンセルは未実装 (local-only フォールバック・残課題)
+# - SELECT は実行可。DML/UPDATE が確定するかは未検証
+# - サーバ側クエリキャンセルは未実装 (local-only フォールバック)

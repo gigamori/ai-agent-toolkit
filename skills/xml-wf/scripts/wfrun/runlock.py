@@ -10,15 +10,11 @@ content of its own -- callers write a sibling marker file when they need to
 say who is holding it -- and every lock is exactly 1 byte at offset 0, so
 that:
 
-- POSIX uses `fcntl.flock` (advisory, tied to the open file description)
-  rather than `fcntl.lockf`/`F_SETLK` (POSIX record locks are per-PROCESS:
-  a second handle opened by the same process never contends with the
-  first, which would silently break every in-process unit test that
-  simulates "a live wrapper" by opening a second handle in this same
-  interpreter).
+- POSIX uses `fcntl.flock` (advisory, tied to the open file description, so a
+  second handle opened by the same process contends with the first).
 - Windows uses `msvcrt.locking`, whose contention raises `PermissionError`
   (errno EACCES) regardless of whether the other holder is this process or
-  another one -- measured 2026-09-29 on this host (docs/dev/test-constraints.md).
+  another one.
 """
 from __future__ import annotations
 

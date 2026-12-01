@@ -59,23 +59,16 @@ B_REASON_UNLISTED_OPTION = "unlisted-option"
 # The ruling picked an option other than the one the step recommended, so the
 # step's `output:` -- which states the value it would produce under its OWN
 # recommendation -- no longer corresponds to what was decided. Adopting it
-# anyway silently substitutes a value the adjudicator did not choose (measured
-# 2026-08-13: recommendation 2 / output 300, ruling option 1 (375), applied
-# 300). The chosen option cannot be turned into a value either: option lines
-# are free text. So the step re-runs and produces the value itself.
+# anyway silently substitutes a value the adjudicator did not choose. The
+# chosen option cannot be turned into a value either: option lines are free
+# text. So the step re-runs and produces the value itself.
 B_REASON_OPTION_NOT_RECOMMENDED = "option-not-recommended"
 # The step said its deliverable was finished but named no `output:` value, so
 # there is nothing for form (a) to adopt. Answerable, just not adoptable: the
-# step re-runs and produces the value itself. This was a malformed-payload
-# error until 2026-08-13, when an eval measured 3 of 6 `complete` samples
-# omitting the line -- too common a slip to be worth failing a run over, and
-# the fork itself was perfectly well posed every time (§1, §6).
+# step re-runs and produces the value itself.
 B_REASON_NO_OUTPUT = "no-output"
 # The step declares `output-type="value"`, so form (a) would take the payload's
-# `output:` as the step's value without re-running anything. Measured
-# 2026-08-13: of 28 payloads that could otherwise have reached (a), NONE
-# carried a bare value there -- 23 were prose that invalidated itself ("the
-# figure is undecided"), 4 prose with a number in it, 1 a path. Adopting that
+# `output:` as the step's value without re-running anything. Adopting that
 # is not continuation, it is continuation with a value nobody chose.
 #
 # This is the symmetry of B_REASON_OPTION_NOT_RECOMMENDED rather than a new
@@ -120,8 +113,8 @@ def starts_with_decision(body: str) -> bool:
 # [BLOCKED:). Used only by the stray-token warning face below -- ERROR: and
 # [BLOCKED: classification itself stays first-token anchored at those sites,
 # because neither carries a parseable structure to gate a mid-body match on,
-# so relaxing them could only turn a real success into a false failure (D9
-# ruling 4-4); a warning cannot.
+# so relaxing them could only turn a real success into a false failure; a
+# warning cannot.
 _STRAY_PREFIXES = ("ERROR:", "[BLOCKED:", DECISION_PREFIX)
 
 
@@ -131,12 +124,11 @@ def claim_decision_body(body: str) -> tuple[str | None, str]:
     First-token anchoring stays primary and unchanged: a body that OPENS with
     `DECISION:` claims the channel on the prefix alone, well formed or not
     (§1), with an empty preamble. But a body that opens with prose may still
-    carry the payload below it -- measured 2026-08-13 (D9): 3/10 fork-fixture
-    samples put one or two narrative lines above a complete payload, and the
-    undetected payload flowed downstream as the step's output_value while the
-    run exited SUCCESS -- the very silent fork-swallowing this channel exists
-    to close. So a line-anchored `DECISION:` line whose tail parses as a
-    COMPLETE payload claims the channel too. The full-parse gate is what
+    carry the payload below it, and an undetected payload would flow downstream
+    as the step's output_value while the run exited SUCCESS -- the very silent
+    fork-swallowing this channel exists to close. So a line-anchored
+    `DECISION:` line whose tail parses as a COMPLETE payload claims the
+    channel too. The full-parse gate is what
     preserves `starts_with_decision`'s documented intent: a response merely
     mentioning the token is never followed by five well-formed fields, so it
     still cannot be caught. Returns (None, "") when nothing claims.
@@ -158,11 +150,9 @@ def looks_like_completion_report(body: str) -> bool:
     """True when a malformed payload has the shape of a completion report that
     was wrapped in the fork channel rather than a fork that lost fields.
 
-    The shape, measured 2026-08-13 across 7 of 45 unambiguous steps (15.6%):
-    `work-state:` present, and NONE of `fork:` / `options:` / `recommendation:`
-    -- a step announcing that it finished, using the vocabulary that exists to
-    announce that it cannot. The `DECISION:` lines carried literals like
-    `none`, `N/A -- task unambiguous`, `File written as instructed`.
+    The shape: `work-state:` present, and NONE of `fork:` / `options:` /
+    `recommendation:` -- a step announcing that it finished, using the vocabulary that exists to
+    announce that it cannot.
 
     Diagnosis only. Nothing downstream branches on this: a malformed payload
     stays malformed, keeps error_class `decision`, and still fails the run
@@ -191,11 +181,10 @@ def stray_protocol_lines(body: str) -> list[tuple[int, str]]:
     """(1-based line number, prefix) for every line-anchored protocol token in
     a body that classified as none of the three protocols.
 
-    The warning face of D9 (rulings 4-2 residue and 4-4): a success whose body
-    carries `ERROR:` or `[BLOCKED:` at a line start, or a `DECISION:` line
-    whose tail does not parse, stays a success -- but passing it through with
-    no trace is exactly how D9 went unmeasured for a phase, so the caller gets
-    a report line instead of silence. Mid-sentence mentions do not anchor.
+    The warning face: a success whose body carries `ERROR:` or `[BLOCKED:` at
+    a line start, or a `DECISION:` line whose tail does not parse, stays a
+    success -- but passing it through with no trace would leave the stray
+    token unobserved, so the caller gets a report line instead of silence. Mid-sentence mentions do not anchor.
     """
     strays: list[tuple[int, str]] = []
     for number, line in enumerate(body.splitlines(), start=1):
@@ -302,15 +291,11 @@ def parse_payload(text: str) -> tuple[DecisionPayload | None, list[str]]:
         errors.append(f"'work-state:' must be one of {'/'.join(WORK_STATES)}, "
                       f"got {work_state[:40]!r}")
 
-    # `output:` missing under work-state: complete is NOT an error. It used to
-    # be, and that made a common model slip fatal: the run failed with
-    # error_class=decision, which takes neither retry nor debug, so a fork that
-    # had been raised perfectly well took the whole run down. Measured
-    # 2026-08-13 on sonnet with a form-(a)-shaped fixture: 3 of the 6 samples
-    # that reached `complete` omitted the line, and rewording the prompt rule
-    # into the positive did not move it. A payload without it is still fully
-    # answerable -- it just cannot take form (a), which adopts that very value
-    # -- so it degrades to a (b) re-run under B_REASON_NO_OUTPUT rather than
+    # `output:` missing under work-state: complete is NOT an error: an error
+    # would fail the run with error_class=decision, which takes neither retry
+    # nor debug, so a fork that had been raised perfectly well would take the
+    # whole run down. A payload without it is still fully answerable -- it just
+    # cannot take form (a), which adopts that very value -- so it degrades to a (b) re-run under B_REASON_NO_OUTPUT rather than
     # killing the run (xml-wf-decision-request.md §1, §6).
     output = "\n".join(sections.get("output", [])).strip() or None
 

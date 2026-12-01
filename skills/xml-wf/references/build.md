@@ -190,7 +190,7 @@ Under `--backend llm`, the value `run-llm` passes, no model is matched against a
 catalog either and no CLI starts; `run-llm` resolves the models through the
 host's native subagent facility.
 
-**Approved candidates per layer (2026-08-17).** The split records which role
+**Approved candidates per layer.** The split records which role
 each model was measured in — it is not a cost ranking, and fitness for one
 layer never transfers to the other.
 
@@ -203,12 +203,10 @@ layer never transfers to the other.
 
 - `execution-profiles.md`'s CC and Pi cells — these are delegated children.
 - `model_map.json`'s `cc` and `llm` values — same.
-- `model=` on an xml-wf step — a delegated child, and after this rename a tier
+- `model=` on an xml-wf step — a delegated child, and a tier
   name rather than a model name at all.
 - an `ask=` judge model or a `decider-model=` adjudicator. An adjudicator is a
-  delegated call, not a driver. The row above used to call this "an
-  adjudication" — the single most misleading phrase in it — and that wording
-  has been removed.
+  delegated call, not a driver.
 
 **What the list DOES constrain — the positive set, enumerated per skill and
 per backend:**
@@ -226,26 +224,17 @@ very document — xml-wf's own canonical reference — yet under xml-wf's two
 batch backends it governs nothing in that skill. That is not an oversight — a
 deterministic runner has no driver to constrain.
 
-**Honest note on adjudicators.** Removing "an adjudication" from the
-Orchestrator row leaves adjudicator selection ungoverned by this list, and
-this section will not pretend otherwise. The natural redirect is the Measured
+**Adjudicator selection.** Adjudicator selection is not governed by
+this list. The natural redirect is the Measured
 floors table's "Ruling on one" column below, but that column has exactly
-**one** populated cell (`google/gemini-3.1-flash-lite`, 40/40, 2026-08-13):
+**one** populated cell (`google/gemini-3.1-flash-lite`, 40/40):
 `haiku` and `sonnet` carry dashes, and `opus` — the model `model.py`'s
 `DEFAULT_DECIDER_MODEL` (`ultra`) resolves to by default — has no row in that
 table at all. The redirect therefore points at an instrument that has never
 measured the default.
 
-- Adjudicator selection is currently governed by a single measurement of a
-  non-default model, not by the layer list above and not by a floor. Naming
-  the gap is what this note does; closing it is not in scope here.
-- What would close it is a ruling-rate measurement of the models actually used
-  as `decider-model=` — `opus` first. That is a separate task, not undertaken
-  in this pass.
-
 Both tables in `model_map.json` currently bind all three classes to Anthropic
-model names (the same `haiku`/`sonnet`/`opus` values used before the rename —
-no longer identity, since the keys are now `basic`/`pro`/`ultra`), so choosing
+model names, so choosing
 a non-Anthropic candidate means editing that table's values.
 
 **Measured floors.** Two capabilities are separate and must be chosen
@@ -253,12 +242,12 @@ separately: *raising* a `DECISION:` fork (noticing the task is under-specified
 — spec.md § Execution semantics) and *ruling* on one. Raising is the harder
 act, and its failures are silent: the model picks a reading and returns ok.
 
-| Model | Raising a fork | Ruling on one | Measured |
+| Model | Raising a fork | Ruling on one | Source |
 |---|---|---|---|
-| `haiku` | 0/10 (silent, samples disagreed) | — | 2026-08-12, byte-identical prompts |
-| `sonnet` | 9/10 | — | 2026-08-12, same prompts |
-| `google/gemini-3.1-flash-lite` | 0/1 (silent, the haiku failure exactly) | 40/40 as `decider-model` | 2026-08-13 (`scripts/evals/adjudicator_smoke.py`) |
-| `google/gemini-3.5-flash-lite` | 3/3 well-formed | — | 2026-08-13, one ambiguous fixture |
+| `haiku` | 0/10 (silent, samples disagreed) | — | byte-identical prompts |
+| `sonnet` | 9/10 | — | same prompts |
+| `google/gemini-3.1-flash-lite` | 0/1 (silent, the haiku failure exactly) | 40/40 as `decider-model` | `scripts/evals/adjudicator_smoke.py` |
+| `google/gemini-3.5-flash-lite` | 3/3 well-formed | — | one ambiguous fixture |
 
 Reading these numbers:
 
@@ -269,15 +258,15 @@ Reading these numbers:
   for a fork-prone step does not make the fork cheaper; it makes it invisible.**
 - **A measurement licenses a role, not a family name.** The two flash-lite
   variants hold opposite records, so neither name generalizes: `3.5-flash-lite`
-  raised 3/3 here yet was **rejected for the orchestrator layer on 2026-08-17**
-  (driving an `orchestrator` run it set no timeout on any of its 3
-  delegations and dropped every other element that harness reference requires),
+  raised 3/3 here yet is **not an orchestrator-layer candidate**,
   while `3.1-flash-lite` raised nothing yet ruled 40/40. Read every model name
   in this section as a claim about the role it was measured in, and re-measure
   before reusing one in the other role.
-- `adjudicator_smoke.py`'s default moved to `3.5-flash-lite` on 2026-08-17 to
-  match the measurement-layer list, so the 40/40 above belongs to
-  `3.1-flash-lite` and a re-run is a new sample, not a continuation of it.
+- `scripts/evals/adjudicator_smoke.py` defaults to
+  `google/gemini-3.5-flash-lite`; the 40/40 above belongs to
+  `google/gemini-3.1-flash-lite`, so reproduce it with
+  `--model google/gemini-3.1-flash-lite`. A default run is a new sample, not a
+  continuation.
 - **The tier vocabulary itself carries no floor guarantee.** A tier value is
   a difficulty label a builder assigns, not a model; the floor above belongs
   to whichever model that tier currently resolves to in `model_map.json`

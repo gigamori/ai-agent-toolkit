@@ -1,18 +1,13 @@
 """Static text appended to every step prompt.
 
-This is the only surviving descendant of the v1 defensive-prompt apparatus:
-five rules aimed at the step agent (the orchestrator is Python and needs no
+Five rules aimed at the step agent (the orchestrator is Python and needs no
 persuasion).
 
-Rule 4 exists because rule 5 was the only response template in the prompt.
-Measured 2026-08-13: 7 of 45 unambiguous steps (15.6%) wrapped a plain
-completion report in the `DECISION:` channel -- `work-state:` and `output:`
-with no fork named, the marker line reading `none` or `N/A -- task
-unambiguous`. The rate did not move when the interpolated value was made
-ordinary, so the trigger was not a strange input; what the prompt lacked was
-any shape for the normal ending. Rule 4 supplies one in a single line and
-deliberately does NOT template it -- a long skeleton is what §12 twice
-measured being transcribed verbatim (xml-wf-decision-request.md §18.3, B-1).
+Rule 4 exists because rule 5 is the only response template in the prompt: with
+no shape for the normal ending, a plain completion report gets wrapped in the
+`DECISION:` channel (`work-state:` and `output:` with no fork named). Rule 4
+supplies one in a single line and deliberately does NOT template it -- a long
+skeleton gets transcribed verbatim (xml-wf-decision-request.md §18.3, B-1).
 
 Rule 5 (the `DECISION:` channel) is injected on every step rather than opted
 into per step, because the whole point is that forks are not foreseeable --
@@ -22,39 +17,28 @@ Its firing barriers are inline for the same reason the fields are: a rule
 that has to be recalled from elsewhere is a rule that decays.
 
 Rule 5's `output:` requirement is stated in the positive ("when work-state is
-complete the output line is REQUIRED"). The first wording said only "leave the
-output line out entirely unless work-state is complete" -- a permission to omit,
-with the requirement left implicit in the template line above it -- and a sonnet
-step duly returned `work-state: complete` with no `output:` line (measured
-2026-08-13, twice out of two in an E2E and 3 of 6 `complete` samples in the
-eval; the rewording did not measurably move that rate). It is asked for because
-form (a) adopts that value and cannot happen without it -- but the system no
-longer depends on getting it: a payload that omits it degrades to a (b) re-run
-under B_REASON_NO_OUTPUT instead of failing the run
+complete the output line is REQUIRED"), not as a permission to omit. It is
+asked for because form (a) adopts that value and cannot happen without it --
+but the system does not depend on getting it: a payload that omits it degrades
+to a (b) re-run under B_REASON_NO_OUTPUT instead of failing the run
 (xml-wf-decision-request.md §1, §6, §12).
 
 Rule 6 is injected only on a step that declares `output=` with
 `output-type="value"` and no `schema=` (stepio.value_output_rule_applies). Such
 a step's variable receives the response body verbatim (stepio.unwrap_value's
-plain-text fallback), and prose is what that produced: measured 2026-08-18,
-a bare value came back 0 times in 28 samples across three substrates, and an
-earlier attempt that stated the requirement as an abstract rule ("that report is
-the value the task asks for and no other words") moved the rate not at all and
-was reverted.
+plain-text fallback), and prose is what that produces.
 
-What is left is a slot to copy. Everything this prompt has measurably steered --
+What works is a slot to copy. Everything this prompt steers reliably --
 the five-field DECISION payload, `work-state:`'s bare word, rule 5's `output:`
-line (0/15 -> 24/24 when its wording changed) -- is a labeled line, and every
-abstract rule tried here has failed. So rule 6 asks for one line and lets code
+line -- is a labeled line. So rule 6 asks for one line and lets code
 read it back syntactically (stepio.extract_value_line), rather than asking the
 step to shape its whole response.
 
 Two details are deliberate. It says "include in rule 4's report" rather than
 restating what the report should be: rule 4 says "no marker, no template", and a
 line that declares itself part of rule 4's report resolves that collision in the
-wording instead of leaving two orders to arbitrate -- the collision class §12
-measured once already, when "Reply with exactly these lines" met run-llm's own
-reply contract and the request vanished as an `aborted`. And it demands no
+wording instead of leaving two orders to arbitrate -- the collision class of a
+wording meeting an execution layer's own reply contract. And it demands no
 position ("include", not "end with"), so the run-llm sentinel requirement (the
 LAST non-empty line of the result file, stepio.sentinel_line) stays satisfiable
 without a special case; extraction takes the last match, so a free position
@@ -63,10 +47,7 @@ costs nothing (xml-wf-decision-request.md §18.6, §12, §18.3).
 Rule 5 deliberately avoids the word "reply" and pivots on "final response":
 each execution layer defines where the final response goes (run-cc: the
 response itself; run-llm: stepio.RESULT_PROTOCOL's result FILE, with
-the reply channel carrying only a one-line OK/ERROR). An earlier wording said
-"Reply with exactly these lines", and a run-llm subagent duly put the payload
-into the reply channel and wrote no result file -- the request vanished as an
-`aborted` (measured 2026-08-13 E2E; xml-wf-decision-request.md §12).
+the reply channel carrying only a one-line OK/ERROR).
 """
 
 GUARDRAILS = """\
@@ -176,7 +157,7 @@ wrong autonomous ruling propagates downstream."""
 # stays the §13.3 text format -- the caller renders this object into it -- so
 # both deciders still land in decision.parse_answer, the single validity gate
 # (§13.3, §15.2). Free-text generation would reintroduce the transcription trap
-# §12 measured (a model copying a template's parenthetical into the value).
+# (a model copying a template's parenthetical into the value).
 DECIDE_PROMPT = """\
 ## Decision request from step '{step_id}'
 
@@ -202,18 +183,17 @@ DECIDE_SCHEMA = """\
 # single validity gate for every decider: schema where one exists, this shape
 # where it does not.
 #
-# Three rules earn their place, all from measurement:
+# Three rules earn their place:
 # - the template block carries `<...>` placeholders only, with every condition
 #   after it, and states requirements in the positive: an explanation next to a
 #   value gets transcribed with the value, and a requirement phrased as
-#   permission-to-omit gets read as permission (§12, both measured).
+#   permission-to-omit gets read as permission.
 # - "final response" rather than "reply": each execution layer defines where a
-#   final response goes, and "reply" collided with a layer's own reply-channel
-#   contract once already (§12).
-# - nothing above the ruling and no quoting of the request. Prose above a
-#   protocol line is measured behaviour (§16's preamble claim exists because a
-#   step did it 3 times in 10), and here it would push the first line off the
-#   anchor that decides between `option:` and `escalate:`. Quoting is worse
+#   final response goes, and "reply" collides with a layer's own reply-channel
+#   contract.
+# - nothing above the ruling and no quoting of the request. Models put prose
+#   above a protocol line (§16's preamble claim), and here it would push the
+#   first line off the anchor that decides between `option:` and `escalate:`. Quoting is worse
 #   than untidy: the reply is classified before it reaches the adjudicator's
 #   own parsing, so a quoted request can make the whole response read as a
 #   fresh DECISION: request (§17.1).

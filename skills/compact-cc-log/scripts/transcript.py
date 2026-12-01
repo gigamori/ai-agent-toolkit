@@ -29,12 +29,9 @@ Exit codes: 0 for ok/candidates, 1 for not_found/empty/error.
 LAST user-type record is excluded. A slash-invocation (e.g. this very
 `/compact-cc-log --current` call) writes 2-3 user-type records that share
 that same max timestamp (an invocation record, and for skills, an isMeta
-expansion) — verified empirically 2026-08-08 by inspecting cc_event rows
-around a live /model invocation: caveat + command-name + command-stdout all
-land on one identical timestamp, distinct from the next real turn. Cutting
-by `ts >= max(user_ts)` removes that whole group (plus any of the current
-turn's own tool calls already logged), without needing cc_turn's lead()
-turn-boundary machinery, which is ambiguous under same-timestamp ties.
+expansion). Those records all land on one identical timestamp, distinct from
+the next real turn. Cutting by `ts >= max(user_ts)` removes that whole group
+(plus any of the current turn's own tool calls already logged).
 """
 
 from __future__ import annotations
@@ -51,14 +48,12 @@ import duckdb
 # Duplicated on purpose: these skill scripts are self-contained (`uv run` with
 # PEP 723 deps, no shared package). The same logic lives in
 # `skills/inspect-cc-log/scripts/query.py`, `skills/revert/scripts/revert_cc_log_extract.py`,
-# and `plugins/llm-wiki/llmwiki/ingest/cc_paths.py`. Design:
-# `_projects/llm-wiki/project-notes/specs/cc-config-dir-skills.md`.
+# and `plugins/llm-wiki/llmwiki/ingest/cc_paths.py`.
 #
-# Semantics replicate Claude Code's own handling of the value (verified on
-# Windows, 2026-07-28): it is LITERAL — no `~`-expansion, no env-var expansion —
-# and a relative value resolves against the process cwd. Only the built-in
-# default `~/.claude` is expanduser'd. Readers scan the union of both universes,
-# env first.
+# Semantics replicate Claude Code's own handling of the value: it is LITERAL —
+# no `~`-expansion, no env-var expansion — and a relative value resolves
+# against the process cwd. Only the built-in default `~/.claude` is
+# expanduser'd. Readers scan the union of both universes, env first.
 _CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 _DEFAULT_PROJECTS_GLOB = "~/.claude/projects/**/*.jsonl"
 _GLOB_ANCHOR = f"'{_DEFAULT_PROJECTS_GLOB}'"
@@ -147,12 +142,10 @@ def _cut_boundary_ts(con: duckdb.DuckDBPyConnection, session_id: str):
 
     Must query cc_block (role='user' AND block_type='text'), NOT cc_event
     (type='user' AND role='user'): a tool_result is ALSO logged as a
-    type='user'/role='user' record (verified against this skill's own live
-    session 2026-08-08 -- during an execute-mode turn with many tool calls,
-    cc_event's max(ts) tracked the latest tool_result, landing ~8 minutes
-    after the true last human prompt and leaking the whole in-progress turn
-    into the transcript). block_type='text' isolates actual authored text
-    from tool_result/tool_use blocks.
+    type='user'/role='user' record (cc_event's max(ts) would track the latest
+    tool_result, landing after the true last human prompt and leaking the
+    whole in-progress turn into the transcript). block_type='text' isolates
+    actual authored text from tool_result/tool_use blocks.
     """
     row = con.execute(
         "SELECT max(ts) FROM cc_block WHERE session_id = ? AND role = 'user' AND block_type = 'text'",

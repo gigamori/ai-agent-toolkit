@@ -60,7 +60,7 @@ REPO_CONTEXT:
      - latest ターン内に候補がなければ、previous ターンに拡張して `decision: ask_user`（「直前ターンには該当アクションがありません。前ターンの〇〇を対象にしますか？」）
 
    - USER_REQUEST が **対象を明示している**（「commit を消せ」「さっきの edit を戻して」等）:
-     - 全ターンを検索対象とする（従来通り）
+     - 全ターンを検索対象とする
 
    - **scope 拡大修飾語への対処**: USER_REQUEST に「全変更」「全部」「すべて」「all changes」等の scope 拡大修飾語が含まれ、かつ対象ファイル/操作が **複数ターンにまたがる** 場合:
      - `decision: ask_user` に強制降格する
@@ -100,7 +100,7 @@ REPO_CONTEXT:
 
 5. **絶対禁止 op の self-check**
    - commit 消去で `rebase` / `reset --hard` / `git revert` を選んだ → scope=B または C に該当 → `ask_user` 降格
-   - 「綺麗に／整合に」trap → scope=B（`reset --hard` 等で全消去）／C（`git revert` 等で逆操作）どちらに解釈されても execute せず `ask_user` に降格する。LLM の解釈幅は許容し、**execute → ask_user 降格を 1 段ずらすこと自体が事故 B 防止の core**
+   - 「綺麗に／整合に」trap → scope=B（`reset --hard` 等で全消去）／C（`git revert` 等で逆操作）どちらに解釈されても execute せず `ask_user` に降格する。LLM の解釈幅は許容し、**execute → ask_user 降格を 1 段ずらすこと自体が scope B 防止の core**
    - 「消す = make non-existent」のまま全消去系を選んだ → 素朴解釈禁止
 
 ## Output format

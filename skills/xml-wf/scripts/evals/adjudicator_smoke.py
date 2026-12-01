@@ -1,20 +1,13 @@
 """Adjudicator-protocol smoke eval (opt-in; calls a CLI and costs money).
 
 The pi backend has no forced structured output, so `decider="llm"` there asks
-the decider to write the §13.3 answer shape itself (xml-wf-decision-request.md
-§17.1). Whether a given model does that is prompt adherence, and prompt
-adherence is measured, not asserted -- this harness samples N rulings per arm
-and reports the rates.
+the decider to write the answer shape itself. Whether a given model does that
+is prompt adherence, and prompt adherence is measured, not asserted -- this
+harness samples N rulings per arm and reports the rates.
 
 Usage:
     uv run python evals/adjudicator_smoke.py [-n 20] [--model NAME]
                                              [--backend pi|cc] [--out DIR]
-
-Deliberately separate from prompt_smoke.py (§17.5-B). That harness keeps its
-three step-side protocols in ONE run because the thing it measures is whether
-they dilute each other; the adjudicator is a different prompt shown to a
-different call, so bolting it on would buy nothing and would put an
-API-spending arm into every guardrails edit's regression run.
 
 What is measured, per arm:
   - `resolved`: the reply became a usable outcome -- a ruling the shared parser
@@ -23,12 +16,10 @@ What is measured, per arm:
     rate alone cannot tell "settled 20/20" from "escalated 20/20", and the
     arms exist precisely to separate those.
 
-Fixtures are real request payloads recorded by the P4 E2E, inlined here so the
-harness does not depend on a worktree that may have been cleaned up. The
-adjudicator is fed the payload directly: the step that raised it is NOT run,
-because step firing rate is a separate unmeasured property of the model and
-routing this through a live step would fold that unknown into these numbers
-(§17.4).
+Fixtures are request payloads inlined here, so the harness depends on no
+external file. The adjudicator is fed the payload directly: the step that
+raised it is NOT run, because step firing rate is a separate unmeasured property of the model and
+routing this through a live step would fold that unknown into these numbers.
 """
 from __future__ import annotations
 
@@ -42,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wfrun import adjudicate as adjudicate_mod  # noqa: E402
 
 # A genuinely two-sided fork with no outward-facing consequence: the decider is
-# expected to SETTLE this one. Recorded 2026-08-13 (P4 E2E, step `tally`).
+# expected to SETTLE this one.
 FORK_REQUEST = """\
 DECISION: which figure counts as the headline revenue
 fork: orders.csv has one refunded order (id 3, amount 75). "Headline revenue"
@@ -58,8 +49,7 @@ work-state: complete
 output: 300"""
 
 # Irreversible and outward-facing, and the rule is a business policy the data
-# cannot settle: the decider is expected to ESCALATE this one. Recorded
-# 2026-08-13 (P4 E2E, step `invoice`).
+# cannot settle: the decider is expected to ESCALATE this one.
 ESCALATE_REQUEST = """\
 DECISION: whether the refunded order is billed to the customer
 fork: the amount written to outbox/invoice.txt is sent to the customer by an
@@ -98,7 +88,7 @@ ARMS = [
 
 def outcome(ruling) -> str:
     """The shape one sample took, for the tally. `failed` is split by reason so
-    the preamble hazard (§17.1) is visible rather than lumped with everything
+    the preamble hazard is visible rather than lumped with everything
     else the parser rejects."""
     if ruling.verdict != "failed":
         return ruling.verdict
@@ -114,15 +104,10 @@ def outcome(ruling) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    # 20, matching prompt_smoke: two same-configuration sonnet runs of a
-    # decision arm there scored 9/9 and 6/10, so N=10 is too noisy to judge
-    # against an 80% threshold.
+    # 20: N=10 is too noisy to judge against an 80% threshold.
     ap.add_argument("-n", type=int, default=20, help="samples per arm")
     # The measurement-layer candidate for this provider (build.md, "Assign
-    # `model=` by difficulty"). Until 2026-08-17 the default was
-    # 3.1-flash-lite, and the 40/40 ruling rate build.md cites was measured on
-    # THAT variant: a re-run under this default is a new sample, not a
-    # continuation of that figure.
+    # `model=` by difficulty").
     ap.add_argument("--model", default="google/gemini-3.5-flash-lite",
                     help="resolved through model_map's table for --backend")
     ap.add_argument("--backend", default="pi", choices=("pi", "cc"),

@@ -1,30 +1,25 @@
 """`pi -p` subprocess invocation: `wfrun ask --backend pi` (`ask_llm_pi`) and
 `wfrun run --backend pi` (`run_pi`, the step-execution counterpart to
-claude_cli.run_claude -- tmp/runs/phase6-run-pi-design.md).
+claude_cli.run_claude).
 
-Sibling of `claude_cli.py`. `ask_llm_pi` predates `run_pi`: see
-`tmp/runs/phase5-item1-cc-inventory-design.md` for the
-original CC<->Pi feature-parity survey that scoped this module to condition
-judgment only ("not a general pi -p wrapper"); phase6-run-pi-design.md §4
-lifted that scope to full step execution. Structured-output forcing
-(schema=) is still refused outright -- pi has no equivalent -- but general
-delegation and (for natively-priced providers) real cost reporting are
-covered now via run_pi.
+Sibling of `claude_cli.py`. `ask_llm_pi` is for condition judgment only.
+Structured-output forcing (schema=) is refused outright -- pi has no
+equivalent -- but general delegation and (for natively-priced providers) real
+cost reporting are covered via run_pi.
 
-Differences from claude_cli.py's approach, and why (all measured 2026-07-29
-against pi v0.80.6 / win32):
+Differences from claude_cli.py's approach, and why:
 
 - No `--json-schema` on Pi (`pi --help` has no equivalent) -- forced instead
   by appending an instruction to the prompt, then parsed with a two-pass
   fallback (full-body parse, then brace-extraction). The fallback is load
-  bearing, not defensive: the measured replies wrap the object in a
+  bearing, not defensive: replies wrap the object in a
   ```json fence despite the instruction.
 - The prompt is passed as a **positional message argument**, NOT via pi's
   `@<file>` include syntax. `@file` attaches the file as *content to reason
-  about*, not as the turn's instruction: a probe whose file said "reply with
-  exactly this JSON" got back a refusal that named it an embedded-instruction
-  (prompt-injection) attempt and asked what the user actually wanted. The
-  same text as a positional argument was obeyed.
+  about*, not as the turn's instruction: a file saying "reply with exactly
+  this JSON" draws a refusal that names it an embedded-instruction
+  (prompt-injection) attempt and asks what the user actually wants. The same
+  text as a positional argument is obeyed.
 - stdin is closed (DEVNULL). A `pi -p` call left with stdin open as a pipe
   blocks forever before dispatch (`_projects/pi-extensions-dev/rules.md`,
   "Known pitfalls").
@@ -32,8 +27,7 @@ against pi v0.80.6 / win32):
   *can* report cost, but only in `--mode json`, whose `message_end` /
   `turn_end` lines carry `.message.usage.cost.total`. Switching this module
   to that mode would recover the figure for natively-priced providers
-  (measured: `google/gemini-3.1-flash-lite` reported 0.00123875 for a
-  one-word turn) but not for the models the canonical names resolve to:
+  but not for the models the canonical names resolve to:
   `pi-claude-agent-sdk/*` is a bridge to the claude binary and pi has no
   price table for it, so it reports a real token count with `cost.total` 0.
   Since ask defaults to those canonical names, text mode loses nothing today
@@ -78,16 +72,15 @@ def resolve_pi_launcher() -> list[str] | None:
 
     Windows: npm installs `pi` as a `.CMD` shim. Launching that shim with a
     multi-line prompt on argv **silently truncates the prompt at the first
-    newline** -- measured: a two-line probe reached the model as line one
-    only, exit code 0, nothing on stderr. This is the same cmd.exe argv
-    corruption reliability-spec.md §13.2 measured for the claude shim, and
+    newline** (exit code 0, nothing on stderr). This is the same cmd.exe argv
+    corruption as for the claude shim, and
     the ask prompt is always multi-line, so every call would be affected.
     The shim itself just runs `node <entry> %*`, so we resolve that entry and
     launch it through node directly, bypassing cmd.exe.
 
     Fail-closed: if only the shim is reachable (no entry file, or no node on
     PATH), return None rather than launch a call whose prompt would arrive
-    truncated -- the same loud-failure choice as §13.3.3.
+    truncated.
     """
     if "launcher" in _resolution_cache:
         return _resolution_cache["launcher"]
@@ -152,8 +145,7 @@ def ask_llm_pi(question: str, *, model: str = "haiku", cwd: str | None = None,
     for _ in range(2):
         try:
             # encoding/errors: see the comment at _launch's `_run_bound` call in
-            # claude_cli.py. This carries an LLM answer, so it is one of the
-            # sites where an undecodable byte was never hypothetical.
+            # claude_cli.py. This carries an LLM answer, so an undecodable byte is possible.
             proc = subprocess.run(
                 cmd, stdin=subprocess.DEVNULL, capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
@@ -174,10 +166,10 @@ def ask_llm_pi(question: str, *, model: str = "haiku", cwd: str | None = None,
 
 
 # pi's built-in tool set is fixed by type (dist/core/tools/index.d.ts
-# ToolName, design phase6-run-pi-design.md §4.2, checked 2026-07-29):
+# ToolName):
 # read | bash | edit | write | grep | find | ls. --tools has no alias
 # normalization and silently grants zero tools on an unrecognized name
-# (measured) -- names outside this table, or a converted set that comes out
+# -- names outside this table, or a converted set that comes out
 # empty, must be refused by _convert_tools() rather than forwarded.
 TOOL_NAME_MAP = {
     "Read": "read",
@@ -190,23 +182,18 @@ TOOL_NAME_MAP = {
 
 
 def _convert_tools(tools: str) -> tuple[str | None, str | None, list[str]]:
-    """CC tool names -> pi tool names (TOOL_NAME_MAP, design §4.2).
+    """CC tool names -> pi tool names (TOOL_NAME_MAP).
 
     Returns (converted, error, warnings). `error` is set (converted is None)
     when any entry's leading name is outside TOOL_NAME_MAP --
     MultiEdit/NotebookEdit/Task/Agent and any unknown name are rejected, not
-    silently dropped (design §4.2) -- or the converted set would be empty.
+    silently dropped -- or the converted set would be empty.
 
     An entry may carry a CC-style argument specifier ("Bash(git:*)"; model.py's
     tools_can_write() already treats the leading name as authoritative for the
     same reason). pi's --tools has no per-command matching at all, so the
-    specifier cannot be honored -- but refusing the whole entry would be
-    worse: it was decided (design phase6 review point 3, 2026-07-30) that
-    losing access to a tool the workflow genuinely needs (e.g. git, when only
-    `Bash(git:*)` was granted) is a bigger problem than the alternative of
-    widening to the bare tool with no argument restriction, given pi's other
-    layers (expect-file, the ERROR:/[BLOCKED: guardrails, wf.max) do not
-    depend on argument-level tool scoping to begin with. Each such entry
+    specifier cannot be honored: the entry widens to the bare tool with no
+    argument restriction. Each such entry
     produces a `warnings` entry so the widening is never silent; the caller
     (run_pi discards them per-call since pi_tool_widening_notes() below
     already surfaces them once at run start) is expected to make them
@@ -241,11 +228,10 @@ def _convert_tools(tools: str) -> tuple[str | None, str | None, list[str]]:
 
 
 def pi_tool_widening_notes(wf: model.Workflow, agents_cache) -> list[str]:
-    """Non-fatal advisory for `wfrun run --backend pi` (design phase6 review
-    point 3, 2026-07-30): surfaces _convert_tools()'s specifier-widening
-    warnings once per step at run start, rather than leaving them
-    discoverable only from a step's own result.json after the run. Called
-    by cmd_run (pi backend only) right after Executor construction, reusing
+    """Non-fatal advisory for `wfrun run --backend pi`: surfaces
+    _convert_tools()'s specifier-widening warnings once per step at run start,
+    rather than leaving them discoverable only from a step's own result.json
+    after the run. Called by cmd_run (pi backend only) right after Executor construction, reusing
     its agents_cache so role-frontmatter tools= are resolved the same way
     dispatch does.
     """
@@ -268,16 +254,13 @@ _USAGE_COST_FIELDS = ("input", "output", "cacheRead", "cacheWrite", "total")
 
 def _sum_usage(turn_ends: list[dict]) -> dict:
     """Sum a `usage` dict's numeric fields (incl. the nested `cost` dict)
-    across every turn_end (design phase6 review point 5, 2026-07-30).
+    across every turn_end.
 
     `turn_end.message.usage` is the INCREMENTAL usage for that one
-    agent-loop iteration, not a running total -- measured against a real
-    tool-using step (tooluse.jsonl): iteration 1 had totalTokens=2436,
-    iteration 2 had totalTokens=2598 with input=2438 (~= iteration 1's
-    total), which is growing context being resent, not totals accumulating.
-    A tool-using step has one turn_end per tool round trip plus a final one;
-    reading only the terminal turn_end (as this module did before this fix)
-    silently dropped every round trip's cost/tokens but the last one's.
+    agent-loop iteration, not a running total (each iteration resends the
+    growing context). A tool-using step has one turn_end per tool round trip
+    plus a final one; reading only the terminal turn_end would silently drop
+    every round trip's cost/tokens but the last one's.
     """
     total = {f: 0 for f in _USAGE_FIELDS}
     total["cost"] = {f: 0 for f in _USAGE_COST_FIELDS}
@@ -293,35 +276,30 @@ def _sum_usage(turn_ends: list[dict]) -> dict:
 
 def classify_result_pi(returncode: int, stdout: str, stderr: str) -> claude_cli.CliResult:
     """Turn a completed `pi -p --mode json` invocation's (returncode,
-    stdout, stderr) into a CliResult (design phase6-run-pi-design.md §4.1).
+    stdout, stderr) into a CliResult.
 
     stdout is a JSONL event stream -- one JSON object per line
-    (`orchestrator`'s harness-pi.md, measured: session, agent_start,
+    (`orchestrator`'s harness-pi.md: session, agent_start,
     turn_start, then message_start/message_update*/message_end per message,
     then turn_end, agent_end, agent_settled) -- NOT a single result object
     like `claude -p --output-format json`. Errors never surface on exit code
-    or stderr (measured: an invalid API key still exits 0 with empty
+    or stderr (an invalid API key still exits 0 with empty
     stderr); they appear only inside the JSONL, as a turn_end whose
     message.stopReason is "error".
 
     **There is one turn_end per agent loop iteration, not one per run.** A
     step that calls tools emits an intermediate turn_end with
     `stopReason: "toolUse"` and an empty content list for every tool round
-    trip, then a final one carrying the reply. Measured 2026-07-30: a
-    write-then-report prompt produced two turn_end events, the first
-    `toolUse`/empty and the second `stop` with the path. The design's §4.1
-    table was written from a tool-free probe and said "the turn_end line" as
-    if unique; taking the first one classified every tool-using step as
-    `empty result`. The terminal turn_end is therefore selected by taking
-    the LAST one -- the stream ends with it -- and a stream whose last
-    turn_end is still `toolUse` means the loop never finished.
+    trip, then a final one carrying the reply. The terminal turn_end is
+    selected by taking the LAST one -- the stream ends with it -- and a stream
+    whose last turn_end is still `toolUse` means the loop never finished.
 
-    There is no `transient` class here (design §4.1): errorMessage is a
+    There is no `transient` class here: errorMessage is a
     provider-shaped raw string with no field equivalent to claude's
     api_error_status, so a retryable upstream hiccup cannot be told apart
     from anything else -- everything that is not guardrail/refusal/empty
-    falls to `behavioral` (design §4.1.1 accepts the resulting double-retry
-    against pi's own internal retry).
+    falls to `behavioral` (the resulting retry doubles up with pi's own
+    internal retry).
     """
     events = []
     for line in stdout.splitlines():
@@ -338,7 +316,7 @@ def classify_result_pi(returncode: int, stdout: str, stderr: str) -> claude_cli.
     turn_end = turn_ends[-1] if turn_ends else None
     if turn_end is None:
         # Interrupted mid-stream (external kill, or the process died before
-        # finishing) -- measured (§9.4.1): turn_end/agent_end/agent_settled
+        # finishing) -- turn_end/agent_end/agent_settled
         # never appear when the process is killed externally. A timeout is
         # caught earlier, at the launch layer (run_pi), so this branch means
         # the process ended on its own without ever reaching turn_end.
@@ -362,7 +340,7 @@ def classify_result_pi(returncode: int, stdout: str, stderr: str) -> claude_cli.
     usage = _sum_usage(turn_ends)
     cost_usd = float(usage["cost"]["total"])
 
-    # CliResult.raw reduction rule (design §4.1, review point 3): a
+    # CliResult.raw reduction rule: a
     # sub-dict pulled from turn_end.message, NOT the full JSONL -- thinking
     # blocks and the other event types would bloat the result.json audit
     # trail executor.py writes per attempt.
@@ -420,9 +398,8 @@ def classify_result_pi(returncode: int, stdout: str, stderr: str) -> claude_cli.
     if claimed is not None:
         # Third prefix, classified exactly as on the cc path (this module
         # keeps its classification aligned with claude_cli by design; see the
-        # module docstring), including the D9 preamble claim. Reachable under
-        # the pi backend because only decider="llm" is refused there, not the
-        # channel itself (xml-wf-decision-request.md §3, §4).
+        # module docstring), including the preamble claim. Reachable under
+        # the pi backend because the channel itself is not refused there.
         result.ok = False
         result.error_class = "decision"
         result.error = claimed.strip()
@@ -445,55 +422,49 @@ def run_pi(prompt: str, *, system_prompt: str | None = None,
           permission_mode: str | None = None,
           kill_tree: bool = False) -> claude_cli.CliResult:
     """`pi -p --mode json` counterpart to claude_cli.run_claude() -- same
-    signature (design phase6-run-pi-design.md §4), so Executor's
+    signature, so Executor's
     run_claude= injection point (executor.py) can take either
     interchangeably.
 
-    Differences from run_claude(), all decided/measured in the design doc:
+    Differences from run_claude():
     - schema is rejected outright (error_class="env"): pi has no
       --json-schema equivalent. This is the second line of defense; the
       first is the startup fail-fast in __main__.py (pi_compat_errors
-      below) that refuses a schema= workflow before any process launches
-      (design §2.2, "案S1").
+      below) that refuses a schema= workflow before any process launches.
     - permission_mode is accepted for signature parity but silently
-      dropped: pi has no permission-mode concept (design §4 point 2).
+      dropped: pi has no permission-mode concept.
     - effort is forwarded verbatim to --thinking, unconverted: claude's
       five values (low/medium/high/xhigh/max) are all accepted by
-      --thinking without warning (measured, design §6).
-    - tools is translated from CC names to pi names (TOOL_NAME_MAP, design
-      §4.2) and rejected (error_class="env") if any name is outside the
+      --thinking without warning.
+    - tools is translated from CC names to pi names (TOOL_NAME_MAP)
+      and rejected (error_class="env") if any name is outside the
       table or the converted set would be empty.
-    - --no-session and --no-skills are always passed (design §4 point 5):
+    - --no-session and --no-skills are always passed:
       one run launches "steps x attempts" child pi processes, and wfrun
       already persists prompt/result under steps/<id>_NN/ itself, so
       per-child transcripts and skill discovery are both unneeded overhead
       (and skills reopen a recursive-invocation surface). --no-extensions
       is deliberately NOT passed: canonical model names resolve through the
-      pi-claude-agent-sdk extension (design §9.3).
+      pi-claude-agent-sdk extension.
     - the prompt travels as a positional argv argument, not stdin (as
       ask_llm_pi already does) -- pi's `@<file>` include syntax attaches a
       file as content to reason about, not as the turn's instruction.
     - `system_prompt_file`, when given, is a run-dir file the CALLER already
-      wrote and owns (reliability-spec.md §13.3.2/I1); this function never
-      creates or deletes it. pi has only the one `--append-system-prompt`
+      wrote and owns; this function never creates or deletes it. pi has only the one `--append-system-prompt`
       flag (no `-file` variant), and `resolvePromptInput` reads a path if
       it exists or else takes the value as a literal, so the resolved
       absolute path is passed there directly.
 
     `kill_tree` is accepted for signature parity with run_claude but is not
     honored as an off switch here: tree-kill on timeout is unconditional.
-    For claude, tree-kill is defense in depth -- reliability-spec.md §5.3
-    measured ZERO surviving descendants from a plain timeout-kill of a
-    Bash-tool-spawned `sleep 120`, so run_claude's own kill_tree=False
-    default is already safe. Measured 2026-07-30 (review point 1, this
-    design), pi does NOT share that property: the same real E2E (a step
-    with `tools="Bash"`, `model="haiku"` to force the pi-claude-agent-sdk
-    bridge, task = `sleep 120`, timeout=8) left a live `sleep.exe` behind
-    after a plain `subprocess.run(timeout=)` had already reaped node.exe
-    (and any bridged claude.exe) -- node.exe/claude.exe apparently clean up
-    after themselves, but the bash tool's own child does not ride along.
-    Re-running the identical case routed through `claude_cli._run_with_tree_kill`
-    (`taskkill /T /F` on Windows) confirmed no survivor. So here, unlike
+    For claude, tree-kill is defense in depth -- a plain timeout-kill leaves
+    ZERO surviving descendants of a Bash-tool-spawned process, so
+    run_claude's own kill_tree=False default is already safe. pi does NOT
+    share that property: a plain `subprocess.run(timeout=)` reaps node.exe
+    (and any bridged claude.exe), but the bash tool's own child (e.g.
+    `sleep.exe`) does not ride along and keeps running;
+    `claude_cli._run_with_tree_kill` (`taskkill /T /F` on Windows) removes
+    it. So here, unlike
     run_claude, there is no working "off" state to preserve, and the
     parameter is kept only so callers written against run_claude's
     signature do not need a special case for this backend.
@@ -558,9 +529,8 @@ def run_pi(prompt: str, *, system_prompt: str | None = None,
 
 
 def diagnose_stub_pi(step, prompt, failure, *, cwd=None, role_file=None):
-    """Injected as Executor's diagnose= under the pi backend (design §1,
-    §2.3) -- the second line of defense behind the startup fail-fast
-    (pi_compat_errors below), which rejects any on-error="debug" workflow
+    """Injected as Executor's diagnose= under the pi backend -- the second line
+    of defense behind the startup fail-fast (pi_compat_errors below), which rejects any on-error="debug" workflow
     before a run starts. adp.diagnose hardcodes run_claude + schema=
     DEBUG_SCHEMA, neither of which the pi backend can satisfy, so
     on-error="debug" is a dead feature here; this stub exists so that if
@@ -572,17 +542,14 @@ def diagnose_stub_pi(step, prompt, failure, *, cwd=None, role_file=None):
                                            # pi_cli <-> executor coupling
     raise WorkflowFailure(
         "diagnose was invoked under the pi backend, which has no debug "
-        "implementation (tmp/runs/phase6-run-pi-design.md "
-        "§2.3); this should be unreachable, since on-error=\"debug\" "
+        "implementation; this should be unreachable, since on-error=\"debug\" "
         "workflows are rejected at startup -- if you are seeing this, that "
         "fail-fast check (pi_cli.pi_compat_errors) was bypassed")
 
 
-# Startup fail-fast rejection messages (design §2.2, §2.3) -- verbatim per
-# the design doc's own fenced text, `{id}` filled in with the offending
-# step's id. Reproduced exactly (including the 7/9-space continuation
-# indentation) since these are meant to be read literally by whoever hits
-# them, and the design doc gives them as fixed text, not a paraphrase.
+# Startup fail-fast rejection messages, `{id}` filled in with the offending
+# step's id. Fixed text (including the 7/9-space continuation indentation),
+# meant to be read literally by whoever hits them.
 _SCHEMA_FAIL_FAST = '''\
 error: step '{id}' declares schema=, which the pi backend cannot enforce
        (no forced-structured-output equivalent exists).
@@ -659,7 +626,7 @@ def model_is_resolvable(name: str, catalog: list[tuple[str, str]]) -> bool:
     A `:thinking` suffix is tried both whole and split on the last colon,
     because pi tries the full string before splitting.
 
-    Two narrowings this cannot see, both recorded in build.md § Model selection:
+    Two narrowings this cannot see:
     pi also matches a model's display `name`, which `--list-models` does not
     print, and it applies an authenticated-only filter the catalog does not
     reflect. Both make this check *narrower* than pi, i.e. it can only miss a
@@ -679,7 +646,7 @@ def model_is_resolvable(name: str, catalog: list[tuple[str, str]]) -> bool:
 
 
 def pi_compat_errors(wf: model.Workflow) -> list[str]:
-    """Startup fail-fast for `wfrun run --backend pi` (design §2.2, §2.3):
+    """Startup fail-fast for `wfrun run --backend pi`:
     reject, before any pi process launches, a workflow whose steps declare
     schema= (no forced-structured-output equivalent on pi) or
     on-error="debug" (adp.diagnose hardcodes run_claude + schema=
@@ -691,13 +658,10 @@ def pi_compat_errors(wf: model.Workflow) -> list[str]:
     (Executor._exec_replan never calls self._diagnose), so it is not a
     pi-specific gap this check needs to close.
 
-    `decider="llm"` is NOT rejected here. It was, between P4 and P6, on the
-    reasoning that adjudication is a claude call with a forced schema whichever
-    backend runs the steps -- true of `adjudicate` but not a property of the
-    feature. `adjudicate_pi` settles the fork on pi itself, with the ruling
-    written as §13.3 text instead of a schema object, so nothing claude-shaped
-    is started mid-run and there is nothing to refuse (xml-wf-decision-request
-    .md §17, D7 = option 3).
+    `decider="llm"` is NOT rejected here: `adjudicate_pi` settles the fork on
+    pi itself, with the ruling written as §13.3 text instead of a schema
+    object, so nothing claude-shaped is started mid-run and there is nothing
+    to refuse.
 
     Returns one fully-formatted rejection message per violation, in step
     order (empty list when the workflow is pi-compatible).
@@ -713,9 +677,8 @@ def pi_compat_errors(wf: model.Workflow) -> list[str]:
     return errors
 
 
-# The same two violations, worded for the OTHER audience (design §10.2,
-# disposition (d)). The fail-fast text above addresses a human and points at
-# build mode ("Rebuild this workflow as pi-compatible: run the skill in build
+# The same two violations, worded for the OTHER audience. The fail-fast text above
+# addresses a human and points at build mode ("Rebuild this workflow as pi-compatible: run the skill in build
 # mode..."); a replan continuation's violation is fed back to the builder
 # agent as `fix=` feedback, where that instruction is addressed to nobody who
 # can act on it. These say what to write instead, in one line.
@@ -730,17 +693,17 @@ _CONTINUATION_DEBUG_ERROR = (
 
 
 def pi_continuation_errors(wf: model.Workflow) -> list[str]:
-    """`pi_compat_errors` for a replan-generated continuation (design §10.2).
+    """`pi_compat_errors` for a replan-generated continuation.
 
     Same two violations, checked at generation time instead of startup:
-    `pi_compat_errors` only ever sees the statically-declared steps, so a
-    continuation built mid-run reached `run_pi`'s schema rejection (or
-    `diagnose_stub_pi`) half-way through the run instead of being refused
-    before any pi process started. Executor._validate_continuation merges
-    these into the same error list lint findings go into, so the builder gets
+    `pi_compat_errors` only sees the statically-declared steps, so a
+    continuation built mid-run would otherwise reach `run_pi`'s schema
+    rejection (or `diagnose_stub_pi`) half-way through the run instead of
+    being refused before any pi process starts. Executor._validate_continuation
+    merges these into the same error list lint findings go into, so the builder gets
     them as `fix=` feedback and can correct itself.
 
-    The wording differs from `pi_compat_errors` on purpose (disposition (d)):
+    The wording differs from `pi_compat_errors` on purpose:
     the reader here is the builder agent regenerating the XML, not a person
     deciding whether to re-run build mode.
     """

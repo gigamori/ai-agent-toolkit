@@ -149,12 +149,10 @@ class TranscriptEndToEndTest(unittest.TestCase):
             self.assertNotIn("current-turn", body)
 
     def test_current_boundary_ignores_tool_result_records(self):
-        """Regression: a tool_result is ALSO a type='user'/role='user' record.
+        """A tool_result is ALSO a type='user'/role='user' record.
         The cut boundary must come from cc_block (block_type='text'), not
         cc_event's type/role alone, or a tool_result timestamped after the
         last real prompt drags the whole in-progress turn back into scope.
-        Found 2026-08-08 running --current against this skill's own live
-        session during an execute-mode turn with many tool calls.
         """
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

@@ -118,4 +118,4 @@ normally where the source XML lives). See `$WFRUN resume --help`.
 `resume` takes no `--inherit-model` of its own: it reads the value the
 original `run` recorded in `<run-dir>/inherit_model.json`, so a step that only
 executes after the resume gets the same model resolution the run started with.
-A run directory predating that file resumes as if none had been given.
+A run directory without that file resumes as if none had been given.

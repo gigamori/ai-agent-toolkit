@@ -8,10 +8,7 @@ definitions (`agents.py`), a settings-hook marker (`__main__.py`
 move that tree, so each of the three needs to know both the env universe and
 the default `~/.claude`, in different arrangements.
 
-Semantics (shared with the A/B classes; see the ingest and skills specs under
-`_projects/llm-wiki/project-notes/specs/`, and the taskflow spec
-`_projects/harness-taskflow/project-notes/specs/claude-config-dir-support.md`
-§1.1/D1 for the underlying probe): the env value is LITERAL — no
+Semantics (shared with the A/B classes): the env value is LITERAL — no
 `~`-expansion, no env-var expansion — and a relative value resolves against
 the process cwd (`os.path.abspath`), replicating what Claude Code itself does
 with it. Only the built-in default `~/.claude` is expanduser'd. `normcase` is

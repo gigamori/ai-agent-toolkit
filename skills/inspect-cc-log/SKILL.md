@@ -6,7 +6,7 @@ description: >
   file changes, forks, compaction, per-session aggregates). Use when reconstructing
   what happened in a prior session, auditing tool/subagent calls, tracing a file's
   change history, finding messages or events across sessions, or bundling a fork
-  tree. Supersedes extract-cc-log: resolve a session by title via cc_session, then
+  tree. Resolve a session by title via cc_session, then
   read its turns from cc_block. Trigger: session log, transcript, past session,
   tool history, file change history, fork, compaction, 過去セッション, 行動履歴, ログ調査.
 allowed-tools: "Bash(uv run *query.py *)"

@@ -1,5 +1,4 @@
-<!-- Production-scale reference example (the legacy _233 plan table restructured
-     for v2). Works in a project where the agents analytic-sql-coder /
+<!-- Production-scale reference example. Works in a project where the agents analytic-sql-coder /
      faithful-operator / data-explainer are defined under .claude/agents/. -->
 <workflow name="monthly-sales-analysis" version="2" max="40" budget-usd="5.0">
   <param name="months" default="12"/>

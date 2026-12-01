@@ -3,14 +3,13 @@
 Run: uv run --with duckdb python -m unittest discover -s tests -v
 (duckdb is imported by the module under test, not by these tests.)
 
-Covers the revert half of
-`_projects/llm-wiki/project-notes/specs/cc-config-dir-skills.md` (C5):
+Covers:
   - unset --projects-dir searches the roots union `[$CLAUDE_CONFIG_DIR,
     ~/.claude]`, sid lookup first-wins (env universe priority) and the
     mtime-latest fallback spanning ALL roots;
-  - AC-A4: an explicit --projects-dir is used verbatim and ALONE — the env var is
-    ignored, exactly as before this support existed;
-  - AC-A3: the env value is literal (no expanduser), cwd-relative.
+  - an explicit --projects-dir is used verbatim and ALONE — the env var is
+    ignored;
+  - the env value is literal (no expanduser), cwd-relative.
 
 Hermetic: HOME/USERPROFILE are redirected to a tmp dir for every test, so the
 real ~/.claude is never searched. Pure-Python `expanduser` does observe an
@@ -122,8 +121,7 @@ class ResolveTest(_TmpHomeCase):
     def test_sid_comes_from_the_env_var_when_no_arg(self):
         """The env var is $CLAUDE_CODE_SESSION_ID — the name CC actually sets.
 
-        The previously-read $CLAUDE_SESSION_ID is UNSET in a live CC session
-        (probed 2026-07-29), so with the old name this branch never fired.
+        $CLAUDE_SESSION_ID is UNSET in a live CC session.
         """
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
         os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-env-var"
@@ -132,7 +130,7 @@ class ResolveTest(_TmpHomeCase):
 
     def test_the_stale_env_var_name_is_ignored(self):
         """$CLAUDE_SESSION_ID (a prompt-template name, not an OS env var) must
-        not steer resolution — matching ingest_driver's D5 fix, no legacy read."""
+        not steer resolution."""
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
         os.environ["CLAUDE_SESSION_ID"] = "sid-stale-name"
         _write_session(self.cfg / "projects", "p-env", "sid-stale-name",
@@ -160,7 +158,7 @@ class ResolveTest(_TmpHomeCase):
 
 
 class ExplicitProjectsDirTest(_TmpHomeCase):
-    """AC-A4: an explicit --projects-dir keeps its pre-existing behaviour."""
+    """An explicit --projects-dir is used verbatim and alone."""
 
     def test_explicit_dir_ignores_the_env_universe(self):
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)

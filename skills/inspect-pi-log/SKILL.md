@@ -126,13 +126,12 @@ path here. Work around it by writing the query output to a file and reading that
 file with a UTF-8-aware file-read tool instead of piping/catting/printing it
 through the shell.
 
-## Verified log facts (measured 2026-07-07, 539 files / ~11,000 entries)
+## Log facts
 
-- toolCall ↔ toolResult pairing = **99.17%** (2507/2528); the unpaired calls are
+- Not every toolCall has a toolResult: the unpaired calls are
   aborted / errored assistant turns that emitted a call but no result.
 - Entry types: session / message / model_change / thinking_level_change / compaction /
-  branch_summary / custom / custom_message / label / session_info. Roles observed:
-  user / assistant / toolResult (bashExecution / branchSummary / compactionSummary = 0).
+  branch_summary / custom / custom_message / label / session_info.
 - `subagents/` children carry `header.parentSession` and are invisible to `/resume`
   (enumeration is non-recursive); `pi_link` recovers them via the parent's `sessionLineage`.
 

@@ -24,7 +24,7 @@ a human (§5 fail-closed, §15.4).
 `adjudicate` hardcodes run_claude like adp.diagnose does; `adjudicate_text` is
 runner-agnostic and `adjudicate_pi` binds it to run_pi. The run-llm path uses
 NEITHER: its orchestrator delegates to a harness-native subagent so run-llm
-stays free of claude dependencies (§15.7, decision D8).
+stays free of claude dependencies.
 """
 from __future__ import annotations
 
@@ -138,10 +138,8 @@ def adjudicate_text(step_id: str, request_body: str, option_count: int, *,
     Deliberately no rescue path for a well-formed ruling that arrived in a
     malformed envelope -- prose above the ruling, or a quoted request that made
     the runner classify the whole response as a fresh DECISION:. Both come back
-    `failed`, the run stops, and a human answers. The alternative is a second
-    parser competing with the first; the design's answer is to steer the shape
-    with DECIDE_PROMPT_TEXT and to measure how often that fails, rather than to
-    grow a rescue path per failure mode (§17.1, §17.4).
+    `failed`, the run stops, and a human answers. The shape is steered with
+    DECIDE_PROMPT_TEXT, not by a rescue path per failure mode.
     """
     Path(role_file).write_text(f"<role>\n{DECIDE_ROLE}\n</role>", encoding="utf-8")
     res = runner(DECIDE_PROMPT_TEXT.format(step_id=step_id,

@@ -9,9 +9,8 @@
 // every streaming delta, every tool round, plus the model's `thinking` blocks.
 // Handing that to the orchestrator as a tool result overflows the bash tool's
 // result budget, which spills it to a temp log the orchestrator then reads to
-// find the reply; measured 2026-08-13, that is exactly what happened, and it
-// pulls a whole turn's raw transcript into the context the skill's context
-// discipline exists to keep clean. This script is the seam: the stream lands
+// find the reply; that pulls a whole turn's raw transcript into the context
+// the skill's context discipline exists to keep clean. This script is the seam: the stream lands
 // in a file (kept as evidence), and the tool result becomes the reply text
 // alone.
 //
@@ -55,8 +54,7 @@ try {
   die(2, `cannot read ${file}: ${err.message}`);
 }
 
-// Last turn_end wins: a stream carries one per tool round (measured
-// 2026-08-13 on pi 0.84.1 — 18 of them in a 17-tool-call run), and the reply
+// Last turn_end wins: a stream carries one per tool round, and the reply
 // is the terminal one. Parsing line by line and skipping unparseable lines is
 // what makes this survive a stream cut off mid-write by a timeout kill.
 let terminal = null;

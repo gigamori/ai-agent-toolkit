@@ -5,10 +5,9 @@
 #   "psycopg2-binary",       # PostgreSQL
 #   "PyMySQL",               # MySQL
 #   # "mariadb",             # MariaDB。既定で無効化している。
-#                            # wheel が提供されない環境（Linux で観測）では mariadb_config
+#                            # wheel が提供されない環境では mariadb_config
 #                            # （MariaDB Connector/C）を要する source build になり失敗する。
-#                            # wheel がある環境（Windows / CPython 3.12 で実測）では成功する
-#                            # ので、これは移植性のための無効化であって当環境の不具合ではない。
+#                            # wheel がある環境では成功する。
 #                            # PEP 723 の依存は全部入りで解決されるため、1つ落ちると
 #                            # Redshift など他のバックエンドでも本スクリプトが起動できなくなる。
 #                            # MariaDB へは DSN を mysql+pymysql:// にすれば
@@ -360,7 +359,7 @@ def read_sql_and_control(args: argparse.Namespace):
 # - BigQuery: isolation_level 自体が base Dialect のまま未実装 → NotImplementedError
 # - Databricks: DatabricksDialect は DefaultDialect 継承で分離レベル未実装。AUTOCOMMIT 適用は
 #   connector 4.2.0+ で [CONFIG_NOT_AVAILABLE] AUTOCOMMIT (SQLSTATE 42K0I) を誘発しうるため非適用。
-#   → SELECT は実行可。DML が確定するか否かは未検証(残課題)。
+#   → SELECT は実行可。DML が確定するか否かは未検証。
 _NO_AUTOCOMMIT_BACKENDS = {"duckdb", "bigquery", "databricks"}
 
 
@@ -377,7 +376,7 @@ def _make_engine(dsn: str):
 
 
 def cmd_query_simple(args: argparse.Namespace, sql: str, dsn: str) -> None:
-    """CLI 互換パス（--control-stdin なし）。現行挙動を維持。"""
+    """CLI 互換パス（--control-stdin なし）。"""
     from sqlalchemy import text
 
     try:

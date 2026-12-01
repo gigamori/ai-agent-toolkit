@@ -1,11 +1,11 @@
 """Bind a launched LLM CLI's lifetime to the wfrun process that launched it.
 
-Invariant I2 (xml-wf-kill-safe-cleanup.md §1, §3.4): however this process ends
+Invariant I2: however this process ends
 -- a hard kill (`taskkill /F` without `/T`, TerminateProcess, SIGKILL), a crash
 -- the LLM CLI child it was waiting on must not keep working. A child left
-behind is not an idle orphan: measured 2026-09-29 on win32 (claude v2.1.270,
-haiku), a `claude -p` whose parent was killed with `taskkill /F` finished its
-in-flight Bash call, then started and completed the next one and exited 0.
+behind is not an idle orphan: a `claude -p` whose parent was killed with
+`taskkill /F` finishes its in-flight Bash call, then starts and completes the
+next one and exits 0.
 run-cc's `resume` and the single re-dispatch after `aborted`
 (`dispatch`) would then run the same step a second time alongside it.
 
@@ -24,7 +24,7 @@ used exactly like the `subprocess.Popen` it replaces.
     Once `wait()` (also reached through `communicate()` and the context
     manager) has observed the child's own exit, the kill-on-close limit is
     cleared and the handle closed, so whatever the child left running behaves
-    exactly as it did before this module existed. A Popen that is never
+    exactly as it would without the binding. A Popen that is never
     waited keeps its job until this process exits.
   - If the limit cannot be cleared, the handle is kept instead of closed:
     closing it would kill those leftovers now rather than at this process's
@@ -33,10 +33,9 @@ used exactly like the `subprocess.Popen` it replaces.
     OSError is raised. A launch that goes ahead unbound would silently drop I2.
   - No CREATE_SUSPENDED. A grandchild the child starts before the assignment
     lands would escape the job. The window is this function's own work between
-    CreateProcess and AssignProcessToJobObject, while the first long-lived
-    descendant of `claude.exe` appeared 0.419 s after its creation at the
-    earliest, and of pi's `node.exe` 1.467 s (six measured launches,
-    2026-09-29; the observer missed processes living under 0.2 s).
+    CreateProcess and AssignProcessToJobObject, which is shorter than the time
+    `claude.exe` or pi's `node.exe` takes to start its first long-lived
+    descendant.
 - **Linux**: `prctl(PR_SET_PDEATHSIG, SIGKILL)` in `preexec_fn`, followed by
   a parent-pid check that closes the race of a parent dying before the prctl.
   - Binds the direct child only: its descendants are not signalled. That still
@@ -49,10 +48,10 @@ used exactly like the `subprocess.Popen` it replaces.
     here is a single pre-resolved libc call plus `getppid`.
   - A failing prctl raises inside the child, which Popen reports in the parent
     as SubprocessError: fail closed, as on Windows.
-  - NOT run on a Linux host yet (2026-09-29: no Linux host was available);
+  - NOT run on a Linux host yet;
     its test is skipped everywhere else.
 - **macOS and every other POSIX**: no equivalent mechanism; the child is
-  launched unbound. Accepted residual (2026-09-29 user ruling).
+  launched unbound. Accepted residual.
 """
 from __future__ import annotations
 

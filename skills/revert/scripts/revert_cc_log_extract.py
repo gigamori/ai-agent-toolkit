@@ -39,13 +39,12 @@ import duckdb
 # Duplicated on purpose: these skill scripts are self-contained (`uv run` with
 # PEP 723 deps, no shared package). The same logic lives in
 # `skills/inspect-cc-log/scripts/query.py` and in
-# `plugins/llm-wiki/llmwiki/ingest/cc_paths.py`. Design:
-# `_projects/llm-wiki/project-notes/specs/cc-config-dir-skills.md`.
+# `plugins/llm-wiki/llmwiki/ingest/cc_paths.py`.
 #
-# Semantics replicate Claude Code's own handling of the value (verified on
-# Windows, 2026-07-28): it is LITERAL — no `~`-expansion, no env-var expansion —
-# and a relative value resolves against the process cwd. Only the built-in
-# default `~/.claude` is expanduser'd.
+# Semantics replicate Claude Code's own handling of the value: it is LITERAL —
+# no `~`-expansion, no env-var expansion — and a relative value resolves
+# against the process cwd. Only the built-in default `~/.claude` is
+# expanduser'd.
 _CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 
 
@@ -69,7 +68,7 @@ def _covers(outer: tuple[str, ...], inner: tuple[str, ...]) -> bool:
 def cc_projects_roots() -> list[Path]:
     """The CC `projects` dirs to search: `[$CLAUDE_CONFIG_DIR, ~/.claude]`, env first.
 
-    Deduped by containment (normcased path components), not just equality: each
+    Deduped by containment (normcased path components): each
     root is rglob'd recursively, so a root NESTED under the other is scanned
     twice — e.g. `$CLAUDE_CONFIG_DIR` pointed inside `~/.claude/projects`. Only
     maximal roots are kept. Used only when --projects-dir is NOT given.
@@ -96,19 +95,15 @@ def resolve_session_jsonl(session_id_arg: str | None, projects_dir: str | None) 
     Precedence: --session-id arg → $CLAUDE_CODE_SESSION_ID env → mtime-latest
     *.jsonl under the search roots.
 
-    $CLAUDE_CODE_SESSION_ID is the env var Claude Code actually sets for child
-    processes (probed 2026-07-29 in a live session: it is SET, len 36, while the
-    previously-read $CLAUDE_SESSION_ID is UNSET — that name is a harness
-    prompt-template substitution, not an OS env var; same D5 diagnosis as
-    llm-wiki's ingest_driver). With the old name the env branch never fired and
-    every sid-less run silently fell through to mtime-latest, which can pick a
-    concurrent session's log.
+    $CLAUDE_CODE_SESSION_ID is the env var Claude Code sets for child
+    processes. $CLAUDE_SESSION_ID is a harness prompt-template substitution,
+    not an OS env var, and is not read. A sid-less run falls through to
+    mtime-latest, which can pick a concurrent session's log.
 
     Search roots: an explicit `projects_dir` (--projects-dir) is used VERBATIM and
-    alone — behaviour unchanged from before CLAUDE_CONFIG_DIR support. When it is
-    None the roots are `cc_projects_roots()`: a sid is looked up in each root in
-    order and the FIRST hit wins (env universe priority), while the mtime-latest
-    fallback takes the newest file ACROSS all roots.
+    alone. When it is None the roots are `cc_projects_roots()`: a sid is looked
+    up in each root in order and the FIRST hit wins (env universe priority),
+    while the mtime-latest fallback takes the newest file ACROSS all roots.
     """
     sid = session_id_arg or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if projects_dir is not None:
@@ -173,7 +168,6 @@ def _flatten(s: str) -> str:
 def render_action(tool_name: str, inp: dict) -> str:
     """Map a tool_use block to its display form.
 
-    See cc_log_extract.spec.md "action 識別ルール" for the table.
     Unknown tool: name only (no derived field).
     """
 

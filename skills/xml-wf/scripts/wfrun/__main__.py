@@ -100,7 +100,7 @@ def _report(executor: Executor, status: str):
         for p in outputs:
             print(f"  {p}")
     if executor.protocol_warnings:
-        # D9's warning face: stray protocol tokens inside successful
+        # Stray protocol tokens inside successful
         # responses. The run stands; the trace is the point.
         print("warnings:")
         for warning in executor.protocol_warnings:
@@ -122,8 +122,8 @@ def _request_options(path: str) -> list[str]:
 def _report_decisions(records: list[dict], run_dir: Path, *, on_hold: bool = False):
     """Print the raised decision requests.
 
-    For a batch run this output IS the interface (xml-wf-decision-request.md
-    §2, §8): `wfrun run` is its own process with no live turn to ask in, so
+    For a batch run this output IS the interface:
+    `wfrun run` is its own process with no live turn to ask in, so
     everything the human needs to answer — payload path, the numbered options,
     where to write, and the exact resume command — has to be on stdout before
     the process exits.
@@ -136,7 +136,7 @@ def _report_decisions(records: list[dict], run_dir: Path, *, on_hold: bool = Fal
         print(f"  step '{record['key']}' ({record['request_id']})")
         print(f"    request: {record['request']}")
         if record.get("preamble_lines"):
-            # D9: the payload arrived below preamble prose; the request file
+            # The payload arrived below preamble prose; the request file
             # holds only the anchored payload, the full response stays in the
             # step's attempt record.
             print(f"    note: the response put {record['preamble_lines']} "
@@ -162,15 +162,15 @@ def _backend_executor_kwargs(backend: str) -> dict:
     """The Executor constructor kwargs (run_claude=/ask_llm=/diagnose=/
     adjudicate=/model_runner=/backend=) for a resolved backend ("cc" or "pi"
     -- never "auto"). Shared by cmd_run and cmd_resume so a resumed run always
-    reconstructs the same execution facility it started with (design §1, §3.3).
+    reconstructs the same execution facility it started with.
 
     `adjudicate=` splits by backend for the same reason `run_claude=` does: the
     cc adjudicator forces structured output, which pi has no equivalent for, so
     the pi one takes the ruling as §13.3 text instead. Both land in the same
-    parser (xml-wf-decision-request.md §17.1).
+    parser.
 
     `backend=` is passed as the plain name on top of the injected callables:
-    the checks a replan continuation needs (design §10.2) are about which
+    the checks a replan continuation needs are about which
     facility the run is on, not about which function object executes a step,
     and `model_runner=` cannot stand in for it -- that one's vocabulary is
     "cc"/"llm". Resume goes through here too, so it inherits the backend
@@ -254,14 +254,12 @@ def _run_in_run_dir(args, wf, backend, params, base_dir, run_dir) -> int:
     (run_dir / "params.json").write_text(
         json.dumps(params, ensure_ascii=False, indent=2), encoding="utf-8")
     # Recorded so `resume` inherits the same backend rather than
-    # re-detecting it -- a switch mid-run would break event consistency
-    # (design §3.3).
+    # re-detecting it -- a switch mid-run would break event consistency.
     (run_dir / "backend.json").write_text(
         json.dumps({"backend": backend}, ensure_ascii=False, indent=2),
         encoding="utf-8")
-    # Same reasoning for --inherit-model (design phase6 review point 2):
-    # always written (never absent going forward, unlike backend.json's
-    # pre-existing-run gap) so a step that executes only after a resume
+    # Same reasoning for --inherit-model:
+    # always written so a step that executes only after a resume
     # still gets the model the original run was given, not a re-detected
     # one. `None` here means "none was given" -- distinct from the model
     # attribute being merely absent on a particular step.
@@ -460,18 +458,16 @@ def _resume_in_run_dir(args, run_dir, wf_path, params_path) -> int:
 
     # Backend is inherited from the original run, never re-detected: a
     # resume whose environment now looks different must not switch
-    # execution facilities mid-run (design §3.3). A run predating backend
-    # tracking (no backend.json) defaults to "cc", the only backend that
-    # existed before this file existed.
+    # execution facilities mid-run. A run without backend.json defaults to
+    # "cc".
     backend_path = run_dir / "backend.json"
     backend = (json.loads(backend_path.read_text(encoding="utf-8"))["backend"]
               if backend_path.is_file() else "cc")
 
-    # --inherit-model is inherited the same way, for the same reason (design
-    # phase6 review point 2): no CLI override on resume, always the value
-    # the original run was given. A run predating this file (no
-    # inherit_model.json) falls back to None -- "none was given" -- same as
-    # backend.json's pre-existing-run fallback above.
+    # --inherit-model is inherited the same way, for the same reason: no CLI
+    # override on resume, always the value the original run was given. A run
+    # without inherit_model.json falls back to None -- "none was given" -- same as
+    # the backend.json fallback above.
     inherit_model_path = run_dir / "inherit_model.json"
     inherit_model = (json.loads(inherit_model_path.read_text(encoding="utf-8"))["inherit_model"]
                      if inherit_model_path.is_file() else None)
@@ -594,8 +590,7 @@ def cmd_eval(args) -> int:
 def _detect_ask_backend() -> str:
     """Deterministic `--backend auto` resolution: the same env signal
     `orchestrator`'s Step -1 uses for harness detection (non-empty
-    CLAUDE_CODE_SESSION_ID => Claude Code => "cc"; empty => "pi"). See
-    tmp/runs/phase5-item1-cc-inventory-design.md §2.3 -- this
+    CLAUDE_CODE_SESSION_ID => Claude Code => "cc"; empty => "pi"). This
     is deliberately NOT left to the calling orchestrator's own judgment: a
     forgotten/wrong flag would otherwise fail silently (ask would just run
     against whichever CLI happens to be on PATH)."""
@@ -604,10 +599,8 @@ def _detect_ask_backend() -> str:
 
 def _resolve_backend(explicit: str, quiet: bool = False) -> str:
     """`--backend {auto,cc,pi}` resolution shared by `run`, `ask` and `validate`
-    (`validate` also takes `llm`, which is returned as given)
-    (tmp/runs/phase6-run-pi-design.md §3.1: "same determinant,
-    same default" as `ask --backend`, _detect_ask_backend promoted to
-    shared use). auto detects from CLAUDE_CODE_SESSION_ID; an explicit
+    (`validate` also takes `llm`, which is returned as given).
+    auto detects from CLAUDE_CODE_SESSION_ID; an explicit
     cc/pi that disagrees with the detected environment is honored but
     warned about -- a forgotten/wrong flag would otherwise silently
     dispatch against the wrong CLI. quiet suppresses that warning for
@@ -673,8 +666,7 @@ LLM_GUARD_MARKER = "xml-wf-llm-guard"
 
 def _warn_if_no_llm_guard():
     # The hook is a Claude Code PreToolUse mechanism; only under CC is
-    # "is it configured" even a meaningful question (see
-    # tmp/runs/phase5-item1-cc-inventory-design.md §3.2).
+    # "is it configured" even a meaningful question.
     # An unset CLAUDE_CODE_SESSION_ID means "not CC" -- not "Pi": the same
     # signal is unset when wfrun is run from a plain terminal.
     if not os.environ.get("CLAUDE_CODE_SESSION_ID"):
@@ -777,7 +769,7 @@ def cmd_prompt(args) -> int:
         # The attempt's own copy of its prompt, then the step's pointer to
         # the attempt: `record`/`poll` read the attempt through the pointer.
         # Sentinel/handle machinery is step-only: a <replan>'s own XML
-        # well-formedness already proves completeness (§0, F1).
+        # well-formedness already proves completeness.
         Path(attempt["prompt_path"]).parent.mkdir(parents=True, exist_ok=True)
         Path(attempt["prompt_path"]).write_text(prompt, encoding="utf-8")
         stepio.write_text_atomic(stepio.handle_path(step.id, args.result),
@@ -985,8 +977,8 @@ def _debug_pending(step: model.Step, cycle: int, attempts: list,
 # `decision` (4) is a verdict, not a failure: run-llm's orchestrator decides
 # whether to redo a step from the exit code, and returning 1 for a decision
 # would have it re-dispatch a step that is waiting on a ruling — executing it
-# twice (xml-wf-decision-request.md §8). `rerun` (5) is the answered-form-(b)
-# verdict: settled, and the step must run again from move 1 (§14.2).
+# twice. `rerun` (5) is the answered-form-(b)
+# verdict: settled, and the step must run again from move 1.
 RECORD_EXIT_CODES = {"ok": 0, "error": 1, "aborted": 3, "decision": 4,
                      "rerun": 5, decision_mod.NOT_APPROVED: 4}
 
@@ -1519,35 +1511,31 @@ def _judge_refusal(wf: model.Workflow, step: model.Step, handle: dict,
                               caps=caps)
 
 
-# ===== claude CLI path, not part of run-llm (reliability-spec.md §5): dispatch
+# ===== claude CLI path, not part of run-llm: dispatch
 # a detached wrapper that self-enforces the step timeout with kill-tree
 # cleanup, poll its exit.json via `wait`. `_wrapper` is launched only by
 # `dispatch` -- never invoke it directly. =====
 
-# Attempt-cap enforcement (F4/P5): one dispatch call = one attempts.json
+# Attempt-cap enforcement: one dispatch call = one attempts.json
 # entry, whatever kind (deterministic retry, the one debug-granted retry, or
 # the one aborted-redispatch) -- a single flat cap covers all three without
-# separate counters. Exceeding it is exactly the unbounded-relaunch pattern
-# that produced the P3/C3 retry-storm incident this spec responds to.
+# separate counters.
 DISPATCH_DEBUG_GRANTS = 1
 DISPATCH_ABORTED_REDISPATCH = 1
 # Extra cap headroom per decision already raised in this cycle: the request
 # attempt itself, plus the one re-run its answer grants. The cap is a runaway
 # backstop, and a loop that needs a human keystroke every turn is not a
 # runaway -- without this, a legitimately-answered step would hit "cap
-# exceeded" while a decision-free runaway still stops at the same count
-# (xml-wf-decision-request.md §13.8).
+# exceeded" while a decision-free runaway still stops at the same count.
 DISPATCH_DECISION_GRANTS = 2
 
 WAIT_POLL_INTERVAL = 1.0
 # Grace beyond the wrapper's own step.timeout before `wait` gives up on ever
 # seeing exit.json and calls it aborted (wrapper process itself vanished --
-# killed externally, crashed, host issue). Not in reliability-spec.md §5.1's
-# literal 3-outcome list for `wait` (ok/error/running); added deliberately
-# so `wait` has a path out of "running" forever, matching what `poll`
-# already provides for run-llm -- without it, a wrapper that never
-# writes exit.json reproduces the exact P1 incident (passive wait, no
-# liveness signal) this whole spec exists to close.
+# killed externally, crashed, host issue). It gives `wait` a path out of
+# "running" forever, matching what `poll` already provides for run-llm --
+# without it, a wrapper that never writes exit.json leaves a passive wait
+# with no liveness signal.
 WAIT_ABORT_MARGIN = 30
 
 # Liveness machinery: how long dispatch waits to acquire a contended
@@ -1596,11 +1584,9 @@ def _a_layer_paths(run_dir: Path, step_id: str, cycle: int) -> dict:
     A "cycle" is one step-node visit -- run-cc's unit for the retry budget
     (`Executor._exec_step` gives every visit a fresh `attempt` counter).
     `<while>`/`<each>` legitimately visit the same step id repeatedly, so
-    keying these files on step id alone made iteration 2 inherit iteration
-    1's attempt ledger (tripping the dispatch cap) and overwrite its
-    prompt/result (destroying the audit trail). The `_cNN_` segment gives
-    each visit its own ledger and its own record, mirroring run-cc's
-    per-attempt `steps/<id>_<nn>/` directories.
+    the `_cNN_` segment gives each visit its own attempt ledger and its own
+    prompt/result record, mirroring run-cc's per-attempt `steps/<id>_<nn>/`
+    directories.
     """
     steps_dir = run_dir / "steps"
     stem = f"{step_id}_c{cycle:02d}"
@@ -1763,7 +1749,7 @@ def _count_step_executions(log_path: Path) -> int:
     Only entries carrying a "step" key count: `wfrun ask` writes its
     judgment records to the same file by run-llm.md's convention
     (`ask ... --log steps.log`), and an ask is a condition evaluation, not
-    a step execution -- counting raw lines let a branch-heavy workflow hit
+    a step execution -- counting raw lines would let a branch-heavy workflow hit
     "max reached" long before run-cc would.
 
     Retry attempts DO each count here, unlike run-cc (whose `_bump_limits`
@@ -2114,8 +2100,7 @@ def _unrecorded_completion(handle: dict, exit_path: Path, wait_path: Path) -> bo
     result gets silently discarded (a new cycle opens, or dispatch's own
     stale-file cleanup deletes it) before its vars.json/log side effects
     ever ran. Scoped to token-bearing handles only: a legacy handle (no
-    token) predates this guard and keeps the old behavior of trusting the
-    ledger alone."""
+    token) trusts the ledger alone."""
     if not handle.get("token"):
         return False
     if _read_exit_json(exit_path) is None:
@@ -2330,12 +2315,10 @@ def cmd_dispatch(args) -> int:
         handle_fields = {
             "wrapper_pid": None, "attempt": seq, "cycle": cycle,
             "started_at": started_at, "timeout": step.timeout, "token": token,
-            # Not in reliability-spec.md §5.1's literal handle field list
-            # ({wrapper_pid, attempt, started_at, timeout}), but `wait`'s own
-            # signature (<handle> --max --vars --log, no xml/step-id) has
-            # nowhere else to get the step definition it needs for its
-            # record-equivalent job -- a genuine spec gap, resolved here by
-            # widening the handle rather than the CLI surface.
+            # `wait`'s own signature (<handle> --max --vars --log, no
+            # xml/step-id) has nowhere else to get the step definition it
+            # needs for its record-equivalent job, so the handle carries it
+            # rather than the CLI surface.
             "xml": str(args.workflow), "step_id": args.step_id,
             "run_dir": str(run_dir), "exit_path": str(paths["exit"]),
             "result_path": str(paths["result"]),
@@ -2578,8 +2561,7 @@ def cmd_wait(args) -> int:
         # legacy, token-less handle) is treated exactly like RUNNING below,
         # including the overdue-grace cap, rather than guessed at -- but it
         # must still hit that cap, or a legacy handle whose exit.json never
-        # arrives would report "running" forever (the exact P1 incident
-        # WAIT_ABORT_MARGIN exists to close). `unproven` carries the entry
+        # arrives would report "running" forever. `unproven` carries the entry
         # through so the cap's own message can still name its class.
         unproven = None
         if state is not None and state.kind == "DONE":

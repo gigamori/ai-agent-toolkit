@@ -240,7 +240,6 @@ def _resolve_path(p: str) -> Path:
 # single agent dir (no union of candidates — a union would read a file pi
 # ignores). Duplicated on purpose: this skill script is self-contained. The
 # sibling reader implementation is `skills/inspect-pi-log/scripts/query.py`.
-# Design: `pi/_projects/pi-extensions-dev/project-notes/specs/agent-dir-env-support-design.md`.
 _AGENT_DIR_ENV = "PI_CODING_AGENT_DIR"
 
 

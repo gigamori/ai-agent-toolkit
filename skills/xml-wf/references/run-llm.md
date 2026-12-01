@@ -531,14 +531,12 @@ attempt files, and printed both paths.
      contents, no quotes from the request. Your reasons belong in the ruling
      file, which nobody but the next step reads*
    - **Why the one-line rule**: the reply channel is the one way task content
-     can still reach you. Measured 2026-08-13: adjudicating subagents put the
-     chosen option's reasoning, `orders.csv` contents and the figures
-     `300 vs 225` into their final responses, and it landed in the
-     orchestrator's context — the delegation passed paths only, but nothing
-     constrained the reply. Like every other prompt-level rule here this is a
+     can still reach you. An adjudicating subagent's final response lands in the
+     orchestrator's context: the delegation passes paths only, but nothing
+     constrains the reply unless this rule does. Like every other prompt-level rule here this is a
      likelihood, not an enforcement (see "Enforcement boundaries"); the
      firewall it guards is one-way by construction
-   - **Cost of the rule, accepted**: in this mode an escalation reason is
+   - **Cost of the rule**: in this mode an escalation reason is
      therefore a category, not an explanation. The person you hand the fork to
      reads the request file themselves. (The batch path keeps the full reason
      in the decision event's `adjudication_note`, since no orchestrator context

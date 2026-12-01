@@ -36,8 +36,7 @@ class RunState:
                  decisions: list[str] | None = None):
         """`status` is running/success/failed, `awaiting-decision`, or terminal
         `not-approved`. `decisions` names requests the run is waiting on;
-        the key is omitted entirely
-        when there are none, so ordinary runs keep their existing shape."""
+        the key is omitted entirely when there are none."""
         payload = {
             "status": status,
             "vars": {k: _jsonable(v) for k, v in variables.items()},

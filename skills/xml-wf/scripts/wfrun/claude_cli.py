@@ -4,19 +4,17 @@ Role definitions are injected into the prompt as <role> blocks by stepio, so
 `--agent` is deliberately NOT used (it would apply the definition twice);
 frontmatter model/tools are resolved by wfrun and passed explicitly.
 
-Verified against claude CLI v2.1.214+ (2026-07, re-verified against an
-isolated v2.1.214 install and v2.1.218; see reliability-spec.md §13):
+Relies on claude CLI v2.1.214+ behaviour:
 - `--output-format json` yields {type, subtype, is_error, result,
   total_cost_usd, num_turns, session_id, terminal_reason, api_error_status,
   permission_denials, ...}. `subtype` does NOT distinguish success from
   error ("success" is observed together with is_error=true) -- classify
-  on `terminal_reason` / `api_error_status` instead (reliability-spec.md
-  §13.9.1).
+  on `terminal_reason` / `api_error_status` instead.
 - Calls run with `--output-format stream-json --verbose`, whose `type:"result"`
   events have that same shape, one per turn. A refused call inside an agent
   the child started in the background is listed on the result of the turn
-  that started it and never on the last one, which is all `json` prints
-  (measured on v2.1.270, docs/dev/test-constraints.md). So refusals are the
+  that started it and never on the last one, which is all `json` prints.
+  So refusals are the
   union over every result event; every other field is read from the last
   one, exactly what `json` gave.
 - `--json-schema` puts the validated object in `structured_output` (the raw
@@ -41,8 +39,7 @@ xml-wf-decision-request.md §1/§3), `denied` (a refused call listed in
 `permission_denials` field, so refused calls could not be checked --
 neither retried nor debugged), `transient` (a retryable
 upstream api_error by status code -- retried but never debugged, since
-treating it as a fixable failure is what caused the P3/C3 retry-storm
-incident this spec responds to). `classify_result()` is the single place
+it is not a fixable failure). `classify_result()` is the single place
 that assigns it **on this path only** -- the run-llm `record` path classifies
 independently in `stepio.record_result` and the pi backend in
 `pi_cli.classify_result_pi`; a new class must be added to all three
@@ -54,8 +51,7 @@ Windows launch path (reliability-spec.md §13): the npm distribution's
 shell=True never resolves it (PATHEXT is not consulted), so this module
 resolves an executable path once via `_resolve_claude_bin()` and launches
 that directly -- bypassing cmd.exe, which otherwise silently corrupts argv
-containing `& | % ^ < >` or newlines (measured in reliability-spec.md
-§13.2). The system prompt is passed via `--append-system-prompt-file`, a
+containing `& | % ^ < >` or newlines. The system prompt is passed via `--append-system-prompt-file`, a
 run-dir file the caller already owns (`system_prompt_file=`), rather than
 inline, both to avoid argv length limits and to keep multi-line/metachar
 payloads out of argv entirely.
@@ -75,10 +71,9 @@ from . import procbind
 from .guardrails import ASK_PROMPT, ASK_SCHEMA
 from .modes import blocked_line, strip_mode_line
 
-# Design defaults for reliability-spec.md §13.5's `transient` class -- only
-# 404 has been observed directly (unknown --model); the rest follow common
-# "retry-safe" HTTP semantics for upstream API errors. Kept as a single
-# constant so real observations can replace it without touching call sites.
+# The `transient` class's upstream API error statuses follow common
+# "retry-safe" HTTP semantics. Kept as a single constant so the set can
+# change without touching call sites.
 TRANSIENT_API_ERROR_STATUSES = {429, 500, 502, 503, 504, 529}
 
 # error_class values for which an identical-prompt retry is pointless: `env`
@@ -90,9 +85,8 @@ TRANSIENT_API_ERROR_STATUSES = {429, 500, 502, 503, 504, 529}
 # why the class is pinned on the prefix alone, xml-wf-decision-request.md §1),
 # `denied` (a permission problem retry can't fix), `unchecked` (the CLI's
 # output lacks the field refusals are read from; a rerun lacks it too).
-# Everything else -- including error_class=None, which is what pre-Phase-2.1
-# CliResult construction (and any caller that never classifies) produces --
-# stays retryable, matching prior behavior (reliability-spec.md §3.2/§13.5).
+# Everything else -- including error_class=None, which is what any caller
+# that never classifies produces -- stays retryable.
 NON_RETRYABLE_CLASSES = {"env", "guardrail", "refusal", "decision", "denied",
                          "unchecked"}
 
@@ -101,10 +95,8 @@ NON_RETRYABLE_CLASSES = {"env", "guardrail", "refusal", "decision", "denied",
 # THIS request, not a bug a debug re-diagnosis could fix; `decision` is a
 # request for a judgment, so handing it to debug would have the debug role
 # diagnose a failure that does not exist (xml-wf-decision-request.md §3);
-# `transient` is an upstream API hiccup -- classifying it as a fixable
-# "failed" and handing it to the recovery loop is the exact
-# misclassification that drove the P3/C3 retry-storm incident this spec
-# responds to (reliability-spec.md §3.2, §13.5); and `unchecked` is a CLI
+# `transient` is an upstream API hiccup, not a fixable "failed", so it does
+# not go to the recovery loop; and `unchecked` is a CLI
 # format change no step-level fix can repair, so a paid diagnosis is waste.
 NON_DEBUGGABLE_CLASSES = {"refusal", "decision", "denied", "transient",
                           "unchecked"}
@@ -125,7 +117,7 @@ PRINT_ARGS = ("-p", "--output-format", "stream-json", "--verbose",
               "--no-session-persistence")
 
 # cmd.exe metacharacters (plus newlines) that a Windows npm .cmd/.bat shim's
-# argv parsing corrupts (measured in reliability-spec.md §13.2).
+# argv parsing corrupts.
 _SHIM_HOSTILE_CHARS = set("&|%^<>\n\r")
 
 _resolution_cache: dict[str, object] = {}
@@ -135,9 +127,7 @@ def _is_stub(path: str) -> bool:
     """True if `path` is upstream's --omit=optional placeholder stub.
 
     install.cjs uses the same 4096-byte threshold to tell the ~500-byte
-    stub script apart from the real (hundreds-of-MB) native binary; see
-    reliability-spec.md §13.9.2 (confirmed by installing with
-    --omit=optional: the stub is a 500-byte shell script, not a PE).
+    stub script apart from the real (hundreds-of-MB) native binary.
     """
     try:
         return os.path.getsize(path) < 4096
@@ -151,8 +141,7 @@ def _resolve_claude_bin() -> tuple[str | None, bool]:
     Returns (path, via_shim):
     - path is None only when `claude` is not found on PATH at all -- the
       sole legitimate `env` (CLI-not-found) case (reliability-spec.md
-      §13.3.1). Any override is done via PATH ordering, not an env var
-      (decided; see reliability-spec.md §13.3.1 / §13.7).
+      §13.3.1). Any override is done via PATH ordering, not an env var.
     - via_shim is True when only the Windows npm .cmd/.bat launcher could
       be resolved (its cmd.exe layer mangles argv -- §13.2); callers must
       route hostile-metachar payloads through a file-based flag or refuse
@@ -184,11 +173,11 @@ def _resolve_claude_bin() -> tuple[str | None, bool]:
 def _supports_system_prompt_file(claude_bin: str) -> bool:
     """Capability probe for --append-system-prompt-file (§13.3.4).
 
-    Verified present down to v2.1.214 (reliability-spec.md §13.8), but the
+    Present in v2.1.214 and later, but the
     probe stays as a fallback for older/unknown installs. No API call: an
     unknown flag is rejected before any model request, and a missing-file
     error on a known flag is likewise instant. Both verdict messages arrive
-    on stderr (measured on v2.1.214 and v2.1.218).
+    on stderr.
 
     Fail-closed: only a definite "the flag parsed, the file was missing"
     answer counts as support. An indeterminate probe (CLI crash, unexpected
@@ -252,16 +241,13 @@ _DENIED_COMMAND_LIMIT = 200
 def _denied_command_fragment(denials: list) -> str:
     """The first denial's own command text, truncated, for the error string.
 
-    `tool_name` alone cannot distinguish the two ways a step gets denied, and
-    that ambiguity has cost real measurement time: an eval logged ten `denied`
-    samples as "sonnet reached for Bash outside the tools grant" and stayed
-    stuck there, because widening `tools=` did not stop them. Measured
-    2026-08-12: a command containing `${VAR:-}` is refused by the permission
-    classifier even when the tool IS granted, since the expansion cannot be
-    matched against an allow prefix. Reaching for an ungranted tool and
-    sending an unmatchable command look identical through `tool_name`; the
-    command text tells them apart, and the payload already carries it
-    (`permission_denials[].tool_input.command`) -- it was simply discarded.
+    `tool_name` alone cannot distinguish the two ways a step gets denied: a
+    command containing `${VAR:-}` is refused by the permission classifier even
+    when the tool IS granted, since the expansion cannot be matched against an
+    allow prefix. Reaching for an ungranted tool and sending an unmatchable
+    command look identical through `tool_name`; the command text tells them
+    apart, and the payload carries it
+    (`permission_denials[].tool_input.command`).
 
     First denial only, truncated to 200 chars: the full record is kept
     untruncated in the run dir (executor writes `res.raw` per attempt), so
@@ -336,7 +322,7 @@ def classify_result(returncode: int, stdout: str, stderr: str, *,
 
     Classification order (reliability-spec.md §3.1, §13.5, §13.9.1):
     unparseable stdout or no result event -> env; permission_denials on any
-    result event (independent of is_error, since it has been observed with
+    result event (independent of is_error, since it can occur with
     is_error=False) -> denied; is_error -> transient/env (api_error, by
     api_error_status) or behavioral (any other terminal_reason); otherwise
     inspect the response body -> guardrail (ERROR:) / refusal ([BLOCKED:) /
@@ -373,8 +359,8 @@ def classify_result(returncode: int, stdout: str, stderr: str, *,
 
     denials = _denial_union(events)
     if denials:
-        # Machine-readable and independent of is_error (observed with
-        # is_error=False, returncode=0 -- reliability-spec.md Phase 0 O1).
+        # Machine-readable and independent of is_error (can occur with
+        # is_error=False, returncode=0).
         result.ok = False
         result.error_class = "denied"
         tools = sorted({d.get("tool_name") for d in denials
@@ -392,10 +378,7 @@ def classify_result(returncode: int, stdout: str, stderr: str, *,
         terminal_reason = raw.get("terminal_reason")
         if terminal_reason == "api_error":
             status = raw.get("api_error_status")
-            # Unknown/missing status is fail-closed to "env" (not retried):
-            # treating an unrecognized status as retryable is exactly the
-            # misclassification that drove the P3/C3 retry-storm incident
-            # this spec responds to (reliability-spec.md §13.5).
+            # Unknown/missing status is fail-closed to "env" (not retried).
             result.error_class = ("transient" if status in TRANSIENT_API_ERROR_STATUSES
                                   else "env")
             result.error = (f"claude reported api_error "
@@ -435,7 +418,7 @@ def classify_result(returncode: int, stdout: str, stderr: str, *,
         # whether the five fields are actually well formed is decided later,
         # by whoever holds the step definition (xml-wf-decision-request.md
         # §1). A payload below preamble prose is claimed only when it parses
-        # whole (D9). Doing it in this order is what keeps a malformed
+        # whole. Doing it in this order is what keeps a malformed
         # payload out of the retry loop.
         result.ok = False
         result.error_class = "decision"
@@ -443,7 +426,7 @@ def classify_result(returncode: int, stdout: str, stderr: str, *,
         return result
 
     if body.strip() == "" and result.structured is None:
-        # New in Phase 2.1 (reliability-spec.md §3.1): a compliant-looking
+        # A compliant-looking
         # but empty response is a CLI/model hiccup, not a step failure --
         # retryable like other `behavioral` cases.
         result.ok = False
@@ -461,8 +444,7 @@ def classify_result(returncode: int, stdout: str, stderr: str, *,
             result.error = "schema was specified but no structured output was returned"
 
     if result.ok and any("permission_denials" not in event for event in events):
-        # Every result measured carries the field, error results included
-        # (docs/dev/test-constraints.md), so its absence is a format change and
+        # Every result carries the field, error results included, so its absence is a format change and
         # an empty union proves nothing. Only a would-be success is withheld:
         # a result that already failed keeps its own class.
         result.ok = False
@@ -477,29 +459,21 @@ def _run_with_tree_kill(cmd: list[str], prompt: str, timeout: int,
     """Like `subprocess.run(cmd, ..., timeout=timeout)`, but on timeout also
     kills the whole process tree, not just the immediate `claude` process.
 
-    DEFENSE IN DEPTH, not a confirmed-bug fix (reliability-spec.md §5.3):
-    a real-CLI E2E in this session (claude v2.1.218, win32-x64) timed out a
-    `claude -p` call whose Bash tool had started a long-running child
-    (`sleep 120`, including an explicitly detached/`nohup`+`disown` variant)
-    and found ZERO surviving descendants even with plain `subprocess.run`'s
-    default timeout handling (no tree-kill at all) -- claude.exe apparently
-    already tears down its own children when killed (most likely a Windows
-    Job Object with kill-on-close). The originally assumed leak did not
-    reproduce. This function is kept anyway because: (a) it costs nothing
+    DEFENSE IN DEPTH: claude.exe apparently already tears down its own
+    children when killed (most likely a Windows Job Object with
+    kill-on-close), so no descendants are expected to survive even with plain
+    `subprocess.run`'s default timeout handling. This function exists anyway
+    because: (a) it costs nothing
     when no timeout fires, (b) the guarantee may not hold on other
     platforms, sandboxes, or future CLI versions, and (c) `wfrun dispatch`'s
     wrapper (§5.1) self-enforces the step timeout with no orchestrator
     polling to ever notice a leak if the guarantee ever breaks.
 
-    Windows: `taskkill /T /F` on the process's own PID -- the mechanism
-    validated in reliability-spec.md Phase 0 O3, but that test killed a
+    Windows: `taskkill /T /F` on the process's own PID. It kills a
     *shell-launched* process chain (cmd.exe -> node.exe -> claude.exe) from
-    outside, a different scenario from a `claude -p` process's own
-    Bash-tool-spawned children (this function's actual target), which this
-    session found did not need it.
-    POSIX: kill the process group via SIGKILL -- the analogous mechanism,
-    NOT measured in this session (no POSIX host was available); a design
-    default pending real verification, same as the Windows path above.
+    outside; a `claude -p` process's own Bash-tool-spawned children (this
+    function's actual target) are not expected to need it.
+    POSIX: kill the process group via SIGKILL.
 
     That tree-kill covers only this process's OWN timeout. A hard kill of
     this process is covered by launching through `procbind.popen_bound`
@@ -605,8 +579,8 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
     use_prompt_file = (has_content and resolved_file is not None
                       and _supports_system_prompt_file(claude_bin))
     if schema and via_shim and _has_hostile_metachars(schema):
-        # --json-schema has no file-based form (reliability-spec.md
-        # §13.3.3): refuse rather than launch a corrupted schema.
+        # --json-schema has no file-based form: refuse rather than launch a
+        # corrupted schema.
         return CliResult(
             ok=False, exit_code=-1, error_class="env",
             error="claude resolved via the Windows npm .cmd/.bat shim; "
@@ -618,8 +592,7 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
     if use_prompt_file and via_shim and _has_hostile_metachars(str(resolved_file)):
         # The file itself is safe, but its PATH travels through the shim's
         # cmd.exe layer on argv same as any other flag value, and a run-dir
-        # path (unlike the old %TEMP% mkstemp path) may contain & | % ^ < >
-        # (reliability-spec.md §13.3.3 -- decided: loud failure).
+        # path may contain & | % ^ < >.
         return CliResult(
             ok=False, exit_code=-1, error_class="env",
             error="claude resolved via the Windows npm .cmd/.bat shim; "
@@ -633,8 +606,7 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
             encoding="utf-8")
         if via_shim and _has_hostile_metachars(inline_text):
             # File-based flag unsupported and the only resolvable claude is
-            # the argv-mangling shim: refuse rather than launch corrupted
-            # (reliability-spec.md §13.3.3 -- decided: loud failure).
+            # the argv-mangling shim: refuse rather than launch corrupted.
             return CliResult(
                 ok=False, exit_code=-1, error_class="env",
                 error="claude resolved via the Windows npm .cmd/.bat shim "
@@ -676,7 +648,7 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
             #    subprocess's reader thread. stdout comes back None and
             #    classify_result dies on json.loads(None) -- the whole run
             #    aborts unclassified, so no error_class and no retry/debug/
-            #    decision path. Took down two live measurement runs.
+            #    decision path.
             #  - encode: `input=prompt` was likewise cp932-encoded, which
             #    both raises on any character cp932 lacks and mismatches
             #    the child (node reads stdin as UTF-8).
@@ -695,8 +667,7 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
         stderr = getattr(e, "stderr", None)
         # Same UTF-8-never-strict contract as the launch call above: a
         # bare .decode() is strict, so an undecodable byte would raise
-        # from inside the timeout handler -- reinstating, on the error
-        # path, the unclassified crash this whole fix removes.
+        # from inside the timeout handler as an unclassified crash.
         stderr = (stderr.decode("utf-8", "replace")
                   if isinstance(stderr, bytes) else (stderr or ""))
         return CliResult(ok=False, exit_code=-1, stderr=stderr,

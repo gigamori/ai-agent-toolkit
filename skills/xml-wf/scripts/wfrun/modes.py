@@ -1,33 +1,30 @@
 """Execution-mode prompt fragments (bundled snapshot of the role-mode plugin's
-prompts/modes/, copied 2026-07-19; maintained independently from here on).
+prompts/modes/, maintained independently of it).
 
 A step's `mode=` attribute selects one fragment. The injection mirrors the
 plugin's UserPromptSubmit hook: a framework header + the mode declaration line
 + the mode body + `_common.md` (all-modes rules). The header is also injected
 on its own for every step, in the variant matching whether the step declares a
-role (`role=` or an inline `<role>` -- both optional since 2026-07-30).
+role (`role=` or an inline `<role>`; both are optional).
 
-NAME/MEANING NOTE (2026-07-30): the headers here are NOT copies of the
-plugin's and never were -- they are xml-wf's own, carrying axes the plugin has
-no notion of, because a step also carries `<rules>` and a `<task>`:
+NAME/MEANING NOTE: the headers here are NOT copies of the plugin's -- they
+are xml-wf's own, carrying axes the plugin has no notion of, because a step also carries `<rules>` and a `<task>`:
 
 - `_meta_role.md` -- four axes (`Mode / Rules / Task / Role`, precedence
-  `Mode > Rules > Task > Role`), authored with this skill and byte-unchanged
-  since; used when the step declares a role.
+  `Mode > Rules > Task > Role`), authored with this skill; used when the
+  step declares a role.
 - `_meta.md` -- the same document with the Role axis dropped (three axes,
   precedence `Mode > Rules > Task`); used when it does not. Derived from the
   four-axis header, NOT from the plugin.
 
 Both keep the `[BLOCKED: rules <id>]` form and the guardrails sentence. (The
-rest of this directory started as plugin copies but has drifted too --
-`_common.md` and `plan.md`, for instance, no longer match canonical.)
+rest of this directory does not match the plugin's canonical files either --
+`_common.md` and `plan.md`, for instance.)
 
-The plugin split its own `_meta.md` on the same axis (role-less `_meta.md` +
-`_meta_role.md`), so the filenames now agree in meaning -- but the CONTENTS
-still map to neither canonical file. Re-syncing either by filename would
-destroy the Rules/Task axes and the guardrails sentence; both files are
-own-managed. See
-`_projects/harness-modes/tasks/0_todo/2026-07-23_xml-wf-mode-snapshot-sync-cycle-design.md`.
+The filenames agree in meaning with the plugin's (role-less `_meta.md` +
+`_meta_role.md`), but the CONTENTS map to neither canonical file. Re-syncing
+either by filename would destroy the Rules/Task axes and the guardrails
+sentence; both files are own-managed.
 """
 from __future__ import annotations
 
@@ -41,9 +38,8 @@ MODES_DIR = Path(__file__).parent / "modes"
 # read, but the user's chosen name is kept in the emitted `mode:` line.
 MODE_ALIASES = {"verify": "debug", "implement": "execute"}
 
-# The plugin's _common.md obliged agents to print `[Mode: x]` as their first
-# line. The workflow _common.md no longer mandates it, but models may emit it
-# from habit — keep stripping it defensively before any classification.
+# Models may emit a leading `[Mode: x]` line from habit — keep stripping it
+# defensively before any classification.
 _MODE_LINE_RE = re.compile(r"\A\s*\[Mode:[^\]\n]*\][ \t]*\n?")
 
 
@@ -88,7 +84,7 @@ def mode_block(name: str) -> str:
 
 
 def strip_mode_line(text: str) -> str:
-    """Drop one leading `[Mode: ...]` line (legacy _common.md protocol)."""
+    """Drop one leading `[Mode: ...]` line."""
     return _MODE_LINE_RE.sub("", text, count=1)
 
 

@@ -31,11 +31,10 @@ VIEWS_SQL = Path(__file__).resolve().parent / "views.sql"
 # --- PI_CODING_AGENT_DIR / PI_CODING_AGENT_SESSION_DIR support ----------------
 # Duplicated on purpose: these skill scripts are self-contained (`uv run` with
 # PEP 723 deps, no shared package). The sibling implementation for Claude Code's
-# `CLAUDE_CONFIG_DIR` lives in `skills/inspect-cc-log/scripts/query.py`. Design:
-# `pi/_projects/pi-extensions-dev/project-notes/specs/agent-dir-env-support-design.md`.
+# `CLAUDE_CONFIG_DIR` lives in `skills/inspect-cc-log/scripts/query.py`.
 #
-# Semantics replicate pi's own handling (verified against
-# `pi/packages/coding-agent/src/config.ts` + `utils/paths.ts`, 2026-07-30):
+# Semantics replicate pi's own handling
+# (`pi/packages/coding-agent/src/config.ts` + `utils/paths.ts`):
 # the value IS tilde-expanded -- the exact opposite of the CC rule -- and a
 # relative value resolves against the process cwd. Readers scan the union of all
 # universes, env first, and the home default is ALWAYS included: this skill also

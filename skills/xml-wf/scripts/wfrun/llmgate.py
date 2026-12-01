@@ -46,8 +46,8 @@ from pathlib import Path
 from . import ccdeny, modes, stepio
 from .guardrails import JUDGE_PROMPT
 
-# Observing a stop is bounded (user ruling 2026-10-01): a stop that is not
-# confirmed within this many seconds is reported, never waited out.
+# Observing a stop is bounded: a stop that is not confirmed within this many
+# seconds is reported, never waited out.
 STOP_OBSERVE_MAX = 60
 STOP_POLL_INTERVAL = 1.0
 

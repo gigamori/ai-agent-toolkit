@@ -2,10 +2,8 @@
 
 Run: uv run --with pyyaml python -m unittest discover -s tests -v
 
-Covers WP-D of
-`pi/_projects/pi-extensions-dev/project-notes/specs/agent-dir-env-support-design.md`:
-  - unset env => the historic `~/.pi/agent/tools.yaml` (regression: zero change
-    for every existing user);
+Covers:
+  - unset env => `~/.pi/agent/tools.yaml`;
   - `$PI_CODING_AGENT_DIR` moves the registry to `<agent-dir>/tools.yaml`, a
     SINGLE dir -- tools.yaml is a config file pi reads from one global path, so
     there is no union of candidates to fall back on;
