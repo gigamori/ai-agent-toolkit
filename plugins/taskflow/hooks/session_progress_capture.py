@@ -2383,6 +2383,25 @@ def main() -> int:
         f'[progress capture] {m}\n' for m in round_mismatched
     )
 
+    # Proposals surfaced from a sidecar applied on THIS Stop. Built before the
+    # spawn/report split because `tried_ns` consumes a `next_steps` key when
+    # its proposal is folded in (`_apply_one`), so every branch that can follow
+    # that apply must show it.
+    prop_lines = ''
+    if proposals:
+        prop_lines = (
+            '\nProposed new tasks (capture subagent — NOT created; confirm '
+            'with the user before creating any):\n'
+            + ''.join(f'   - (proposed) {p}\n' for p in proposals)
+        )
+    ns_lines = ''
+    if ns_proposals:
+        ns_lines = (
+            '\nProposed Next Steps rewrites (capture subagent — NOT '
+            'applied; the task file is unchanged):\n'
+            + ''.join(f'   - (next-steps) {p}\n' for p in ns_proposals)
+        )
+
     if spawn:
         # Non-authoritative round diagnostic: the classified authority is the
         # JSON context below, while this keeps the deduped ledger slice visible.
@@ -2413,7 +2432,8 @@ def main() -> int:
         reason = (
             f'{auto_lines}'
             f'[progress capture] session={sid_tag} date={date}\n'
-            f'round ledger entries (unclassified; diagnostic only): {display}{tail}\n\n'
+            f'round ledger entries (unclassified; diagnostic only): {display}{tail}\n'
+            f'{prop_lines}{ns_lines}\n'
             f'Spawn the async capture subagent to summarize this round\'s task '
             f'work and map note deliverables to owning tasks. Do NOT update '
             f'`@log` / `@notes` yourself — the taskflow Stop hook applies the '
@@ -2458,20 +2478,6 @@ def main() -> int:
                      'longer retained in the .bind round history; it was '
                      'discarded unapplied. ')
         note = note.rstrip() + ')'
-        prop_lines = ''
-        if proposals:
-            prop_lines = (
-                '\nProposed new tasks (capture subagent — NOT created; confirm '
-                'with the user before creating any):\n'
-                + ''.join(f'   - (proposed) {p}\n' for p in proposals)
-            )
-        ns_lines = ''
-        if ns_proposals:
-            ns_lines = (
-                '\nProposed Next Steps rewrites (capture subagent — NOT '
-                'applied; the task file is unchanged):\n'
-                + ''.join(f'   - (next-steps) {p}\n' for p in ns_proposals)
-            )
         reason = (
             f'{auto_lines}'
             f'[progress capture] session={sid_tag} date={date}\n'

@@ -374,4 +374,45 @@ OQ4=$(stop 999)
   || fail "the quiet-minus-next_steps fixture unexpectedly emitted a block: $OQ4"
 
 echo ""
+echo "arm 5: a Stop that applies a sidecar AND spawns the next round shows both proposal blocks"
+reset_state
+TS5="$PDIR/tasks/1_in_progress/2026-09-02_ns-spawn.md"; mk "$TS5"
+KS5="${KEY_PREFIX}2026-09-02_ns-spawn.md"
+NS5A="$PDIR/project-notes/procedures/ns-spawn-note-a.md"; printf '# spawn note a\n' > "$NS5A"
+NS5B="$PDIR/project-notes/procedures/ns-spawn-note-b.md"; printf '# spawn note b\n' > "$NS5B"
+write_touched "$NS5A"
+O51=$(stop 999)
+echo "$O51" | grep -q 'Spawn the async capture subagent' \
+  && pass "arm 5 fixture: round 1 opened via a note touch" \
+  || fail "arm 5 fixture: round 1 never opened: $O51"
+cat > "$(rcap 1)" << EOF
+{"confirmed":[],"note_links":[],"proposals":["SPAWNGENESIS a genesis idea"],
+ "next_steps":[{"task":"2026-09-02_ns-spawn.md","proposal":"SPAWNNS rewrite this task Next Steps"}]}
+EOF
+write_touched "$NS5B"
+O52=$(stop 999)
+echo "$O52" | grep -q 'Spawn the async capture subagent' \
+  && pass "arm 5: the Stop that applied the sidecar also spawned round 2 (spawn=true)" \
+  || fail "arm 5: no spawn on the applying Stop — the fixture does not reach the spawn branch: $O52"
+[ ! -e "$(rcap 1)" ] \
+  && pass "arm 5: the round 1 sidecar was consumed by this Stop" \
+  || fail "arm 5: the round 1 sidecar is still present — it was not applied on this Stop"
+[ "$(bind_get tried_ns | grep -cF "$KS5")" = "1" ] \
+  && pass "arm 5: this Stop added the task to tried_ns" \
+  || fail "arm 5: tried_ns lacks $KS5: $(bind_get tried_ns)"
+N52=$(echo "$O52" | grep -cF '(next-steps) SPAWNNS rewrite this task Next Steps')
+[ "$N52" = "1" ] \
+  && pass "arm 5: the next_steps proposal is shown on the Stop that consumed it" \
+  || fail "arm 5: next_steps proposal shown $N52 time(s) (expected 1) on the Stop that added it to tried_ns: $O52"
+echo "$O52" | grep -qF 'Proposed Next Steps rewrites' \
+  && pass "arm 5: the next-steps heading is present on the spawn Stop" \
+  || fail "arm 5: next-steps heading missing on the spawn Stop"
+echo "$O52" | grep -qF '(proposed) SPAWNGENESIS a genesis idea' \
+  && pass "arm 5: the genesis proposal is shown on the spawn Stop" \
+  || fail "arm 5: genesis proposal missing on the spawn Stop"
+! grep -q 'SPAWNNS' "$TS5" \
+  && pass "arm 5: the task file was not written with the proposal" \
+  || fail "arm 5: the task file carries the proposal text"
+
+echo ""
 echo "=== Done ==="
