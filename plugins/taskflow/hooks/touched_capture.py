@@ -6,8 +6,8 @@ per line, append-only, lock-free).
 
 Replaces the old Stop-hook jsonl-scan + git-diff detection
 (project-notes/specs/exec-binding.md §3.1/§3.2). Fires for
-Write / Edit / NotebookEdit and file-touching Bash (`mv|cp|rm`, shell
-redirection `>`/`>>`, `tee`, and `sed -i`/`--in-place`).
+Write / Edit / NotebookEdit and file-touching Bash (`mv|rm` operands, `cp`'s
+destination, shell redirection `>`/`>>`, `tee`, and `sed -i`/`--in-place`).
 
 Provenance (exec-binding.md §3.3): capture is limited to *this session's tool
 writes* — action observation, NOT filesystem result observation (git/mtime/
@@ -180,9 +180,14 @@ _SED_EXPR_FLAGS = ('-e', '--expression', '-f', '--file')
 # `$`, a backtick, `*`, `?` all mean the shell was going to expand this sed
 # operand before `sed` ever saw it; recording the literal token would record
 # shell syntax as a resolved path (e.g. `sed -i '...' "$f"` -> `$f`), which is
-# never a real write target (F4, 03-review-dev.md). Scoped to `sed` only --
-# mv/cp/rm/tee operand selection is unchanged.
+# never a real write target (F4, 03-review-dev.md). Used by `sed` and by
+# `_cp_targets` when it builds `<dir>/<basename>`; mv/rm/tee operand selection
+# does not consult it.
 _SED_UNSAFE_CHARS = ('$', '`', '*', '?')
+# `cp` options that take a value. GNU cp's only short ones are `-t DIR` and
+# `-S SUFFIX`; every other valued long option uses the `=` form only.
+_CP_LONG_VALUE_FLAGS = ('--target-directory', '--suffix')
+_CP_SHORT_VALUE_FLAGS = 'tS'
 # A redirection-shaped OPERAND token, used to stop operand collection in both
 # `_sed_operands` and the verb loop. An optional fd number may precede the `>`
 # (`2>err.txt`, `2>&1`), which is why a bare `t.startswith('>')` test is not
@@ -672,9 +677,88 @@ def _sed_operands(args: list[str]) -> list[str]:
     return rest if script_supplied else rest[1:]
 
 
-def extract_bash_paths(cmd: str) -> list[str]:
+def _cp_targets(args: list[str], isdir=None) -> list[str]:
+    """Paths a `cp` invocation writes, given `args` (its tokens with `cp`
+    itself excluded). A source is only read, so it is never returned.
+
+    The destination is the `-t`/`--target-directory` value, else the last
+    operand; with fewer than two operands and no `-t` nothing is returned.
+    When the destination is a directory -- `-t` was given, there are several
+    sources, it ends in `/`, or `isdir(dest)` is true -- each source yields
+    `<dest>/<basename>`, the file the copy created. `-T`
+    (`--no-target-directory`) suppresses that. A source holding an
+    unexpanded shell metacharacter (`_SED_UNSAFE_CHARS`) has no knowable
+    basename, so the bare destination is returned for it instead.
+    `isdir` is None in a pure parse; only `main` passes a filesystem check."""
+    target_dir = ''
+    no_target_dir = False
+    end_of_flags = False
+    operands: list[str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        t = args[i].strip('"\'')
+        if _FD_REDIRECT_RE.match(t):
+            break  # redirection handled separately by extract_redirect_targets
+        if not end_of_flags and t.startswith('-') and t != '-':
+            if t == '--':
+                end_of_flags = True
+            elif t.startswith('--'):
+                name, eq, value = t.partition('=')
+                if name in _CP_LONG_VALUE_FLAGS:
+                    if not eq:
+                        i += 1
+                        value = args[i].strip('"\'') if i < n else ''
+                    if name == '--target-directory':
+                        target_dir = value
+                elif name == '--no-target-directory':
+                    no_target_dir = True
+            else:
+                cluster = t[1:]
+                for j, ch in enumerate(cluster):
+                    if ch in _CP_SHORT_VALUE_FLAGS:
+                        value = cluster[j + 1:]
+                        if not value:
+                            i += 1
+                            value = args[i].strip('"\'') if i < n else ''
+                        if ch == 't':
+                            target_dir = value
+                        break
+                    if ch == 'T':
+                        no_target_dir = True
+            i += 1
+            continue
+        operands.append(t)
+        i += 1
+    if target_dir:
+        dest, sources, as_dir = target_dir, operands, True
+    else:
+        if len(operands) < 2:
+            return []
+        dest, sources = operands[-1], operands[:-1]
+        as_dir = not no_target_dir and (
+            len(sources) > 1
+            or dest.endswith(('/', '\\'))
+            or (isdir is not None and isdir(dest)))
+    if not as_dir:
+        return [dest]
+    out: list[str] = []
+    bare = False
+    for src in sources:
+        base = src.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+        if not base or any(ch in src for ch in _SED_UNSAFE_CHARS):
+            bare = True
+            continue
+        out.append(dest.rstrip('/\\') + '/' + base)
+    if bare:
+        out.append(dest)
+    return out
+
+
+def extract_bash_paths(cmd: str, isdir=None) -> list[str]:
     """Return file paths a bash command writes: `>`/`>>` redirection targets,
-    `tee` targets, `mv|cp|rm` non-flag args, and a `sed -i`/`--in-place`
+    `tee` targets, `mv|rm` non-flag args, `cp`'s destination (`_cp_targets`;
+    `isdir` is passed through to it), and a `sed -i`/`--in-place`
     invocation's file operand(s) (`_sed_operands`). Best-effort."""
     if not cmd or not isinstance(cmd, str):
         return []
@@ -723,6 +807,9 @@ def extract_bash_paths(cmd: str) -> list[str]:
                             continue  # unexpanded shell metacharacter (F4)
                         paths.append(t)
                 continue
+            if verb == 'cp':
+                paths.extend(_cp_targets(tokens[1:], isdir))
+                continue
             if verb not in BASH_FILE_VERBS and verb != BASH_TEE:
                 continue
             for raw in tokens[1:]:
@@ -743,7 +830,7 @@ def extract_bash_paths(cmd: str) -> list[str]:
     return paths
 
 
-def extract_paths(tool_input: dict) -> list[str]:
+def extract_paths(tool_input: dict, isdir=None) -> list[str]:
     """Collect write targets from a tool_input. The PostToolUse matcher already
     restricts firing to Write|Edit|NotebookEdit|Bash, so a present `file_path` /
     `notebook_path` is a write target and `command` is a shell command."""
@@ -756,8 +843,13 @@ def extract_paths(tool_input: dict) -> list[str]:
             paths.append(v)
     cmd = tool_input.get('command')
     if cmd:
-        paths.extend(extract_bash_paths(cmd))
+        paths.extend(extract_bash_paths(cmd, isdir))
     return paths
+
+
+def _isdir_under_root(p: str) -> bool:
+    n = normalize_path(p, STATE_ROOT)
+    return os.path.isdir(n if os.path.isabs(n) else os.path.join(STATE_ROOT, n))
 
 
 def main() -> int:
@@ -776,7 +868,7 @@ def main() -> int:
     if not os.path.exists(os.path.join(STATE_DIR, f'{session_id}.json')):
         return 0
 
-    raw_paths = extract_paths(data.get('tool_input', {}))
+    raw_paths = extract_paths(data.get('tool_input', {}), isdir=_isdir_under_root)
     if not raw_paths:
         return 0
 

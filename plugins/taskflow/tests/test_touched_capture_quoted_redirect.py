@@ -50,7 +50,7 @@ CASES = [
     ("T20", "echo x | tee t.md", ["t.md"]),
     ("T21", "echo x && mv c.md d.md", ["c.md", "d.md"]),
     ("T22", 'echo "a > b" && rm z.md', ["z.md"]),
-    ("T29", "cp x.md y.md", ["x.md", "y.md"]),
+    ("T29", "cp x.md y.md", ["y.md"]),
     ("T30", "echo x | tee -a t2.md", ["t2.md"]),
     ("T23", "# don't do this\nls > out.txt", ["out.txt"]),
     ("T24", "git commit -m x # it's fine\nls > o.txt", ["o.txt"]),

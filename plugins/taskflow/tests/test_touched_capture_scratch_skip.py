@@ -189,7 +189,7 @@ def main() -> int:
         print()
         print("--- a mixed invocation keeps only the non-scratch path ---")
         clear_ledger(ws)
-        res = run_hook(ws, f'cp "{ws / TASK_REL}" tmp/copy.md')
+        res = run_hook(ws, f'mv "{ws / TASK_REL}" tmp/copy.md')
         warn_replacement(res, "S5")
         got = touched_lines(ws)
         check(got == [TASK_REL],

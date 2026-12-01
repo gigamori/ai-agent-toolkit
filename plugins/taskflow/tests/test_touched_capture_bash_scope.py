@@ -59,7 +59,7 @@ CASES = [
     ("U9c", "sed -i 's/a/b/' f.md >out.txt", ["out.txt", "f.md"]),
     ("U9d", "sed -i 's/a/b/' f.md", ["f.md"]),
     ("U10", "mv a.md b.md 2>err.txt", ["err.txt", "a.md", "b.md"]),
-    ("U10b", "cp a.md b.md 2>&1", ["a.md", "b.md"]),
+    ("U10b", "cp a.md b.md 2>&1", ["b.md"]),
     ("U10c", "mv a.md b.md", ["a.md", "b.md"]),
 ]
 
