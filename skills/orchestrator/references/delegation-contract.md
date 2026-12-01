@@ -349,6 +349,7 @@ restart-judge has its own rules below — it owns no turn or attempt.
 | transient launch failure, not-started confirmed | delegation + attempt, `effective_status: aborted`. Existing not-started direct re-run rules only | the existing once-per-turn-key restart budget. No plan or model change |
 | start state unknown, or timeout / drop after start | delegation + attempt, `effective_status: aborted`. Existing stop observation and judge | existing budgets, only where the existing gate allows |
 | started; reported model/thinking contradicts the approved result | actual report and child `reported_status` kept, `effective_status: blocked`. Run stops; existing stop means handle the remainder. Side effects are not undone | no automatic re-run, no recovery. Reported as a contract violation for investigation |
+| started; a steer the host accepted was sent to the attempt, and it reports `ok`, `failed` or `needs-decision` | actual report and child `reported_status` kept, `effective_status: needs-human`. Run stops; the deliverable's recorded progress is the human's input. A reported `blocked` or `needs-human` stays as reported | no automatic re-run, no recovery, no decision insertion. The steer is recorded in index prose only; the ledger carries no field for it |
 | started, consistent with the resolution, or only undisclosed-from-the-start range unobserved | the child's ordinary status classification | existing rules |
 
 `stale-plan` is run-control vocabulary only — never offered to a child, never

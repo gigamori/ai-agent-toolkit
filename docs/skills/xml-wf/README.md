@@ -387,7 +387,10 @@ never moves to `--run-cc` / `--run-pi` by itself. `ask=` is the one exception:
 delegation does not. On Pi an interrupted step is recorded and the run stops:
 nothing observes a `subagent` child's stop, so there is no confirmed stop, judge
 or restart, and the run dir cannot be resumed. The options are `--run-pi`,
-`--run-cc` or a new run. After a missed deadline on Claude Code, the same
+`--run-cc` or a new run. A delegation the parent steered is not recorded
+either: `record` would take a half-written result file closed by its end marker
+as `ok`, so the run stops (the rule rests on the parent; `wfrun` cannot see a
+steer). After a missed deadline on Claude Code, the same
 reference gives the stop, judge and restart handling ("On abort").
 
 `dispatch` and `wait` are not part of `run-llm`, and `references/run-llm.md`

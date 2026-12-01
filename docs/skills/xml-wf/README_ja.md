@@ -363,7 +363,9 @@ Preparation はまず、host がそれを公開していること（`delegation_
 例外で、`wfrun ask` は自分で CLI を起動し、委譲ではなく、委譲が使えない環境でも動く。
 Pi で中断したステップは記録されて run が止まる。`subagent` の子の停止を観測するものは
 無いので、確認された停止も判定役も再投入も無く、その run dir は再開できない。選択肢は
-`--run-pi`、`--run-cc`、新しい run である。Claude Code で期限を過ぎたあとの停止・判定役・
+`--run-pi`、`--run-cc`、新しい run である。親が steer した委譲も記録されない。
+`record` は、番兵で閉じられた書きかけの結果ファイルを `ok` として採るので、run を
+止める（この規則は親に依存し、`wfrun` は steer を検出できない）。Claude Code で期限を過ぎたあとの停止・判定役・
 再投入の扱いは、同じ文書の "On abort" にある。
 
 `dispatch` と `wait` は `run-llm` の一部ではなく、`references/run-llm.md` にも書かれて

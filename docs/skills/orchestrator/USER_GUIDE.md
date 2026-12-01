@@ -357,6 +357,21 @@ If some other turn returns `failed` anyway, it is out of contract — the run
 stops as `needs-human` rather than starting a recovery loop that would have no
 Failure report to diagnose.
 
+**A turn the orchestrator steered stops the run.** On Pi the orchestrator can
+send a running turn a steer (the tool's own message: stop at the next break and
+report progress). A turn that received one may be unfinished even when its
+status line says `ok`, and the next turn would be built on it. So when a steer
+was accepted for an attempt, the orchestrator keeps what the turn reported and
+records the attempt as `needs-human` instead (a reported `blocked` or
+`needs-human` stays as it is), writes the steer's run and send time in the run
+index, and stops. It asks you to split the step into smaller steps that fit its
+deadline, or to approve continuing from the progress the turn's deliverable
+records, and names that deliverable. The rule rests on the orchestrator's own
+record of the steer: the turn's reply contract is unchanged, and the ledger
+check cannot tell that a steer was sent. A steer that reaches a turn already
+finishing also stops it; you look once rather than have unfinished work carried
+forward. Claude Code has no steer, so nothing changes there.
+
 ## Decision loop
 
 Explicitly naming `auto-plan`, `auto-survey`, or `auto-execute` on a step lets

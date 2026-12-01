@@ -341,6 +341,13 @@ reply.
 Give the `run=` value in the step's report line (move 4). Only the child's one
 reply line goes to `record --reply`.
 
+**A steered call is not recorded.** A steer counts only if its result says
+`ok: true`. Then give that delegation to no `record` or `validate`,
+whatever the reply: `record` takes a half-written file closed by its end marker
+as `ok`. A step, diagnosis or builder stops with the stop line (`<cause>`
+`steered`), reporting `run=` and `sentAt`. A decider gave no ruling; take "On
+decision"'s human path. wfrun cannot see a steer.
+
 "Normal" below is `outcome=completed` with no `unconfirmed_descendants`. Every
 call carries a `timeout`, so a call that ran gets an `outcome=` line. A call
 that has none was refused before it ran (a schema rejection, `stale:` or
@@ -372,10 +379,10 @@ A diagnosis or a builder stops as its row says, with the report of step 2
 above, and that report ends with the same line, `<id>` being the step
 diagnosed or the `<replan>`. A decider goes on as its row says.
 
-**A reply cut off by the timeout is survivable, by design.** A missing reply is exactly what
-`poll` is for: it returned `done`, and `record` without `--reply` then produced
-`ok` from the completed result file. Do not treat a step as aborted just
-because you did not see its reply — poll first.
+**A reply cut off by the timeout is survivable.** A missing reply is what `poll`
+is for: once it returns `done`, `record` without `--reply` produces `ok` from
+the completed result file. Do not treat a step as aborted for a missing
+reply — poll first.
 
 ## No `<parallel>` support
 
@@ -596,10 +603,9 @@ which the verdict message says so and asks for a person; human rulings marked
 separately, never folded into the `retry`/`on-error` machinery above: it
 means the subagent went silent (interrupted, connection drop, killed
 mid-turn, out of time) rather than finishing and reporting a failure.
-Retrying it like an ordinary `error` would burn the step's `retry` budget on
-an infrastructure event the step itself never got a chance to fail at, and
-handing it to `debug` makes no sense either — there is no execution to
-diagnose.
+Retrying it as an `error` would burn the step's `retry` budget on an
+infrastructure event the step never got to fail at; `debug` makes no sense
+either — there is no execution to diagnose.
 
 An attempt that may have started is run again only when four things are
 shown, and `prompt` checks every one before it writes anything:
@@ -619,8 +625,8 @@ again: stop and report.
 
 **On Pi the first of the four can never be shown.** Nothing observes the stop of
 a `subagent` child: there is no confirmed stop, no judge and no restart. An
-aborted attempt on Pi is recorded and the run stops; this run dir cannot be
-resumed, and the report ends with the line of "An interrupted delegation".
+aborted attempt on Pi is recorded and the run stops, and the report ends with
+the line of "An interrupted delegation".
 If `prompt` is run anyway, its refusal names `wfrun stop` or `wfrun judge`: on
 Pi neither applies; stop and report.
 Steps 3, 5 and 6 below are Claude Code's. In order:

@@ -217,7 +217,9 @@ extension, which pi does not include. Without it the agent stops before it
 creates anything and tells you so; the setup is the "Pi setup" section of
 [README.md](README.md#pi-setup). On pi, a step that is interrupted (for example
 it runs past its `timeout`) stops the run, and that run cannot be resumed: start
-a new interactive run, or use normal Run mode.
+a new interactive run, or use normal Run mode. The same holds when the agent
+steered a delegation to wrap up: it is not recorded and the run stops, because
+what the child had written so far could otherwise pass on as a finished result.
 
 ---
 

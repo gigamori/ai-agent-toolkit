@@ -181,6 +181,8 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 **`failed` を提示されるのは `execute` ターンだけ。** この status は「planned check が通らなかった」と定義されており、その check を走らせるのは `execute` ターンだから。他のモードには `ok` / `blocked` / `needs-human` / `needs-decision` を渡す。それでも他のターンが `failed` を返した場合は契約違反として扱い、リカバリループ（診断すべき Failure report が存在しない）には入れず `needs-human` で run を停止する。
 
+**orchestrator が steer したターンは run を止める。** Pi では、orchestrator は実行中のターンに steer（ツール自身の文言: 次の区切りで止まり、進捗を報告せよ）を送れる。steer を受けたターンは、status 行が `ok` でも未完のことがあり、次のターンはその上に載ってしまう。そこで、ある試行に steer が受理されていた場合、orchestrator は子の申告をそのまま残し、その試行を `needs-human` として記録する（申告が `blocked` または `needs-human` ならそのまま）。steer の run と送信時刻を run index に書き、run を止める。あなたには、step を期限に収まる大きさに分けるか、ターンの deliverable に記録された進捗から続けることを承認するよう求め、その deliverable のパスを示す。この規則は、orchestrator 自身が steer を記録したことに依る。ターンの返信契約は変わらず、台帳の検査は steer が送られたかどうかを見分けられない。終わりかけのターンに steer が届いた場合も止まる。未完の作業が先へ持ち越されるより、あなたが 1 回見るほうを選んでいる。Claude Code には steer が無いので、そちらは何も変わらない。
+
 ## Decision ループ
 
 ステップに `auto-plan`・`auto-survey`・`auto-execute` を明示すると、そのモードが許す範囲の判断を子に委任する。計画承認は Task 行に書いた作業（先行設計に沿った実装を含む）だけを対象とし、モデルが追加した作業や範囲外の変更は承認しない。`--decider` は子が実際に返した分岐だけに効く。停止時はステップと理由を本文に示し、子が理由を返さなければ未報告と明記する。延期を明示した裁定と有効な差し替え計画があれば、旧ステップを再実行せず差し替える。

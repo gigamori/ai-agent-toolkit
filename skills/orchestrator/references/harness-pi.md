@@ -110,6 +110,13 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
   how to wait for the child, poll it, steer it and stop it: follow that
   description, and never take a status for the turn's result. The rules below
   read the result the tool returns once the child has ended.
+- A steer is yours to send only as that description says, and its wording is
+  the tool's, not this skill's. A steer counts as sent only when its own result
+  says so (`ok: true`, with its `runId` and `sentAt`); a result with `ok: false`
+  is no steer. When one was sent, write its `runId` and `sentAt` in the run
+  index prose at once: the child's finished result, including its control line,
+  carries nothing about it. Execution step 3 then reads that attempt as
+  `needs-human`, whatever its status line says.
 - A parallel group (SKILL.md, Execution) launches one such call per turn,
   each generated, saved and `dispatch-check`ed on its own, with its own
   `timeout`, and waits for each child as the tool's description says; a

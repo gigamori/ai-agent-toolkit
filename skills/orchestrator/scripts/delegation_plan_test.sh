@@ -790,6 +790,13 @@ const scenarios = {
     findRecord(built, "attempt", "turn", "01").reported_status = null;
     emit(built);
   },
+  "steered"() {
+    const built = buildBase();
+    const attempt = findRecord(built, "attempt", "turn", "01");
+    attempt.reported_status = process.argv[3] === "null" ? null : "ok";
+    attempt.effective_status = "needs-human";
+    emit(built);
+  },
   "both-args"() {
     const built = buildBase();
     findRecord(built, "delegation", "id", "d1").actual_selection_args = { model: "sonnet", effort: "basic" };
@@ -1093,7 +1100,7 @@ const scenarios = {
             actual_selection_args: deepCopy(model.dispatch_plan.args), call_ref: `task-${key}`,
             reported_model: null, reported_thinking: null },
           { record: "attempt", turn: key, attempt: 1, delegation_id: `dx${key}`, reported_status: status,
-            effective_status: status, file });
+            effective_status: variant === "steered" && key === "06" ? "needs-human" : status, file });
         }
       }
     }
@@ -1107,6 +1114,7 @@ const scenarios = {
     let table = { plan: "r0", source, items: main };
     let expected = ["1. " + firstLine, ...body.slice(1), "   Already done: 06-execute.md", "2. review it again",
       "3. wrap up 日本語"].join("\n") + "\n";
+    if (variant === "steered") expected = expected.replace("   Already done: 06-execute.md\n", "");
     if (variant === "done-files") {
       table.items = rows([["survey the module layout", ["01", "02", "03"]], ["retry check", ["07", "08"]]]);
       expected = "1. survey the module layout\n   Already done: 01-survey.md, 02b-execute.md\n2. retry check\n";
@@ -1708,6 +1716,11 @@ expect_violation "judge delegation with an attempt is rejected" "a judge delegat
 build "null-ok"
 expect_violation "reported_status null on a classified turn is rejected" "unstarted paths" audit --file ledger.jsonl "${EV[@]}"
 
+build "steered"
+expect_ok "audit accepts a reported ok read as effective needs-human" audit --file ledger.jsonl "${EV[@]}"
+build "steered" null
+expect_violation "reported_status null with effective needs-human is rejected" "unstarted paths (got needs-human)" audit --file ledger.jsonl "${EV[@]}"
+
 build "both-args"
 expect_violation "model and effort together are rejected" "exactly one of model|effort|resolution_ref" audit --file ledger.jsonl "${EV[@]}"
 
@@ -2227,6 +2240,16 @@ rm -rf "$tmp/04a-remaining.md"
 build remaining-steps done-files
 expect_refused "remaining-steps refuses a re-run after the run state changed" "03a-remaining.md already exists" remaining-steps --file index.md --key 03a
 (cd "$tmp" && cmp 03a-before.md 03a-remaining.md)
+
+clean_remaining
+build remaining-steps steered
+expect_ok "the steered remaining-steps fixture ledger audits" audit --file index.md "${EV[@]}"
+expect_out "remaining-steps keeps a reported ok that was read as needs-human among the unexecuted items" "03a-remaining.md items=3" remaining-steps --file index.md --key 03a
+(cd "$tmp" && cmp expected.md 03a-remaining.md)
+if grep -q "06-execute.md" "$tmp/03a-remaining.md"; then
+  printf 'FAIL %s: a turn read as needs-human is listed as already done\n' steered >&2
+  exit 1
+fi
 
 clean_remaining
 build remaining-steps done-files
