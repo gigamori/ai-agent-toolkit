@@ -373,7 +373,7 @@ detach したラッパープロセス経由で `claude -p` を呼ぶ。
 ```
 wfrun dispatch <wf.xml> <id> --vars V --run-dir D [--permission-mode M] [--fix TEXT] [--new-cycle]
 wfrun wait     <handle.json> --max SEC --vars V [--log LOG]
-               # ok(0) / error: <class>(1) / running(10) / aborted(3)
+               # ok(0) / error: <class>(1) / running(10) / aborted(3) / decision(4)
 ```
 
 ツール呼び出しが拒否された場合、`wait` は `error: denied (details: <file>)` を
