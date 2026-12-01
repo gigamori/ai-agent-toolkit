@@ -491,7 +491,7 @@ Also handles guidelines injection: on the first turn of a session (and after com
 
 ##### Project rules (rules.md)
 
-`session_init.py` also injects an optional per-project rules file, `_projects/<project>/rules.md`, when present. Rules are scoped to the taskflow project (`pj:`), not to a filesystem path — use `.claude/rules` for path/glob-scoped rules and `CLAUDE.md` for global rules.
+`session_init.py` also injects an optional per-project rules file, `_projects/<project>/rules.md`, when present. Rules are scoped to the taskflow project (`pj:`), not to a filesystem path.
 
 - **On project switch**: the full body is injected once as a *primer*.
 - **On subsequent turns**: a compact manifest of the file's `##` headings recurs as a recall cue (a "read-before-acting" trigger), keeping the rules warm at low token cost without re-injecting the full text.

@@ -123,7 +123,7 @@ What the token does depends on how the child starts:
 
 ## Project rules (`rules.md`)
 
-`_projects/<project>/rules.md` is an optional, per-project file holding normative rules for that project (e.g. "edit `src/`, never `dist/` directly"). It is scoped to the taskflow project (`pj:`), not to a filesystem path — for path/glob-scoped rules use `.claude/rules`, and for global rules use `CLAUDE.md`. There is deliberately no global taskflow-rules layer. The file is human-authored and versioned in the repo.
+`_projects/<project>/rules.md` is an optional, per-project file holding normative rules for that project (e.g. "edit `src/`, never `dist/` directly"). It is scoped to the taskflow project (`pj:`), not to a filesystem path. There is deliberately no global taskflow-rules layer. The file is human-authored and versioned in the repo.
 
 **Injection (handled by `session_init.py`, no action needed from you):** on project switch the full body is injected as a primer; on later turns a compact manifest of its `##` headings recurs as a recall cue. If the file's frontmatter sets `inject_every_turn: true`, the full body is injected every turn instead. When you see a `[Project Rules reminder: <project>]` block, treat each `##` heading as a trigger: before writing / committing / generating deliverables or any non-trivial action, check whether it touches a listed rule and, if so, re-read `_projects/<project>/rules.md` before acting.
 
@@ -140,7 +140,7 @@ What the token does depends on how the child starts:
 
 Manual hand-editing of `_projects/<project>/rules.md` by the user is also fine at any time. When the user's plain-language request (not a `/pj-rules` invocation) is clearly about adding or changing a project rule, route it through the same `/pj-rules` procedure rather than editing the file directly.
 
-**NL disambiguation.** When a project is assigned, an unqualified request about "the rules" (「ルール」) refers to this project's `rules.md` by default. Only treat it as `CLAUDE.md` or `.claude/rules` when the user names those explicitly.
+**NL disambiguation.** When a project is assigned, an unqualified request about "the rules" (「ルール」) refers to this project's `rules.md` by default. Only treat it as something else, such as `CLAUDE.md`, when the user names that explicitly.
 
 **Subagent propagation.** On Claude Code, `UserPromptSubmit` does NOT fire for Agent-tool subagents, so a spawned subagent never receives the rules injection; when you delegate work whose actions could touch a listed rule, include the relevant rule text (or an instruction to read `_projects/<project>/rules.md`) in the subagent's prompt. On Pi, a subagent whose prompt carries `pj:<project>` within its first 500 characters receives that project's rules, so do not copy rule text into it; one without the token receives none.
 
