@@ -299,9 +299,9 @@ OQ2=$(stop 999)
 echo "$OQ2" | grep -qF 'Proposed Next Steps rewrites' \
   && pass "the next-steps heading is present" \
   || fail "next-steps heading missing: $OQ2"
-echo "$OQ2" | grep -qF '(next-steps) QUIETPROP rewrite this task Next Steps' \
-  && pass "the proposal renders with the (next-steps) prefix" \
-  || fail "(next-steps) entry missing: $OQ2"
+echo "$OQ2" | grep -qF "(next-steps) ${KEY_PREFIX}2026-09-02_ns-quiet.md: QUIETPROP rewrite this task Next Steps" \
+  && pass "the proposal renders with the (next-steps) prefix and names its task" \
+  || fail "(next-steps) entry missing or not naming its task: $OQ2"
 echo "$OQ2" | grep -qF 'Proposed new tasks' \
   && fail "the genesis 'Proposed new tasks' heading appeared for a next_steps-only round: $OQ2" \
   || pass "no genesis heading for a next_steps-only round"
@@ -354,8 +354,8 @@ echo "$OB2" | grep -qF 'Proposed Next Steps rewrites' \
 echo "$OB2" | grep -qF '(proposed) BOTHGENESIS a genesis idea' \
   && pass "both: the genesis item carries the (proposed) prefix" \
   || fail "both: genesis item missing: $OB2"
-echo "$OB2" | grep -qF '(next-steps) BOTHNS rewrite this task Next Steps' \
-  && pass "both: the next-steps item carries the (next-steps) prefix" \
+echo "$OB2" | grep -qF "(next-steps) ${KEY_PREFIX}2026-09-02_ns-both.md: BOTHNS rewrite this task Next Steps" \
+  && pass "both: the next-steps item carries the (next-steps) prefix and names its task" \
   || fail "both: next-steps item missing: $OB2"
 
 echo ""
@@ -400,7 +400,7 @@ echo "$O52" | grep -q 'Spawn the async capture subagent' \
 [ "$(bind_get tried_ns | grep -cF "$KS5")" = "1" ] \
   && pass "arm 5: this Stop added the task to tried_ns" \
   || fail "arm 5: tried_ns lacks $KS5: $(bind_get tried_ns)"
-N52=$(echo "$O52" | grep -cF '(next-steps) SPAWNNS rewrite this task Next Steps')
+N52=$(echo "$O52" | grep -cF "(next-steps) ${KS5}: SPAWNNS rewrite this task Next Steps")
 [ "$N52" = "1" ] \
   && pass "arm 5: the next_steps proposal is shown on the Stop that consumed it" \
   || fail "arm 5: next_steps proposal shown $N52 time(s) (expected 1) on the Stop that added it to tried_ns: $O52"

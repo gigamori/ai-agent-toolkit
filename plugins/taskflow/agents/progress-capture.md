@@ -193,8 +193,9 @@ markdown fences, no second write.
   DISPLAYS this for a human to apply; it never rewrites the task file itself
   (§10.3 rationale: the section is also a human editing surface, and an
   automatic overwrite would race a concurrent hand-edit). The user sees each
-  one under its own "Proposed Next Steps rewrites" heading with a
-  `(next-steps)` prefix, never mixed with a genesis `proposals` entry — put a
+  one under its own "Proposed Next Steps rewrites" heading as
+  `(next-steps) <task>: <proposal>` (the hook adds the task, so `proposal`
+  need not name it), never mixed with a genesis `proposals` entry — put a
   task-worthy idea in `proposals` and a rewrite of an existing task's
   `## Next Steps` here, not the other way around. Surfaced to the
   user AT MOST ONCE per task per session — do not repeat a proposal for a

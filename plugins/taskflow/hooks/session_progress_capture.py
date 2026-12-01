@@ -1754,7 +1754,7 @@ def main() -> int:
                     _ns_ref, project_roots, project, current_index, _ns_explicit)
                 if _ns_ambiguous or _ns_key in tried_ns:
                     continue
-                ns_proposals.append(_ns_prop.strip())
+                ns_proposals.append(f'{_ns_key}: {_ns_prop.strip()}')
                 tried_ns.append(_ns_key)
         for _k in _s:
             _pk = current_index.get(_k)

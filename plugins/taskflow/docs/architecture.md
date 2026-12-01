@@ -450,7 +450,8 @@ session end
         response is never written back to the task file — it is folded into the SAME Stop
         block the hook already uses for genesis-task suggestions (no new notification
         channel, §1.12 user ruling), rendered under its own "Proposed Next Steps rewrites"
-        heading with a `(next-steps)` prefix so it reads distinctly from a genesis
+        heading as `(next-steps) <task>: <proposal>` (the qualified task key, so several
+        proposals on one Stop stay attributable), reading distinctly from a genesis
         `(proposed)` task suggestion in the same block, and the key is added to `tried_ns`
         the instant its proposal is folded in, capping it at one presentation per task per
         session.
