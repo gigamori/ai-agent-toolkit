@@ -56,6 +56,18 @@ no check fails when it drifts.
   repo's `pyproject`. `uv run --no-project` is what makes a hook run against the stdlib
   alone. Observed 2026-08-20.
 
+## Third-party library — PyYAML
+
+- `yaml.safe_load` turns an unquoted date or timestamp scalar into `datetime.date` or
+  `datetime.datetime` (a subclass of `datetime.date`), and raises `ValueError`, not
+  `yaml.YAMLError`, when a component is out of range: `2026-02-30` ("day is out of range for
+  month"), `2026-13-01` ("month must be in 1..12"), `2026-09-02T25:00:00+09:00` ("hour must
+  be in 0..23"). A frontmatter reader that catches only `yaml.YAMLError` lets those values
+  escape as exceptions. The same timestamp in double quotes loads as `str`. Observed
+  2026-12-02 with PyYAML 6.0.4 under Python 3.12.11, by loading each value through
+  `check_progress.parse_frontmatter` in the `uv run --script` environment the
+  `check_progress` tests run in.
+
 ## Real-world command corpus
 
 - `>|` (the noclobber override) had 0 genuine occurrences in 13,824 Bash commands from a

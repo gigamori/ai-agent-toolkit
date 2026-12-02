@@ -30,7 +30,8 @@ Inspects a project's progress.md, tasks/, and project-notes/ for:
                            `path::symbol` that resolves (path: filesystem;
                            symbol: query-lsp snapshot, --lsp-snapshot)
 
-Always-on footer lines (never findings, never affect the exit code):
+Always-on footer lines (never findings, never affect the exit code; a footer
+input that raises is reported as `check_error` instead, see below):
   notes without summary: n of N        (N excludes _archive/)
   anchor symbols unchecked: n (...)    only when #16 had no snapshot to use
   near-duplicate note pairs: n         cross-category slug-core overlap; the
@@ -47,9 +48,17 @@ never touches the file). Checks #1 and #6 are forward-direction only (table row
 -> file): a task file with no matching table row is not flagged here;
 regenerating the table is `/progress rebuild`'s job.
 
+check_error (not a numbered check): every check above and every footer input
+runs isolated (run_isolated). An exception raised inside one becomes a
+`check_error` violation naming the function and the exception type; findings
+it recorded before raising are kept and the remaining checks still run, so a
+crash on one file's data never empties the report. A footer whose input raised
+prints no line. The report printer itself is not isolated: an exception there
+still ends the run with a traceback and exit code 1.
+
 Exit codes:
   0 = no findings
-  1 = findings present
+  1 = findings present (a `check_error` finding included)
   2 = script error (bad arguments, missing project dir)
 """
 
@@ -1007,6 +1016,25 @@ def print_findings(result: Result, footers: tuple[str, ...] = ()) -> None:
 # Main
 # ============================================================================
 
+def run_isolated(result: Result, fn, project_dir: Path, *args, fallback=None):
+    """Call one check or footer input as fn(project_dir, *args). An exception
+    it raises becomes a `check_error` finding and `fallback` is returned, so
+    the run continues and every other finding still reaches print_findings."""
+    try:
+        return fn(project_dir, *args)
+    except Exception as exc:
+        name = getattr(fn, "__name__", repr(fn))
+        result.add(
+            "check_error",
+            "violation",
+            str(project_dir),
+            f"{name} raised {type(exc).__name__}: {exc} — findings it recorded "
+            "before raising are kept, the rest of its input was not inspected; "
+            "the other checks still ran",
+        )
+        return fallback
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -1047,34 +1075,39 @@ def main(argv: list[str] | None = None) -> int:
     snapshot = snapshot.resolve()
 
     result = Result()
-    check_progress_task_links(project_dir, result)
-    check_notes_index_consistency(project_dir, result)
-    check_notes_index_desc_length(project_dir, result)
-    check_notes_nested_dir(project_dir, result)
-    check_notes_summary_length(project_dir, result)
-    unchecked = check_notes_anchor_dangling(
-        project_dir, result, snapshot if snapshot.is_file() else None
+    run_isolated(result, check_progress_task_links, project_dir, result)
+    run_isolated(result, check_notes_index_consistency, project_dir, result)
+    run_isolated(result, check_notes_index_desc_length, project_dir, result)
+    run_isolated(result, check_notes_nested_dir, project_dir, result)
+    run_isolated(result, check_notes_summary_length, project_dir, result)
+    unchecked = run_isolated(
+        result, check_notes_anchor_dangling, project_dir, result,
+        snapshot if snapshot.is_file() else None, fallback=0,
     )
-    check_task_stale(project_dir, result, args.stale_days)
-    check_project_marker(project_dir, result)
-    check_task_body_links(project_dir, result)
-    check_progress_summary_h1_sync(project_dir, result)
-    check_filename_convention(project_dir, result)
-    check_pending_approval(project_dir, result, args.stale_days)
-    check_orphan_lock(project_dir, result)
-    check_duplicate_basename(project_dir, result)
-    check_duplicate_table_region(project_dir, result)
+    run_isolated(result, check_task_stale, project_dir, result, args.stale_days)
+    run_isolated(result, check_project_marker, project_dir, result)
+    run_isolated(result, check_task_body_links, project_dir, result)
+    run_isolated(result, check_progress_summary_h1_sync, project_dir, result)
+    run_isolated(result, check_filename_convention, project_dir, result)
+    run_isolated(result, check_pending_approval, project_dir, result, args.stale_days)
+    run_isolated(result, check_orphan_lock, project_dir, result)
+    run_isolated(result, check_duplicate_basename, project_dir, result)
+    run_isolated(result, check_duplicate_table_region, project_dir, result)
 
-    without, total = notes_summary_coverage(project_dir)
-    footers = [f"notes without summary: {without} of {total}"]
-    near_dups = near_duplicate_pairs(project_dir)
-    footers.append(f"near-duplicate note pairs: {len(near_dups)}")
-    footers.extend(f"  {a} ~ {b} ({j})" for a, b, j in near_dups)
+    footers: list[str] = []
+    summary_counts = run_isolated(result, notes_summary_coverage, project_dir)
+    if summary_counts is not None:
+        without, total = summary_counts
+        footers.append(f"notes without summary: {without} of {total}")
+    near_dups = run_isolated(result, near_duplicate_pairs, project_dir)
+    if near_dups is not None:
+        footers.append(f"near-duplicate note pairs: {len(near_dups)}")
+        footers.extend(f"  {a} ~ {b} ({j})" for a, b, j in near_dups)
     if unchecked:
         footers.append(
             f"anchor symbols unchecked: {unchecked} (no LSP snapshot at {snapshot})"
         )
-    coverage = qmd_vector_coverage(project_dir)
+    coverage = run_isolated(result, qmd_vector_coverage, project_dir)
     if coverage is not None:
         footers.append(f"vector coverage: {coverage[0]} of {coverage[1]} docs")
     print_findings(result, tuple(footers))

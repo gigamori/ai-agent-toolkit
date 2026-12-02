@@ -217,7 +217,7 @@ cold のケースは机上の話ではない。参照 machine では、同一 ru
 
 | sub-action | 効果 | 例 |
 |---|---|---|
-| `check` | drift / stale / 承認待ち検出に加え、notes のデータ契約（flat layout、`summary:` ≤500 字、`anchors:` を query-lsp snapshot `<repo-root>/.lsp-cache/snapshot.json` または `--lsp-snapshot` で解決）を検査。末尾に always-on footer を出す（いずれも finding ではなく、exit code にも影響しない）: `notes without summary: n of N`、`near-duplicate note pairs: n`、query-lsp snapshot が無かったときの `anchor symbols unchecked: n`、そして `vector coverage: n of N docs` — `qmd status` の `Total - Pending` と `Total`（いずれも doc 単位）。`project-notes/.qmd/index.yaml`（または `index.yml`）があり、かつ qmd が応答したときだけ出る。read-only。 | `/progress check` |
+| `check` | drift / stale / 承認待ち検出に加え、notes のデータ契約（flat layout、`summary:` ≤500 字、`anchors:` を query-lsp snapshot `<repo-root>/.lsp-cache/snapshot.json` または `--lsp-snapshot` で解決）を検査。末尾に always-on footer を出す（いずれも finding ではなく、exit code にも影響しない）: `notes without summary: n of N`、`near-duplicate note pairs: n`、query-lsp snapshot が無かったときの `anchor symbols unchecked: n`、そして `vector coverage: n of N docs` — `qmd status` の `Total - Pending` と `Total`（いずれも doc 単位）。`project-notes/.qmd/index.yaml`（または `index.yml`）があり、かつ qmd が応答したときだけ出る。check や footer の入力処理が project のデータで例外を出した場合は `check_error` finding（violation、例外の型を含む）になり、残りの check は続行する。read-only。 | `/progress check` |
 | `audit` | 各タスクを `## Next Steps` 状態で 4 区分（pending / completion candidate / untracked / clean）に分類。read-only。 | `/progress audit` |
 | `rebuild`（`sync` は別名） | progress.md のテーブル領域を task ファイル群から再生成。 | `/progress rebuild` |
 | `start` | `0_todo/ → 1_in_progress/` への移動（完了タスクの再開 `2_done/ → 1_in_progress/` も担当）。 | `/progress start 2026-05-14_xxx`<br>`/progress 着手 migration` |
