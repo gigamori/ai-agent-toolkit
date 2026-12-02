@@ -477,6 +477,8 @@ hook の書込と競合した場合は依然として無防備である。
 
 `prompts/guidelines_reminder.md` は初回以降の毎ターンに注入されるキーワードリマインダー。会話冒頭で注入された全文ガイドラインへの LLM のアテンションを再活性化する設計。`prompts/guidelines_reminder_manifest.md` は `TASKFLOW_GUIDELINES_REMINDER=manifest` で選択される低コスト variant: PROHIBIT/FORMAT/AUTHORITY/NOTES/AUTOSAVE/TASK WRITE の内容は recall label に圧縮されているが、毎ターン無条件発火が要件の ROUTER・RESPONSE LEADING LINES の2行は全文のまま残し、`guidelines_reminder.md` の同じ2行と byte 一致でなければならない（`tests/test_guidelines_reminder_mode.sh` が機械検証）。
 
+どちらのファイルも、先頭にある行全体の `<!-- ... -->` コメントは保守者向けのメモ。`session_init.py` が注入前にこれら（と直後の空行）を取り除くので、モデルに読ませる内容をそこに書いてはならない。行の途中にある HTML コメント表記（例: `<!-- @log:begin/end -->`）は書かれたとおり注入される。
+
 **設計原則**: 元のガイドラインから特徴的な用語（特に禁止規則、フォーマット固有パターン、権威の定義）を抽出し、対応する全文パッセージへのアテンション重みを強化する。
 
 **メンテナンスルール**: reminder に供給するソース — 3 つのガイドライン（`progress_guidelines.md`、`notes_guidelines.md`、`tasks_guidelines.md`）＋ `project_routing.md`（ROUTER cue のソース）— のいずれかを更新したら、`guidelines_reminder.md` と `guidelines_reminder_manifest.md` の**両方**を同じコミットで必ず更新すること。削除されたルールのキーワードが残ると幻覚的な制約を引き起こし、新ルールのキーワードが欠けるとサイレントな非準拠を招く。

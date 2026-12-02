@@ -145,6 +145,23 @@ else
 fi
 
 echo ""
+echo "[Case 8] maintainer HTML comments at the head of the reminder file are not injected"
+for MODE in full manifest; do
+  OUT=$(run_hook "$MODE" | ctx)
+  if echo "$OUT" | grep -qF '[taskflow guidelines reminder]' && ! echo "$OUT" | grep -qE '^<!--.*-->$'; then
+    pass "Case 8 ($MODE): reminder injected without whole-line HTML comments"
+  else
+    fail "Case 8 ($MODE): whole-line HTML comment injected or reminder missing. OUT=$OUT"
+  fi
+done
+OUT=$(run_hook "full" | ctx)
+if echo "$OUT" | grep -qF '<!-- @log:begin/end -->'; then
+  pass "Case 8 (full): mid-line <!-- @log --> literal kept"
+else
+  fail "Case 8 (full): mid-line <!-- @log:begin/end --> literal was stripped. OUT=$OUT"
+fi
+
+echo ""
 echo "[Case 6] real _projects/_state/ untouched by this run"
 if [ -e "$REAL_STATE_DIR/$SID.json" ]; then
   fail "Case 6: synthetic session_id leaked into REAL state dir: $REAL_STATE_DIR/$SID.json"

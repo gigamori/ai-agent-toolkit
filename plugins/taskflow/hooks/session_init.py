@@ -133,6 +133,25 @@ BOOTSTRAP_BLOCK = (
   "   not optional."
 )
 
+def strip_leading_html_comments(text):
+  """Drop the whole-line `<!-- ... -->` comments (and the blank lines after
+  them) at the head of a reminder file. Those lines are maintainer notes; the
+  reminder rides every ordinary turn, so injecting them costs 431-551 u16 per
+  turn for nothing. Mid-line `<!-- @log ... -->` literals are untouched."""
+  lines = text.split('\n')
+  i = 0
+  while i < len(lines):
+    s = lines[i].strip()
+    if not (s.startswith('<!--') and s.endswith('-->')):
+      break
+    i += 1
+  if i == 0:
+    return text
+  while i < len(lines) and not lines[i].strip():
+    i += 1
+  return '\n'.join(lines[i:])
+
+
 PARENT_MARKER_RE = re.compile(
   r'\[Progress Session\] session_id='
   r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
@@ -395,7 +414,7 @@ elif inject_guidelines_reminder:
   for reminder_path in reminder_candidates:
     try:
       with open(reminder_path, 'r', encoding='utf-8') as f:
-        guidelines_content = '\n\n' + f.read()
+        guidelines_content = '\n\n' + strip_leading_html_comments(f.read())
       break
     except Exception:
       continue
