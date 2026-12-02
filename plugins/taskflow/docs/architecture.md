@@ -323,7 +323,9 @@ session end
         lines stripped — a raw-byte hash would falsely clear the debt on this host, whose
         own `@log` append re-encodes the whole file to CRLF) and compares it against
         `ns_hash`: unchanged → `ns_debt` for that key increments; changed → `ns_debt` resets
-        to 0 and `ns_hash` is re-frozen on the new text. The pre-R-1 un-suffixed
+        to 0 and `ns_hash` is re-frozen on the new text. A task whose current path sits under
+        `tasks/2_done/` is skipped by this accounting (no increment, no re-freeze); its real
+        summary still applies. The pre-R-1 un-suffixed
         `{session_id}.capture` name is **no longer read at all** — its compatibility branch was
         retired once nothing could produce it (the hook only ever hands out the per-round name
         and the agent contract forbids constructing another), so the apply path scans
@@ -443,9 +445,12 @@ session end
         not already carry one — the FIRST time a task enters an open round, before any of
         its `## Next Steps` accounting can happen (capture-detection-gaps.md §1.12, W8); a
         task with no `## Next Steps` section is never frozen and stays outside ns tracking
-        entirely. The context block handed to the subagent carries `next_steps_stale` — every
-        qualified key whose `ns_debt` has reached the threshold (1) and that has not already
-        had its rewrite proposal presented (`tried_ns`) — but ONLY when that set is non-empty;
+        entirely, and neither is a task whose current path sits under `tasks/2_done/`. The
+        context block handed to the subagent carries `next_steps_stale` — every
+        qualified key whose `ns_debt` has reached the threshold (1), that has not already
+        had its rewrite proposal presented (`tried_ns`), and whose current path is not under
+        `tasks/2_done/` (read live each Stop, so debt accrued before a move to `2_done` is
+        held, not listed, and resumes if the task moves back) — but ONLY when that set is non-empty;
         the key is OMITTED, not emitted as `[]`, when nothing is stale, so a round with no
         staleness produces byte-identical context JSON to before W8. The subagent's own `next_steps`
         response is never written back to the task file — it is folded into the SAME Stop

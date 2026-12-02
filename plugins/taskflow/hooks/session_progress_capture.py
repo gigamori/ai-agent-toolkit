@@ -1106,6 +1106,20 @@ def _next_steps_digest(path):
     return hashlib.md5('\n'.join(lines).encode('utf-8')).hexdigest()
 
 
+def _task_is_done(path):
+    """Whether `path` currently sits under `tasks/2_done/` (parent directory
+    basename, case-insensitive). Read live at each call, so a task moved out
+    of `2_done` is tracked again on the next Stop. `None` (task gone) is NOT
+    done — the caller keeps owning that case.
+
+    W8 (§1.12) gate: a done task neither freezes a `## Next Steps` baseline,
+    nor accrues `ns_debt`, nor is listed in `next_steps_stale` — the same
+    folder-based decision the pi-extensions sibling took for both drivers."""
+    if not path:
+        return False
+    return os.path.basename(os.path.dirname(path)).lower() == '2_done'
+
+
 def _apply_capture(sidecar, current_index, project, project_roots, sid_tag, iso_ts, items=None):
     """Apply a validated capture sidecar deterministically (§10.3). All writes
     are idempotent (`log_block_has_sid` / `append_note_link` union). Returns
@@ -1767,7 +1781,8 @@ def main() -> int:
                 # round did real work but the section decayed one round
                 # further; changed → the decay was broken, reset the debt
                 # and re-freeze the baseline on the new text.
-                _nsd = _next_steps_digest(_pk)
+                _nsd = (None if _task_is_done(_pk)
+                        else _next_steps_digest(_pk))
                 if _nsd is not None:
                     if ns_hash.get(_k) == _nsd:
                         ns_debt[_k] = ns_debt.get(_k, 0) + 1
@@ -2185,7 +2200,7 @@ def main() -> int:
             # accumulate across rounds instead of resetting to "unchanged"
             # every time. `None` (no section) is the sentinel that keeps the
             # key out of ns tracking entirely (§1.12).
-            if key not in ns_hash:
+            if key not in ns_hash and not _task_is_done(path):
                 _nsd = _next_steps_digest(path)
                 if _nsd is not None:
                     ns_hash[key] = _nsd
@@ -2423,6 +2438,7 @@ def main() -> int:
         next_steps_stale = sorted(
             k for k, d in ns_debt.items()
             if isinstance(d, int) and d >= _NS_DEBT_THRESHOLD and k not in tried_ns
+            and not _task_is_done(current_index.get(k))
         )
         context = build_capture_context(
             sid_tag, iso_ts, round_capture_path, project_root, project_roots,

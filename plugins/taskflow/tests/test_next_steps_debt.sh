@@ -279,6 +279,40 @@ echo "$O32" | grep -q "applied summary: $K3 (r2)" \
   || fail "capture.ns_debt['$K3'] = '$(bind_get "ns_debt.$K3")' (expected 2); a raw-byte digest would read 0 here; ns_debt=$(bind_get ns_debt)"
 
 echo ""
+echo "DONE GATE: a task under tasks/2_done/ accrues no Next Steps debt and is never listed stale"
+reset_state
+mkdir -p "$PDIR/tasks/2_done"
+TD="$PDIR/tasks/2_done/2026-09-02_ns-done.md"; mk "$TD"
+KD="${KEY_PREFIX}2026-09-02_ns-done.md"
+write_touched "$TD"
+OD1=$(stop 999)
+echo "$OD1" | grep -q 'Spawn the async capture subagent' \
+  && pass "positive marker: round 1 opened for the done task" \
+  || fail "positive marker missing — done arm's round 1 never opened: $OD1"
+[ -z "$(bind_get "ns_hash.$KD")" ] \
+  && pass "no ## Next Steps baseline is frozen for a task under tasks/2_done/" \
+  || fail "capture.ns_hash['$KD'] = '$(bind_get "ns_hash.$KD")' (expected absent); a done task must stay out of Next Steps tracking"
+cat > "$(rcap 1)" << EOF
+{"confirmed":[{"task":"2026-09-02_ns-done.md","summary":"NSDONE1 round one's real judgement"}],
+ "note_links":[],"proposals":[]}
+EOF
+OD2=$(stop 999)
+echo "$OD2" | grep -q "applied summary: $KD (r1)" \
+  && pass "positive marker: a real summary still applies to a task under tasks/2_done/" \
+  || fail "positive marker missing — no applied summary on the done task, the arm below is vacuous: $OD2"
+[ -z "$(bind_get "ns_debt.$KD")" ] \
+  && pass "no ns_debt accrues for a task under tasks/2_done/" \
+  || fail "capture.ns_debt['$KD'] = '$(bind_get "ns_debt.$KD")' (expected absent); ns_debt=$(bind_get ns_debt)"
+write_touched "$TD"
+OD3=$(stop 999)
+echo "$OD3" | grep -q 'Spawn the async capture subagent' \
+  && pass "positive marker: round 2 opened for the done task" \
+  || fail "positive marker missing — done arm's round 2 never opened: $OD3"
+echo "$OD3" | grep -q "next_steps_stale.*$KD" \
+  && fail "next_steps_stale named a task under tasks/2_done/: $(echo "$OD3" | grep -o 'next_steps_stale.*' | head -c 300)" \
+  || pass "no next_steps_stale for a task under tasks/2_done/"
+
+echo ""
 echo "T3: next_steps proposals render under their own label, genesis proposals unchanged"
 reset_state
 TQ="$PDIR/tasks/1_in_progress/2026-09-02_ns-quiet.md"; mk "$TQ"
