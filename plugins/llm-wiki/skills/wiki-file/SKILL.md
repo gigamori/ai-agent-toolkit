@@ -152,7 +152,7 @@ Now edit `$TURNS_PATH` — under exactly two rules:
 
 > **(1) You may DELETE whole entries from the `turns` array. You may not change anything
 > else** — not a character of any surviving entry's `role`, `projected_text`, `hash`,
-> `uuid`, or `ts`, and not the file's `sid` / `origin` fields.
+> `uuid`, `ts`, `speaker`, or `speaker_check`, and not the file's `sid` / `origin` fields.
 >
 > **(2) NEVER delete anything from the LAST USER-ROLE entry onward.** That entry is your
 > own `/wiki-file` invocation turn and it is the cutoff's anchor (D13): `begin` drops the

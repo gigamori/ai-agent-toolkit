@@ -11,7 +11,7 @@ them) out of the vendored inspect-cc-log DuckDB views, then:
   1. selects TEXT blocks only (D5 — tool_use/tool_result are excluded at the
      SQL level, not rendered; thinking is excluded by the same filter, S8-c),
      surfacing each record's ``isMeta``, ``isSidechain``, ``isCompactSummary``
-     flags and its ``origin.kind`` as columns;
+     flags, its ``origin.kind`` and its ``entrypoint`` as columns;
   2. groups the surviving blocks into chronological turns (one turn per
      ``record_uuid``), dropping a record when ``isMeta`` is true AND its text
      matches the ``_META_NOISE_PATTERNS`` denylist (D12 — expanded SKILL
@@ -36,6 +36,13 @@ non-empty user turn the human typed (``origin.kind == "human"``; with no
 ``origin``, a text that is not a ``<task-notification>`` or a ``[Request
 interrupted by user`` marker). ``begin --exchanges=<N>`` cuts the turn list at
 the N-th exchange start from the end.
+
+Each turn also carries ``speaker``, the heading naming where the turn came from
+(one of ``SPEAKERS``), decided from the record attributes ``isSidechain``,
+``origin.kind``, ``isMeta`` and ``entrypoint`` (see ``_speaker_of``), and
+``speaker_check`` = ``ledger.compute_hash(speaker, hash)``, which ``begin --turns``
+re-computes so an edited ``speaker`` is refused. ``exchange_start`` is NOT derived
+from ``speaker``.
 
 DEDUP UNIT (R2 / F-M1): the dedup + ledger unit is the CC RECORD grain
 (``record_uuid``), NOT a conversation turn. A synthesized "replay" record — one
@@ -75,10 +82,11 @@ Two projection entry points (R1 / F-H1 — Path B scan-collapse, case A):
 
 I/O contract:
     extract_turns_batch(sids) -> {sid: [turn_dict, ...]}     # R1: one scan, all sids
-      turn_dict = {role, uuid, ts, projected_text, hash, exchange_start} — the
-      boilerplate-stripped, hash-carrying turn (hash = ledger.compute_hash(role,
-      projected_text), assigned HERE so batch and begin agree on the F5 hash). No
-      tool fields (D5): the projection is text-only.
+      turn_dict = {role, uuid, ts, projected_text, hash, exchange_start, speaker,
+      speaker_check} — the boilerplate-stripped, hash-carrying turn (hash =
+      ledger.compute_hash(role, projected_text), assigned HERE so batch and begin
+      agree on the F5 hash; speaker_check = ledger.compute_hash(speaker, hash)).
+      No tool fields (D5): the projection is text-only.
 
     project_from_turns(wiki_root, sid, turns, *, ledger) -> ProjectionResult
       Consumes the extracted turns (does NOT open DuckDB): within-sid exact dedup
@@ -102,7 +110,8 @@ I/O contract:
       session file at all (Path A fails closed; see `_require_session_file`).
 
 The markdown shape mirrors the OLD extract_cc_log output's text turns
-(``## Turn N [ts]``, ``**Human**:``, ``**Assistant**:``) so fe_b_prime's
+(``## Turn N [ts]``, then ``**<speaker>**:`` — ``**Human**:`` and
+``**Assistant**:`` among the ``SPEAKERS`` headings) so fe_b_prime's
 redact→hash→raw/derived/<hash>.md contract is unchanged; the tool-call lines
 that extractor also emitted are gone (D5). A per-turn provenance pointer line
 is appended (sid/uuid/ts).
@@ -113,6 +122,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from llmwiki.ingest import cc_paths
 
@@ -315,11 +325,14 @@ def strip_boilerplate(text: str) -> str:
 # in skills/inspect-cc-log/SKILL.md's "parenthesize ->> in WHERE" gotcha.
 #
 # The same one pass over `cc_record` also yields the record's `isSidechain` and
-# `isCompactSummary` flags and its `origin.kind` (the exchange boundary and the
-# compaction-summary drop need them; they are not cc_views.sql columns either).
+# `isCompactSummary` flags, its `origin.kind` and its `entrypoint` (the exchange
+# boundary, the speaker heading and the compaction-summary drop need them; they
+# are not cc_views.sql columns either). An SDK-launched replay record carries
+# none of the flags, so the WHERE also admits a record whose `entrypoint` is an
+# SDK one.
 # One GROUP BY row per uuid, so a uuid present in several files (a fork copies its
 # parent's records) cannot duplicate a projected row, and the corpus is scanned
-# once for all four values.
+# once for all five values.
 _RECORD_FLAGS_JOIN = """
 LEFT JOIN (
   SELECT
@@ -329,13 +342,15 @@ LEFT JOIN (
       AS flag_is_sidechain,
     bool_or(coalesce(try_cast((j->>'isCompactSummary') AS boolean), false))
       AS flag_is_compact_summary,
-    max((j->'origin'->>'kind')) AS flag_origin_kind
+    max((j->'origin'->>'kind')) AS flag_origin_kind,
+    max((j->>'entrypoint')) AS flag_entrypoint
   FROM cc_record
   WHERE (j->>'uuid') IS NOT NULL
     AND (coalesce(try_cast((j->>'isMeta') AS boolean), false)
       OR coalesce(try_cast((j->>'isSidechain') AS boolean), false)
       OR coalesce(try_cast((j->>'isCompactSummary') AS boolean), false)
-      OR (j->'origin'->>'kind') IS NOT NULL)
+      OR (j->'origin'->>'kind') IS NOT NULL
+      OR (j->>'entrypoint') IN ('sdk-cli', 'sdk-ts'))
   GROUP BY 1
 ) AS rec_flags ON rec_flags.flag_uuid = cc_block.record_uuid
 """
@@ -356,7 +371,8 @@ _PROJECT_COLUMNS = f"""
   coalesce(rec_flags.flag_is_meta, false) AS is_meta,
   coalesce(rec_flags.flag_is_sidechain, false) AS is_sidechain,
   coalesce(rec_flags.flag_is_compact_summary, false) AS is_compact_summary,
-  rec_flags.flag_origin_kind AS origin_kind
+  rec_flags.flag_origin_kind AS origin_kind,
+  rec_flags.flag_entrypoint AS entrypoint
 """
 
 _PROJECT_SQL = f"""
@@ -437,6 +453,7 @@ class _Turn:
     is_sidechain: bool = False      # subagent record (not the main thread)
     is_compact_summary: bool = False    # the harness's compaction recap record
     origin_kind: "str | None" = None    # log `origin.kind` (None when absent)
+    entrypoint: "str | None" = None     # log `entrypoint` (None when absent)
 
 
 def _group_rows_to_turns(rows: list) -> list[_Turn]:
@@ -457,14 +474,15 @@ def _group_rows_to_turns(rows: list) -> list[_Turn]:
     turns: dict[str, _Turn] = {}
     order = 0
     for (uuid, _sid, role, ts_str, _bi, _btype, text, is_meta, is_sidechain,
-         is_compact_summary, origin_kind) in rows:
+         is_compact_summary, origin_kind, entrypoint) in rows:
         t = turns.get(uuid)
         if t is None:
             t = _Turn(role=role or "", uuid=uuid or "", ts=ts_str or "",
                       order=order, is_meta=bool(is_meta),
                       is_sidechain=bool(is_sidechain),
                       is_compact_summary=bool(is_compact_summary),
-                      origin_kind=origin_kind or None)
+                      origin_kind=origin_kind or None,
+                      entrypoint=entrypoint or None)
             order += 1
             turns[uuid] = t
         if text and text.strip():
@@ -502,7 +520,52 @@ def _turn_text_for_hash(turn: _Turn) -> str:
     return strip_boilerplate(joined)
 
 
-_NOT_TYPED_BY_HUMAN = ("<task-notification>", "[Request interrupted by user")
+_TASK_NOTIFICATION = "<task-notification>"
+_NOT_TYPED_BY_HUMAN = (_TASK_NOTIFICATION, "[Request interrupted by user")
+_REPLAY_PREFIX = "USER:"
+_SDK_ENTRYPOINTS = ("sdk-cli", "sdk-ts")
+
+SPEAKERS = (
+    "Human",
+    "Assistant",
+    "Subagent",
+    "To a subagent",
+    "Subagent result (harness notice)",
+    "Another agent session",
+    "Coordinator agent",
+    "Other sender",
+    "Injected by the harness",
+    "Replayed conversation",
+)
+
+_SPEAKER_BY_ORIGIN_KIND = {
+    "task-notification": "Subagent result (harness notice)",
+    "peer": "Another agent session",
+    "coordinator": "Coordinator agent",
+}
+
+
+class _Attrs(NamedTuple):
+    """The record attributes `_is_exchange_start` and `_speaker_of` both read."""
+    is_user: bool
+    is_sidechain: bool
+    is_meta: bool
+    origin_kind: "str | None"
+    entrypoint: "str | None"
+    has_text: bool
+    lead: str                       # projected text without leading whitespace
+
+
+def _record_attrs(turn: _Turn, projected_text: str) -> _Attrs:
+    return _Attrs(
+        is_user=turn.role == "user",
+        is_sidechain=turn.is_sidechain,
+        is_meta=turn.is_meta,
+        origin_kind=turn.origin_kind,
+        entrypoint=turn.entrypoint,
+        has_text=bool(projected_text),
+        lead=projected_text.lstrip(),
+    )
 
 
 def _is_exchange_start(turn: _Turn, projected_text: str) -> bool:
@@ -513,12 +576,40 @@ def _is_exchange_start(turn: _Turn, projected_text: str) -> bool:
     the record has an `origin`; without one, a text that is neither a subagent
     result notice nor an interrupt marker.
     """
-    if (turn.role != "user" or turn.is_sidechain or turn.is_meta
-            or not projected_text):
+    a = _record_attrs(turn, projected_text)
+    if (not a.is_user or a.is_sidechain or a.is_meta or not a.has_text):
         return False
-    if turn.origin_kind is not None:
-        return turn.origin_kind == "human"
-    return not projected_text.lstrip().startswith(_NOT_TYPED_BY_HUMAN)
+    if a.origin_kind is not None:
+        return a.origin_kind == "human"
+    return not a.lead.startswith(_NOT_TYPED_BY_HUMAN)
+
+
+def _speaker_of(turn: _Turn, projected_text: str) -> str:
+    """The heading naming where the turn came from: the first matching row wins.
+
+    A non-user role is the assistant (a subagent's when the record is a
+    sidechain). A user turn is decided from `origin.kind` (a value other than
+    `human`), then `isSidechain`, then, for a record with no `origin`, a
+    `<task-notification>` text, `isMeta`, and an SDK `entrypoint` with a
+    `USER:` replay text (both signals are load-bearing); anything left is the
+    human. Independent of `_is_exchange_start`, which keeps its own results.
+    """
+    a = _record_attrs(turn, projected_text)
+    if not a.is_user:
+        return "Subagent" if a.is_sidechain else "Assistant"
+    if a.origin_kind is not None and a.origin_kind != "human":
+        return _SPEAKER_BY_ORIGIN_KIND.get(a.origin_kind, "Other sender")
+    if a.is_sidechain:
+        return "To a subagent"
+    if a.origin_kind is None:
+        if a.lead.startswith(_TASK_NOTIFICATION):
+            return "Subagent result (harness notice)"
+        if a.is_meta:
+            return "Injected by the harness"
+        if (a.entrypoint in _SDK_ENTRYPOINTS
+                and a.lead.startswith(_REPLAY_PREFIX)):
+            return "Replayed conversation"
+    return "Human"
 
 
 def _turn_to_dict(turn: _Turn, *, ledger) -> dict:
@@ -527,17 +618,23 @@ def _turn_to_dict(turn: _Turn, *, ledger) -> dict:
     Carries the boilerplate-stripped projected text AND the F5 hash
     (``ledger.compute_hash(role, projected_text)``) so the batch extractor and
     begin agree on the exact dedup/ledger key (the hash is assigned ONCE, here).
-    `exchange_start` is the outcome of the record attributes the dict does not
-    carry (`isSidechain`, `isMeta`, `origin.kind`); it is not part of the hash.
+    `exchange_start` and `speaker` are outcomes of the record attributes the dict
+    does not carry (`isSidechain`, `isMeta`, `origin.kind`, `entrypoint`); neither
+    is part of the hash. `speaker_check` = `ledger.compute_hash(speaker, hash)`
+    lets `begin --turns` refuse a turn whose `speaker` was edited.
     """
     projected_text = _turn_text_for_hash(turn)
+    turn_hash = ledger.compute_hash(turn.role, projected_text)
+    speaker = _speaker_of(turn, projected_text)
     return {
         "role": turn.role,
         "uuid": turn.uuid,
         "ts": turn.ts,
         "projected_text": projected_text,
-        "hash": ledger.compute_hash(turn.role, projected_text),
+        "hash": turn_hash,
         "exchange_start": _is_exchange_start(turn, projected_text),
+        "speaker": speaker,
+        "speaker_check": ledger.compute_hash(speaker, turn_hash),
     }
 
 
@@ -557,9 +654,9 @@ def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]"
 
     Returns:
         {sid: [turn_dict, ...]} — each turn_dict is the JSON-safe hand-off shape
-        (role, uuid, ts, projected_text, hash, exchange_start). A sid with no
-        rows maps to an empty list (still present in the dict, so the caller
-        sees every sid).
+        (role, uuid, ts, projected_text, hash, exchange_start, speaker,
+        speaker_check). A sid with no rows maps to an empty list (still present
+        in the dict, so the caller sees every sid).
     """
     if duckdb is None:  # pragma: no cover
         raise ProjectionError("duckdb not available")
@@ -601,21 +698,21 @@ def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]"
 def _render_turn_md(turn: dict, n: int, *, sid: str) -> str:
     """Render one surviving turn's markdown (matches old FE-B' shape + pointer).
 
-    Consumes the JSON-safe turn dict (role, uuid, ts, projected_text).
+    Consumes the JSON-safe turn dict (role, uuid, ts, projected_text, speaker).
     projected_text is the already-stripped text carried on the dict (R1 — strip
-    happened at extraction).
+    happened at extraction). The heading is the dict's `speaker`; a dict without
+    one falls back to the role-based `Human` / `Assistant` heading.
     """
     projected_text = turn.get("projected_text") or ""
     role = turn.get("role") or ""
     ts = turn.get("ts") or ""
     uuid = turn.get("uuid") or ""
+    speaker = turn.get("speaker")
+    if not speaker:
+        speaker = "Human" if role == "user" else "Assistant"
     lines: list[str] = [f"## Turn {n} [{ts}]", ""]
-    if role == "user":
-        if projected_text:
-            lines += ["**Human**:", projected_text, ""]
-    else:  # assistant (and any non-user role)
-        if projected_text:
-            lines += ["**Assistant**:", projected_text, ""]
+    if projected_text:
+        lines += [f"**{speaker}**:", projected_text, ""]
     # Provenance pointer (sid/uuid/ts) — promotion evidence re-fetch handle.
     # F5: sid is now included so inspect-cc-log can re-fetch this record with a
     # session-filtered query instead of a full-corpus uuid scan.
@@ -650,8 +747,9 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
     """Project already-extracted turns to novel-turn markdown (R1 — cheap half).
 
     Does NOT open DuckDB. Consumes the JSON-safe turn dicts from
-    ``extract_turns_batch`` (role, uuid, ts, projected_text, hash, exchange_start),
-    then: within-sid exact dedup -> ledger diff (drop already-seen) -> markdown.
+    ``extract_turns_batch`` (role, uuid, ts, projected_text, hash, exchange_start,
+    speaker, speaker_check), then: within-sid exact dedup -> ledger diff (drop
+    already-seen) -> markdown.
     This is the per-sid step run INSIDE begin, so the ledger read-after-write (F3)
     stays sequential across the Path B loop.
 

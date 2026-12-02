@@ -45,7 +45,7 @@ doc_type_profiles:
     preserve: [what is in place now and why, what was found out and how it was checked, what happened in the subject and when, alternatives not adopted and the reason]
     rules:
       # decision floor: an unapproved claim never becomes a decision.
-      - record a decision only with an explicit affirmative token from the deciding speaker
+      - record a decision only with an explicit affirmative token from the deciding speaker (in a session transcript, only a turn headed **Human** can carry it)
       - write every line so that it is still true when read later without knowing when it was written
       - state how things are now in the present tense with the date it rests on, and name what was checked with its version when the conversation gives one
       - write what happened in the subject as a bullet line that starts with its date in the form YYYY-MM-DD, in the past tense

@@ -699,9 +699,11 @@ def test_begin_ledger_diff_runs_inside_lock(tmp_path, monkeypatch):
     h2 = ld.compute_hash("assistant", "world")
     turns = [
         {"role": "user", "uuid": "u1", "ts": "2026-07-07T00:00:00",
-         "projected_text": "hello", "hash": h1},
+         "projected_text": "hello", "hash": h1, "speaker": "Human",
+         "speaker_check": ld.compute_hash("Human", h1)},
         {"role": "assistant", "uuid": "u2", "ts": "2026-07-07T00:00:01",
-         "projected_text": "world", "hash": h2},
+         "projected_text": "world", "hash": h2, "speaker": "Assistant",
+         "speaker_check": ld.compute_hash("Assistant", h2)},
     ]
     tf = tmp_path.parent / "race-turns.json"
     tf.write_text(json.dumps({"sid": "sid-a", "origin": drv.ORIGIN_FE_B_PRIME,
@@ -732,10 +734,14 @@ def test_begin_ledger_diff_runs_inside_lock(tmp_path, monkeypatch):
     assert not (tmp_path / tx.LOCK_NAME).exists()
 
 
-def _t(role, text, uuid="u"):
+def _t(role, text, uuid="u", speaker=None):
     from llmwiki.ingest import ledger as ld
+    speaker = speaker or ("Human" if role == "user" else "Assistant")
+    turn_hash = ld.compute_hash(role, text)
     return {"role": role, "uuid": uuid, "ts": "t",
-            "projected_text": text, "hash": ld.compute_hash(role, text)}
+            "projected_text": text, "hash": turn_hash,
+            "speaker": speaker,
+            "speaker_check": ld.compute_hash(speaker, turn_hash)}
 
 
 def test_cutoff_last_user_drops_invocation_turn_and_everything_after():
@@ -930,6 +936,83 @@ def test_turns_hash_verify_rejects_a_non_object_entry(tmp_path):
     tf = _write_turns(tmp_path, ["not an object"])
     with pytest.raises(drv.DriverUsageError, match="not an object"):
         drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime", turns=str(tf))
+
+
+def _assert_turns_refused(tmp_path, turn, match):
+    _init_wiki(tmp_path)
+    tf = _write_turns(tmp_path, [turn])
+    with pytest.raises(drv.DriverUsageError, match=match):
+        drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime", turns=str(tf))
+    assert not (tmp_path / tx.LOCK_NAME).exists(), (
+        "a refused turns file must leave no lock behind")
+    assert not (tmp_path / drv.SIDECAR_NAME).exists(), (
+        "a refused turns file must leave no sidecar behind")
+
+
+def test_turns_speaker_verify_rejects_an_edited_speaker(tmp_path):
+    edited = _t("user", "yes, go ahead", "u1",
+                speaker="Subagent result (harness notice)")
+    edited["speaker"] = "Human"
+    _assert_turns_refused(tmp_path, edited, "speaker check")
+
+
+def test_turns_speaker_verify_rejects_a_broken_speaker_check(tmp_path):
+    broken = _t("user", "yes, go ahead", "u1")
+    broken["speaker_check"] = "0" * 32
+    _assert_turns_refused(tmp_path, broken, "speaker check")
+
+
+@pytest.mark.parametrize("dropped", ["speaker", "speaker_check"])
+def test_turns_speaker_verify_rejects_a_missing_speaker_field(tmp_path, dropped):
+    turn = _t("user", "yes, go ahead", "u1")
+    del turn[dropped]
+    _assert_turns_refused(tmp_path, turn, "missing")
+
+
+def test_turns_speaker_verify_rejects_a_speaker_outside_the_heading_set(tmp_path):
+    outside = _t("user", "yes, go ahead", "u1", speaker="Operator")
+    _assert_turns_refused(tmp_path, outside, "not one of")
+
+
+@pytest.mark.parametrize("speaker", cc_log_project.SPEAKERS)
+def test_turns_speaker_verify_accepts_every_projector_heading(
+        tmp_path, monkeypatch, speaker):
+    _init_wiki(tmp_path)
+    tf = _write_turns(tmp_path, [_t("user", "some text", "u1", speaker=speaker)])
+    seen = {}
+
+    def _capture(root, sid, turn_list, *, ledger):
+        seen["speakers"] = [t["speaker"] for t in turn_list]
+        return cc_log_project.ProjectionResult(markdown="# CC Session transcript\n")
+    monkeypatch.setattr(cc_log_project, "project_from_turns", _capture)
+
+    drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime", turns=str(tf))
+    assert seen["speakers"] == [speaker]
+    drv.abort(str(tmp_path))
+
+
+def test_turns_speaker_verify_leaves_pi_turns_without_a_speaker_alone(
+        tmp_path, monkeypatch):
+    from llmwiki.ingest import ledger as ld
+    from llmwiki.ingest import pi_log_project
+
+    _init_wiki(tmp_path)
+    pi_turn = {"role": "user", "uuid": "e1", "ts": "t", "text": "hello",
+               "hash": ld.compute_hash("user", "hello")}
+    tf = tmp_path.parent / "pi-turns.json"
+    tf.write_text(json.dumps({"sid": "sid-a", "origin": drv.ORIGIN_FE_PI_LOG,
+                              "turns": [pi_turn]}), encoding="utf-8")
+    seen = {}
+
+    def _capture(root, sid, turn_list, *, ledger):
+        seen["turns"] = turn_list
+        return pi_log_project.ProjectionResult(markdown="# Pi Session transcript\n")
+    monkeypatch.setattr(pi_log_project, "project_from_turns", _capture)
+
+    drv.begin(str(tmp_path), "sid-a", kind="fe_pi_log", turns=str(tf))
+    assert [t["uuid"] for t in seen["turns"]] == ["e1"], (
+        "a pi turn carries no speaker, so the speaker check must not apply to it")
+    drv.abort(str(tmp_path))
 
 
 def test_project_batch_cleanup_refuses_wrong_prefix():

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import unicodedata
 from pathlib import Path
 
@@ -578,38 +579,165 @@ def test_projection_drops_compaction_summary_records(tmp_path, monkeypatch,
         f"something the user said; unmet: {unmet}")
 
 
-def test_projection_marks_only_main_thread_human_turns_as_exchange_starts(
-        tmp_path, monkeypatch):
+_NOTICE_TEXT = ("<task-notification>\n<task-id>abc</task-id>\n"
+                "<result>done</result>\n</task-notification>")
+_REPLAY_TEXT = "USER: hello\n\nASSISTANT: hi there\n\nUSER: thanks"
+
+
+def _mixed_session():
+    return [
+        (_cc_record("user", "Q1 question", "q1", origin={"kind": "human"}),
+         "Human", True),
+        (_cc_record("assistant", "A1 answer", "a1"), "Assistant", False),
+        (_cc_record("user", "subagent instruction", "sub-user", isSidechain=True),
+         "To a subagent", False),
+        (_cc_record("user", "human-origin sidechain text", "sub-human",
+                    isSidechain=True, origin={"kind": "human"}),
+         "To a subagent", False),
+        (_cc_record("assistant", "subagent answer", "sub-assistant",
+                    isSidechain=True), "Subagent", False),
+        (_cc_record("assistant", "A1 continued", "a1b"), "Assistant", False),
+        (_cc_record("user", _NOTICE_TEXT, "notice",
+                    origin={"kind": "task-notification"}),
+         "Subagent result (harness notice)", False),
+        (_cc_record("user", _NOTICE_TEXT + "\nbare", "bare-notice"),
+         "Subagent result (harness notice)", False),
+        (_cc_record("user", "[Request interrupted by user]", "interrupt"),
+         "Human", False),
+        (_cc_record("user", "mode:survey 1の実測だけやれ", "steering",
+                    isMeta=True, origin={"kind": "human"}), "Human", False),
+        (_cc_record("user", "peer agent says please check the logs", "peer",
+                    origin={"kind": "peer"}), "Another agent session", False),
+        (_cc_record("user", "coordinator relays an instruction", "coord",
+                    isSidechain=True, isMeta=True,
+                    origin={"kind": "coordinator"}), "Coordinator agent", False),
+        (_cc_record("user", "a sender this projector has never seen", "unknown",
+                    origin={"kind": "mystery"}), "Other sender", False),
+        (_cc_record("user", "a reminder the harness injected", "injected",
+                    isMeta=True), "Injected by the harness", False),
+        (_cc_record("user", "Q2 plain question", "q2"), "Human", True),
+        (_cc_record("user", _REPLAY_TEXT, "replay-cli", entrypoint="sdk-cli"),
+         "Replayed conversation", True),
+        (_cc_record("user", _REPLAY_TEXT + "\n\nUSER: more", "replay-ts",
+                    entrypoint="sdk-ts"), "Replayed conversation", True),
+        (_cc_record("user", "run the check and report", "sdk-prompt",
+                    entrypoint="sdk-cli"), "Human", True),
+        (_cc_record("user", "USER: a line that merely starts like a replay",
+                    "cli-prefix", entrypoint="cli"), "Human", True),
+        (_cc_record("assistant", "A2 answer", "a2"), "Assistant", False),
+    ]
+
+
+def _project_mixed_session(tmp_path, monkeypatch):
     pytest.importorskip("duckdb")
     corpus = tmp_path / "corpus"
     sid = "sid-under-test"
-    _write_cc_session(corpus, sid, [
-        _cc_record("user", "Q1 question", "q1", origin={"kind": "human"}),
-        _cc_record("assistant", "A1 answer", "a1"),
-        _cc_record("user", "subagent instruction", "sub-user", isSidechain=True),
-        _cc_record("assistant", "subagent answer", "sub-assistant",
-                   isSidechain=True),
-        _cc_record("assistant", "A1 continued", "a1b"),
-        _cc_record("user",
-                   "<task-notification>\n<task-id>abc</task-id>\n"
-                   "<result>done</result>\n</task-notification>",
-                   "notice", origin={"kind": "task-notification"}),
-        _cc_record("user", "[Request interrupted by user]", "interrupt"),
-        _cc_record("user", "mode:survey 1の実測だけやれ", "steering",
-                   isMeta=True, origin={"kind": "human"}),
-        _cc_record("user", "peer agent says please check the logs", "peer",
-                   origin={"kind": "peer"}),
-        _cc_record("user", "Q2 plain question", "q2"),
-        _cc_record("assistant", "A2 answer", "a2"),
-    ])
+    _write_cc_session(corpus, sid, [record for record, _, _ in _mixed_session()])
     _point_views_at(monkeypatch, corpus)
+    return sid
+
+
+def test_projection_marks_only_main_thread_human_turns_as_exchange_starts(
+        tmp_path, monkeypatch):
+    sid = _project_mixed_session(tmp_path, monkeypatch)
     turns = proj.extract_turns_batch([sid], ledger=ledger)[sid]
     assert [t["uuid"] for t in turns] == [
-        "q1", "a1", "sub-user", "sub-assistant", "a1b", "notice", "interrupt",
-        "steering", "peer", "q2", "a2"], (
+        record["uuid"] for record, _, _ in _mixed_session()], (
         "every record must survive projection, or the exchange check below "
         "would pass for the wrong reason")
     starts = [t["uuid"] for t in turns if t["exchange_start"]]
-    assert starts == ["q1", "q2"], (
+    assert starts == ["q1", "q2", "replay-cli", "replay-ts", "sdk-prompt",
+                      "cli-prefix"], (
         "a subagent result notice or an interrupt marker is not the user "
-        "starting an exchange; a record without origin falls back to its text")
+        "starting an exchange; a record without origin falls back to its text; "
+        "the speaker heading must not move the exchange window")
+
+
+@pytest.mark.parametrize("extraction", ["extract_owned", "extract_turns_batch"])
+def test_projection_speaker_follows_the_record_attributes(
+        tmp_path, monkeypatch, extraction):
+    sid = _project_mixed_session(tmp_path, monkeypatch)
+    if extraction == "extract_owned":
+        turns = proj.extract_owned(sid, ledger=ledger)
+    else:
+        turns = proj.extract_turns_batch([sid], ledger=ledger)[sid]
+    expected = {record["uuid"]: speaker
+                for record, speaker, _ in _mixed_session()}
+    wrong = {t["uuid"]: t["speaker"] for t in turns
+             if t["speaker"] != expected[t["uuid"]]}
+    assert not wrong, f"speaker differs from the attribute table for: {wrong}"
+    assert {t["speaker"] for t in turns} == set(proj.SPEAKERS), (
+        "the fixture must exercise every one of the ten headings")
+    assert all(t["speaker_check"] == ledger.compute_hash(t["speaker"], t["hash"])
+               and t["hash"] == ledger.compute_hash(t["role"], t["projected_text"])
+               for t in turns), (
+        "speaker_check binds the speaker to the hash, and the hash stays "
+        "role plus text")
+
+
+def _headings_by_uuid(markdown):
+    return dict((uuid, heading) for heading, uuid in re.findall(
+        r"^\*\*([^*\n]+)\*\*:\n.*?<!-- provenance: sid=\S+ uuid=(\S+) ts=",
+        markdown, re.MULTILINE | re.DOTALL))
+
+
+def test_rendered_heading_is_the_speaker_of_each_turn(tmp_path, monkeypatch):
+    sid = _project_mixed_session(tmp_path, monkeypatch)
+    turns = proj.extract_owned(sid, ledger=ledger)
+    wiki_root = tmp_path / "wiki-root"
+    wiki_root.mkdir()
+    res = proj.project_from_turns(wiki_root, sid, turns, ledger=ledger)
+    assert _headings_by_uuid(res.markdown) == {
+        record["uuid"]: speaker for record, speaker, _ in _mixed_session()}, (
+        "each rendered heading must be the turn's own speaker")
+
+
+def test_render_falls_back_to_the_role_heading_for_a_dict_without_speaker():
+    base = {"uuid": "u", "ts": "t", "projected_text": "text"}
+    user_md = proj._render_turn_md({**base, "role": "user"}, 1, sid="s")
+    assistant_md = proj._render_turn_md({**base, "role": "assistant"}, 1, sid="s")
+    assert "**Human**:\ntext" in user_md
+    assert "**Assistant**:\ntext" in assistant_md
+
+
+_WIKI_SCHEMA = ("---\nconfig:\n  activation_scope: scoped\n"
+                "  read_grounding:  implicit\n  write_mode:      explicit\n"
+                "  write_autocommit: auto\n  override_scope:  operation\n"
+                "  apply_fanout_k:  10\n  max_count:       100\n"
+                "  max_bytes:       10485760\n---\n# SCHEMA\n")
+
+
+def _init_wiki(root):
+    root.mkdir()
+    (root / ".llmwiki").write_text("version: 1\nschema: SCHEMA.md\n",
+                                   encoding="utf-8")
+    (root / "SCHEMA.md").write_text(_WIKI_SCHEMA, encoding="utf-8")
+    (root / "index.md").write_text("# Index\n", encoding="utf-8")
+    (root / "log.md").write_text("# Log\n", encoding="utf-8")
+
+
+def test_path_a_and_path_b_write_the_same_headings(tmp_path, monkeypatch):
+    from llmwiki.ingest import ingest_driver as drv
+
+    sid = _project_mixed_session(tmp_path, monkeypatch)
+    wiki_a = tmp_path / "wiki-a"
+    wiki_b = tmp_path / "wiki-b"
+    _init_wiki(wiki_a)
+    _init_wiki(wiki_b)
+
+    out_a = drv.begin(str(wiki_a), sid, kind="fe_b_prime")
+    raw_a = (wiki_a / out_a["raw_rel_path"]).read_text(encoding="utf-8")
+    drv.abort(str(wiki_a))
+
+    batch = drv.project_batch(str(wiki_b), [sid])
+    out_b = drv.begin(str(wiki_b), sid, kind="fe_b_prime",
+                      turns=batch["turns"][sid], out_dir=batch["out_dir"])
+    raw_b = (wiki_b / out_b["raw_rel_path"]).read_text(encoding="utf-8")
+    drv.abort(str(wiki_b))
+
+    headings_a = _headings_by_uuid(raw_a)
+    assert set(headings_a.values()) == set(proj.SPEAKERS), (
+        "the session must put every heading through begin, or equality is vacuous")
+    assert _headings_by_uuid(raw_b) == headings_a, (
+        "the whole-project path and the single-session path must head each "
+        "turn identically")

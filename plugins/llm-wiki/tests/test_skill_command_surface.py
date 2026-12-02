@@ -102,6 +102,18 @@ def test_wiki_file_narrowing_channel_is_drop_only():
         "/wiki-file must state the drop-only rule for the narrowing channel")
 
 
+def test_wiki_file_narrowing_rule_lists_the_speaker_fields_as_unchangeable():
+    _, body = _load_skill_md("wiki-file")
+    flat = " ".join(body.split())
+    start = flat.find("(1) You may DELETE")
+    rule = flat[start:flat.find("(2) NEVER", start)]
+    unmet = [field for field in ("`speaker`", "`speaker_check`")
+             if field not in rule]
+    assert start >= 0 and not unmet, (
+        "rule (1) lists every surviving-entry field the LLM must not change, and "
+        f"begin refuses a turns file whose speaker was edited; missing: {unmet}")
+
+
 def test_wiki_file_narrowing_protects_the_cutoff_anchor():
     _, body = _load_skill_md("wiki-file")
     assert "NEVER delete anything from the LAST USER-ROLE entry onward" in body, (

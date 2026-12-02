@@ -15,9 +15,10 @@ def _turn(role, uuid, ts, texts, order=0):
 
 
 def _row(uuid, sid, role, ts, bi, btype, text=None, is_meta=False,
-         is_sidechain=False, is_compact_summary=False, origin_kind=None):
+         is_sidechain=False, is_compact_summary=False, origin_kind=None,
+         entrypoint=None):
     return (uuid, sid, role, ts, bi, btype, text, is_meta,
-            is_sidechain, is_compact_summary, origin_kind)
+            is_sidechain, is_compact_summary, origin_kind, entrypoint)
 
 
 def test_project_from_turns_parity_with_project_owned(tmp_path, monkeypatch):
@@ -73,7 +74,7 @@ def test_turn_to_dict_is_json_safe():
     d = proj._turn_to_dict(t, ledger=ledger)
     assert json.loads(json.dumps(d, ensure_ascii=False)) == d
     assert set(d.keys()) == {"role", "uuid", "ts", "projected_text", "hash",
-                             "exchange_start"}
+                             "exchange_start", "speaker", "speaker_check"}
 
 
 def test_group_rows_multi_text_same_uuid_concatenates():

@@ -113,14 +113,15 @@ def test_project_batch_then_begin_turns_no_rescan(tmp_path, monkeypatch):
     sids = ["sidA", "sidB"]
 
     def _fake_batch(sid_list, *, ledger):
-        return {
-            sid: [{
+        def _turn(sid):
+            turn_hash = ledger.compute_hash("user", f"hello from {sid}")
+            return {
                 "role": "user", "uuid": f"u-{sid}", "ts": "t",
                 "projected_text": f"hello from {sid}",
-                "hash": ledger.compute_hash("user", f"hello from {sid}"),
-            }]
-            for sid in sid_list
-        }
+                "hash": turn_hash, "speaker": "Human",
+                "speaker_check": ledger.compute_hash("Human", turn_hash),
+            }
+        return {sid: [_turn(sid)] for sid in sid_list}
     monkeypatch.setattr(cc_log_project, "extract_turns_batch", _fake_batch)
 
     batch = drv.project_batch(str(tmp_path), sids)

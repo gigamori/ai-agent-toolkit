@@ -173,6 +173,81 @@ def test_stage1_transcript_section_writes_articles_for_a_reader_and_keeps_four_f
         f"closed item list or a mark word drags the old frame back; unmet: {unmet}")
 
 
+_HEADING_PARAGRAPH_OPENING = (
+    "In a transcript headed `# CC Session transcript` or `# Pi Session transcript`, "
+    "the line under each turn heading says where the turn came from.")
+
+
+def test_stage1_heading_paragraph_is_tied_to_the_projectors_transcript_headings():
+    from llmwiki.ingest import cc_log_project
+
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    section = _section(body, _TRANSCRIPT_HEADING)
+    cc_source = _read("llmwiki", "ingest", "cc_log_project.py")
+    pi_source = _read("llmwiki", "ingest", "pi_log_project.py")
+    paragraph_at = section.find(_HEADING_PARAGRAPH_OPENING)
+    unmet = _unmet(
+        ("the paragraph opens with both transcript headings", paragraph_at >= 0),
+        ("the cc projector writes that cc heading",
+         '"# CC Session transcript"' in cc_source),
+        ("the pi projector writes that pi heading",
+         '"# Pi Session transcript"' in pi_source),
+        ("it comes after the dates paragraph",
+         0 <= section.find("into a date.") < paragraph_at),
+        ("it comes before the fixed conditions",
+         0 <= paragraph_at < section.find("These hold whatever the content seems")),
+        *((f"it names the heading {heading}", heading in section[paragraph_at:])
+          for heading in ("`**Human**:`", "`**Assistant**:`", "`**Subagent**:`",
+                          "`**To a subagent**:`")),
+        ("each heading it names is a projector speaker",
+         all(name in cc_log_project.SPEAKERS
+             for name in ("Human", "Assistant", "Subagent", "To a subagent"))),
+        ("it says every other heading is not from that person",
+         "marks a turn that did not come from that person."
+         in section[paragraph_at:]),
+    )
+    assert not unmet, (
+        "Stage1 reads the heading under each turn as the turn's origin, so the "
+        "paragraph must name the headings the projectors really write; "
+        f"unmet: {unmet}")
+
+
+def test_stage1_condition_one_says_only_a_human_headed_turn_can_approve():
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    section = _section(body, _TRANSCRIPT_HEADING)
+    first = "A proposal is a decision only when the deciding speaker approved it with an explicit affirmative."
+    added = ("In such a transcript, an affirmative in a turn not headed "
+             "`**Human**:` is not that approval.")
+    silence = "Silence or the absence of objection is not approval."
+    unmet = _unmet(
+        ("the added sentence is present once", section.count(added) == 1),
+        ("it follows the first sentence and precedes the silence sentence",
+         0 <= section.find(first) < section.find(added) < section.find(silence)),
+        ("the section still has exactly four numbered conditions",
+         len(re.findall(r"(?:^|\s)[1-4]\. (?=[A-Z])",
+                        section[section.find("These hold whatever"):])) == 4),
+    )
+    assert not unmet, (
+        "an affirmative that a subagent, another session or the harness wrote must "
+        f"not turn a proposal into a decision; unmet: {unmet}")
+
+
+def test_template_decision_floor_line_says_only_a_human_headed_turn_can_carry_it():
+    template = _read("templates", "SCHEMA.md")
+    lines = [line.strip() for line in template.splitlines()
+             if line.strip().startswith(
+                 "- record a decision only with an explicit affirmative token")]
+    assert len(lines) == 1, (
+        "the template must carry the decision-floor line exactly once")
+    assert lines[0].endswith(
+        "from the deciding speaker (in a session transcript, only a turn headed "
+        "**Human** can carry it)"), (
+        "the template mirrors the Stage1 condition, so its decision-floor line "
+        "must say that only a Human-headed turn can carry the affirmative")
+    assert ": " not in lines[0], (
+        "a colon followed by a space would turn this YAML list item into a mapping")
+
+
 def test_stage1_input_lists_catalog_path_and_names_the_section_that_replaces_the_wiki_entry():
     _, body = _load_agent_md("wiki-ingest-extract.md")
     inputs = _section(body, r"^## Input")

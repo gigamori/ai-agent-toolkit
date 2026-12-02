@@ -293,7 +293,8 @@ would otherwise have to rediscover it. A decision is kept only when your approva
 and what was approved are both in range: if the approval comes in a later exchange than the
 proposal, use `--last=<N>` so the range reaches back to it. A summary you asked for is not an
 approval, so a decision inside it may not be recorded as a decision — use the two-step save
-for that.
+for that. An approval you give by picking an answer in a question dialog is not read either,
+so to have a decision recorded, state the approval in your own words.
 
 **Page labels are automatic.** On new or updated pages from cc-log or pi-log,
 the engine sets `provenance: derived`, `derived_origin: cc-log` (or `pi-log`), and

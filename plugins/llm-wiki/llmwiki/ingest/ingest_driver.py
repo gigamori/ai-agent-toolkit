@@ -75,7 +75,10 @@ budget, opening no transaction):
     D14: `--turns` entries are additionally HASH-VERIFIED — each entry's carried
     `hash` must equal `ledger.compute_hash(role, text)` of that same entry, so a
     caller (the `/wiki-file` narrowing flow) may only REMOVE entries, never edit
-    them; a mismatch is EX_USAGE.
+    them; a mismatch is EX_USAGE. A cc-log (`fe_b_prime`) entry must also carry a
+    `speaker` from the projector's headings and the `speaker_check` that binds it
+    to the hash; a missing, unknown or edited `speaker` is EX_USAGE too (pi turns
+    carry no `speaker` and are not checked).
     D13: `--cutoff=last-user` (opt-in, projection origins; default `none`) drops
     the LAST USER-ROLE turn and everything after it — the running session's own
     `/wiki-file` invocation is an INSTRUCTION, not payload. Role + order only
@@ -504,8 +507,13 @@ def _turn_text(turn: dict) -> str:
     return turn.get("text") or ""
 
 
-def _verify_turn_hashes(turn_list: list) -> None:
+def _verify_turn_hashes(turn_list: list, *, check_speaker: bool = False) -> None:
     """D14: re-compute every incoming turn's hash and fail closed on a mismatch.
+
+    With `check_speaker` (cc-log turns, `fe_b_prime`), each entry must also carry
+    a `speaker` from `cc_log_project.SPEAKERS` and a `speaker_check` equal to
+    `ledger.compute_hash(speaker, hash)`; a missing, unknown or edited `speaker`
+    is refused the same way. Pi turns carry no `speaker` and are not checked.
 
     `--turns` is the ONLY channel through which a caller-supplied turn list
     reaches the projector, and `/wiki-file`'s natural-language narrowing (D4)
@@ -532,6 +540,28 @@ def _verify_turn_hashes(turn_list: list) -> None:
                 f"check: carried {carried!r} but its own role+text hash to "
                 f"{recomputed!r}. The turns file may only have ENTRIES REMOVED, "
                 f"never edited (fail-closed, D14)")
+        if not check_speaker:
+            continue
+        speaker = turn.get("speaker")
+        if speaker is None or turn.get("speaker_check") is None:
+            raise DriverUsageError(
+                f"--turns entry {i} (uuid={turn.get('uuid')!r}) is missing "
+                f"`speaker` or `speaker_check`. The turns file may only have "
+                f"ENTRIES REMOVED, never edited (fail-closed, D14)")
+        if speaker not in cc_log_project.SPEAKERS:
+            raise DriverUsageError(
+                f"--turns entry {i} (uuid={turn.get('uuid')!r}) has `speaker` "
+                f"{speaker!r}, which is not one of the projector's headings. "
+                f"The turns file may only have ENTRIES REMOVED, never edited "
+                f"(fail-closed, D14)")
+        carried_check = turn.get("speaker_check")
+        recomputed_check = ledger.compute_hash(speaker, carried)
+        if carried_check != recomputed_check:
+            raise DriverUsageError(
+                f"--turns entry {i} (uuid={turn.get('uuid')!r}) fails the speaker "
+                f"check: carried {carried_check!r} but its `speaker` and hash "
+                f"give {recomputed_check!r}. The turns file may only have "
+                f"ENTRIES REMOVED, never edited (fail-closed, D14)")
 
 
 def _apply_cutoff(turn_list: list, cutoff: str) -> list:
@@ -811,7 +841,8 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
             # D14: the caller-supplied list must be a SUBSET of what the
             # projector emitted — every surviving entry hashes to its own
             # role+text, so the narrowing channel can only DROP.
-            _verify_turn_hashes(turn_list)
+            _verify_turn_hashes(
+                turn_list, check_speaker=origin == ORIGIN_FE_B_PRIME)
         else:
             # Path A: run ONLY the extract half here (read-only: DuckDB / session
             # walk; NO wiki state — `ledger` is used solely for compute_hash).
