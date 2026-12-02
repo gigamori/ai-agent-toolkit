@@ -143,7 +143,7 @@ def parse_frontmatter(content: str) -> dict:
     try:
         data = yaml.safe_load(m.group(1))
         return data if isinstance(data, dict) else {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return {}
 
 

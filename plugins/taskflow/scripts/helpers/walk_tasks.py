@@ -58,7 +58,7 @@ def parse_frontmatter(content: str) -> dict | None:
     try:
         data = yaml.safe_load(m.group(1))
         return data if isinstance(data, dict) else None
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return None
 
 
