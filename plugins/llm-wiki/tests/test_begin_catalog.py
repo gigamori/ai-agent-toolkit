@@ -188,7 +188,7 @@ def test_catalog_entries_read_title_and_summary_from_the_page(tmp_path):
         "wiki/framed.md": ("Framed title",
                            "First line of the paragraph continues here and here."),
         "wiki/long.md": ("Long", ("abcdefghij" * 30)[:200]),
-        "wiki/bare.md": ("bare", ""),
+        "wiki/bare.md": ("bare", "Just text and no heading."),
         "wiki/fenced.md": ("Real title", "Real paragraph"),
         "wiki/no-paragraph.md": ("Only heading", ""),
         "wiki/crlf.md": ("CRLF title", "line one line two"),
@@ -196,6 +196,37 @@ def test_catalog_entries_read_title_and_summary_from_the_page(tmp_path):
         "wiki/empty.md": ("empty", ""),
         "wiki/after-fence.md": ("Fence below", "after the fence"),
     }
+
+
+def test_catalog_summary_of_a_page_without_a_heading_is_its_first_paragraph(tmp_path):
+    _init_wiki(tmp_path)
+    _page(tmp_path, "wiki/framed-bare.md",
+          "---\nprovenance: derived\n---\nFirst line\ncontinues here.\n\nSecond paragraph.\n")
+    _page(tmp_path, "wiki/fenced-bare.md", "```\ncode\n```\n\nAfter the fence.\n")
+    _page(tmp_path, "wiki/long-bare.md", "abcdefghij" * 30 + "\n")
+    _page(tmp_path, "wiki/crlf-bare.md", "line one\r\nline two\r\n")
+    _page(tmp_path, "wiki/blank.md", "\n\n")
+
+    got = {e.rel_path: (e.title, e.summary) for e in catalog.entries(tmp_path, "source")}
+
+    assert got == {
+        "wiki/framed-bare.md": ("framed-bare", "First line continues here."),
+        "wiki/fenced-bare.md": ("fenced-bare", "After the fence."),
+        "wiki/long-bare.md": ("long-bare", ("abcdefghij" * 30)[:200]),
+        "wiki/crlf-bare.md": ("crlf-bare", "line one line two"),
+        "wiki/blank.md": ("blank", ""),
+    }
+
+
+def test_begin_catalog_line_of_a_page_without_a_heading_carries_its_first_paragraph(
+        tmp_path, begin):
+    _init_wiki(tmp_path)
+    _page(tmp_path, "wiki/bare.md", "Answer text with no heading.\n\nMore.\n")
+
+    out = begin(drv.ORIGIN_FE_B)
+
+    assert _bullets(out["catalog_path"]) == ["- wiki/bare.md: bare — Answer text with no heading."]
+    drv.abort(str(tmp_path))
 
 
 def test_catalog_entries_skip_a_directory_named_like_a_page(tmp_path):
@@ -230,7 +261,7 @@ def test_begin_catalog_lands_beside_the_blob_under_out_dir(tmp_path, begin):
     assert _bullets(out["catalog_path"]) == [
         "- wiki/p.md: P — About p.",
         "- wiki/q.md: Q",
-        "- wiki/r.md: r",
+        "- wiki/r.md: r — no heading here",
     ]
     assert after == before, "begin created a stage1 temp dir despite --out_dir"
     drv.abort(str(tmp_path))

@@ -56,7 +56,7 @@ wiki はプラグインの `templates/` から初期化される：
 
 - `.llmwiki` — wiki **marker**（D8）：`{ version, schema: SCHEMA.md }`。その存在がディレクトリを wiki root として標識する。検出専用で config は持たない。
 - `SCHEMA.md` — wiki **契約**：規約 prose ＋ `config` と `doc_type_profiles` を持つ YAML frontmatter（seed された 7 つの doc type と `transcript`、加えて必須の `default`）。`transcript` 項目はプラグイン自身が持つ transcript 記事の書き方の規則の写しなので、wiki 側で書き換えても何も変わらない。
-- `index.md` — content-oriented なカタログ seed。
+- `index.md` — wiki のページのカタログ。エンジンが wiki に書くたび（ingest、`/wiki-file`、`promote`）に作り直し、手で直した内容は置き換わる。両 tier のページを 1 ページ 1 行で持つ：パス、tier、題（ページの最初の `#` 見出し。無ければファイル名）、要旨（最初の段落の冒頭）。seed は行の無い表。
 - `log.md` — append-only ログ seed。grep 解析可能な `## [YYYY-MM-DD] <op>|<provenance-or-origin> | <Title>` prefix 規約。
 - `raw/` — 不変・redaction 済みのソースアーティファクト（id は content-hash。LLM は読むのみ）。redaction は Windows drive-letter パス・UNC パス・POSIX system/home root・`~/...` などローカルパスのパターンと secret 様トークンをマスクする。URL（`https://...`）やパスを伴わない裸の `~` はマスクされない。
 - `wiki/` — LLM が執筆するページ。`wiki/` は source tier、`wiki/derived/` は未昇格の synthesis。

@@ -14,8 +14,13 @@ I/O contract:
                        collapsed; the file name's stem when the page has none.
              summary = the first paragraph after that heading (the lines up to the next
                        blank line, heading or fence, whitespace collapsed), cut to its
-                       first 200 characters; empty when there is none or no heading.
+                       first 200 characters; empty when there is none. A page with no
+                       heading takes the first paragraph of its body.
              Front matter is skipped.
+    entry_of(wiki_root, rel_path) -> CatalogEntry
+      out  : the entry of one page by the same rule, whether or not the path is a file
+             (an unreadable path gets its stem and an empty summary). `entries` and
+             `wiki_index.build_index` both take their rows from here.
     render(items, tier, wiki_root) -> str
       out  : a heading, the line `Each path is relative to the wiki root <absolute path>.`,
              then a Markdown bullet list, one line per page:
@@ -94,7 +99,16 @@ def _title_and_summary(rel_path: str, text: str) -> "tuple[str, str]":
         match = _H1_RE.match(line)
         if match:
             return " ".join(match.group(1).split()), _first_paragraph(lines[i + 1:])
-    return Path(rel_path).stem, ""
+    return Path(rel_path).stem, _first_paragraph(lines)
+
+
+def entry_of(wiki_root: "str | Path", rel_path: str) -> "CatalogEntry":
+    try:
+        text = (Path(wiki_root) / rel_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    title, summary = _title_and_summary(rel_path, text)
+    return CatalogEntry(rel_path, title, summary)
 
 
 def entries(wiki_root: "str | Path", tier: str) -> "list[CatalogEntry]":
@@ -104,15 +118,9 @@ def entries(wiki_root: "str | Path", tier: str) -> "list[CatalogEntry]":
     out: "list[CatalogEntry]" = []
     for page in sorted((p for p in wiki_index.scan_pages(root) if p.tier == tier),
                        key=lambda p: p.rel_path):
-        path = root / page.rel_path
-        if not path.is_file():
+        if not (root / page.rel_path).is_file():
             continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            text = ""
-        title, summary = _title_and_summary(page.rel_path, text)
-        out.append(CatalogEntry(page.rel_path, title, summary))
+        out.append(entry_of(root, page.rel_path))
     return out
 
 

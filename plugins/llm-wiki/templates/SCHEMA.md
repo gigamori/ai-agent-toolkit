@@ -16,8 +16,8 @@ config:
   max_count:       100         # max pages a write tx may touch (budget gate, D-a)  (empty -> 100)
   max_bytes:       10485760    # max total write bytes per tx = 10 MiB (budget gate, D-a)  (empty -> 10485760)
   # optional qmd full-text search backend (opt-in; optional-search-qmd.md). Left
-  # COMMENTED so the default (index) applies and behavior stays byte-identical to
-  # today. To enable, delete the leading "# " on a line (keep the 2-space indent):
+  # COMMENTED so the default (index) backend applies.
+  # To enable, delete the leading "# " on a line (keep the 2-space indent):
   # search_backend: index        # index|qmd  (uncomment + set qmd to enable; empty/absent -> index)
   # qmd_bin: qmd                  # qmd binary resolved via PATH (shutil.which)         (empty -> qmd)
   # qmd_page_threshold: 100       # use qmd only when page count (scan_pages) > this    (empty -> 100)

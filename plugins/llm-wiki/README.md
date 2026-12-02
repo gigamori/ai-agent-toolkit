@@ -56,7 +56,7 @@ The wiki is initialized from the plugin's `templates/`:
 
 - `.llmwiki` — the wiki **marker** (D8): `{ version, schema: SCHEMA.md }`. Its presence marks the directory as a wiki root; detection-only, holds no config.
 - `SCHEMA.md` — the wiki **contract**: regulatory prose and YAML frontmatter carrying `config` and `doc_type_profiles` (7 seeded doc types and `transcript`, plus a mandatory `default`). The `transcript` entry mirrors the rules the plugin itself owns for writing transcript articles, so editing it in a wiki changes nothing.
-- `index.md` — content-oriented catalog seed.
+- `index.md` — the catalog of the wiki's pages. The engine regenerates it each time it writes the wiki (ingest, `/wiki-file`, `promote`); edits made by hand are replaced. It holds one row per page of both tiers: path, tier, title (the page's first `#` heading, or the file name when there is none) and summary (the start of its first paragraph). The seed is the table with no rows.
 - `log.md` — append-only log seed with the grep-parseable `## [YYYY-MM-DD] <op>|<provenance-or-origin> | <Title>` prefix convention.
 - `raw/` — immutable, redacted source artifacts (content-hash id; the LLM only reads them). Redaction masks local-path patterns (Windows drive-letter paths, UNC paths, POSIX system/home roots, `~/...`) and secret-shaped tokens; URLs (`https://...`) and a bare `~` with no path attached are left unmasked.
 - `wiki/` — LLM-authored pages. `wiki/` is source tier; `wiki/derived/` is un-promoted synthesis.
