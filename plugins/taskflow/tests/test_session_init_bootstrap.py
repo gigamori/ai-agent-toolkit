@@ -39,6 +39,9 @@ BULLET_PREFIX = "- "
 CANONICAL_INDEX_ELEMENTS = 4
 PREVIEW_U16_CAP = 2000
 PREVIEW_BYTE_CAP = 2048
+NONASCII_SEGMENT_CHAR = "\u4f5c"
+NONASCII_ROOT_U16 = 83
+NONASCII_ROOT_BYTES = 143
 
 SID_LARGE = "b1c2d3e4-f5a6-4789-9abc-def012345601"
 SID_SMALL = "c2d3e4f5-a6b7-4890-9abc-def012345602"
@@ -49,6 +52,7 @@ SID_DIGEST_C = "a6b7c8d9-e0f1-4234-9abc-def012345606"
 SID_DIGEST_D = "b7c8d9e0-f1a2-4345-9abc-def012345607"
 SID_PREFLIGHT_SEQ = "c8d9e0f1-a2b3-4456-9abc-def012345608"
 SID_PREFLIGHT_LONG = "d9e0f1a2-b3c4-4567-9abc-def012345609"
+SID_PREFLIGHT_NONASCII = "e0f1a2b3-c4d5-4678-9abc-def01234560a"
 PROJECT = "e2e-bootstrap-fixture"
 PROJECT_LONG_NAME = "e2e-bootstrap-fixture-longer-name"
 
@@ -95,8 +99,8 @@ def ancestors_with_state(start: Path) -> list[str]:
 def assert_isolated(root: Path) -> None:
     hits = ancestors_with_state(root)
     if hits:
-        die(f"temp tree is not isolated: ancestor(s) hold _projects/_state: {hits}")
-    ok(f"no ancestor of {root} holds _projects/_state")
+        die(f"temp tree is not isolated: ancestor(s) hold _projects/_state: {ascii(hits)}")
+    ok(f"no ancestor of {ascii(str(root))} holds _projects/_state")
     try:
         root.resolve().relative_to(REPO_ROOT.resolve())
     except ValueError:
@@ -109,6 +113,24 @@ def real_state_snapshot() -> tuple[int, str]:
     names = sorted(os.listdir(REAL_STATE)) if REAL_STATE.is_dir() else []
     digest = hashlib.md5("\n".join(names).encode("utf-8")).hexdigest()
     return len(names), digest
+
+
+def pinned_nonascii_root(parent: Path) -> Path:
+    base_u16 = u16len(str(parent)) + 1
+    base_bytes = len(str(parent).encode("utf-8")) + 1
+    extra = (NONASCII_ROOT_BYTES - base_bytes) - (NONASCII_ROOT_U16 - base_u16)
+    if extra <= 0 or extra % 2:
+        die(f"cannot pin a non-ASCII workspace root to {NONASCII_ROOT_U16} u16 units / "
+            f"{NONASCII_ROOT_BYTES} bytes under the temp base (u16 {base_u16 - 1}, "
+            f"bytes {base_bytes - 1}); the temp base is too long or its encoding is odd")
+    segment_chars = extra // 2
+    ascii_fill = NONASCII_ROOT_U16 - base_u16 - segment_chars
+    if ascii_fill < 0:
+        die(f"the temp base leaves no room for a {segment_chars}-character non-ASCII "
+            f"segment inside {NONASCII_ROOT_U16} u16 units")
+    root = parent / (NONASCII_SEGMENT_CHAR * segment_chars + "a" * ascii_fill)
+    root.mkdir()
+    return root
 
 
 def mirror_hooks_and_prompts(dest: Path) -> Path:
@@ -689,6 +711,43 @@ def main() -> int:
               f"{PREVIEW_U16_CAP}, bytes {long_bytes} of {PREVIEW_BYTE_CAP}); the name is "
               f"interpolated more than once, so the line grows with it")
 
+    with tempfile.TemporaryDirectory() as d:
+        root = pinned_nonascii_root(Path(d))
+        assert_isolated(root)
+        hooks = mirror_hooks_and_prompts(root)
+
+        r = run_session_init(hooks, root, {
+            "session_id": SID_PREFLIGHT_NONASCII,
+            "prompt": f"pj:{PROJECT} begin",
+            "transcript_path": "",
+        })
+        ctx = additional_context(r.stdout)
+        check((u16len(str(root)), len(str(root).encode("utf-8")))
+              == (NONASCII_ROOT_U16, NONASCII_ROOT_BYTES),
+              f"the non-ASCII workspace root is pinned to {NONASCII_ROOT_U16} u16 units and "
+              f"{NONASCII_ROOT_BYTES} bytes whatever the machine's temp base is, so the "
+              f"banner offsets below are comparable across machines")
+        check(bool(ctx), f"non-ASCII-root additionalContext is non-empty (rc={r.returncode})")
+        check(not str(root).isascii() and str(root) in ctx,
+              "the non-ASCII workspace path reached the hook as its cwd and came back "
+              "verbatim in state_file=; without this the arm would measure an ASCII path")
+        check(PREFLIGHT_FULL_MARKER in ctx,
+              "non-ASCII-root turn 1 is a heavy turn carrying the full scaffold procedure")
+        na_u16, na_bytes = preview_fit(ctx)
+        check(0 < na_u16 <= PREVIEW_U16_CAP,
+              f"non-ASCII root: the ACTION_REQUIRED line ends at u16 offset {na_u16}, "
+              f"inside the {PREVIEW_U16_CAP}-unit cap")
+        check(0 < na_bytes <= PREVIEW_BYTE_CAP,
+              f"non-ASCII root: the ACTION_REQUIRED line ends at byte offset {na_bytes}, "
+              f"inside the {PREVIEW_BYTE_CAP}-byte cap; this is the only arm where the "
+              f"byte count differs from the u16 count, so it is the only one that can "
+              f"fail on bytes while the u16 assertion stays green")
+        check(PREVIEW_BYTE_CAP - na_bytes < PREVIEW_U16_CAP - na_u16,
+              f"the byte cap binds first on this arm (byte headroom "
+              f"{PREVIEW_BYTE_CAP - na_bytes} < u16 headroom {PREVIEW_U16_CAP - na_u16}); "
+              f"if the headroom order flips, the byte assertion can no longer fail "
+              f"before the u16 one and the arm has stopped discriminating")
+
     after = real_state_snapshot()
     check(after == before,
           f"real _projects/_state/ is unchanged (before={before!r}, after={after!r})")
@@ -710,6 +769,8 @@ def main() -> int:
           "synthetic preflight-sequence session id absent from real _projects/_state/")
     check(not (REAL_STATE / f"{SID_PREFLIGHT_LONG}.json").exists(),
           "synthetic long-project-name session id absent from real _projects/_state/")
+    check(not (REAL_STATE / f"{SID_PREFLIGHT_NONASCII}.json").exists(),
+          "synthetic non-ASCII-root session id absent from real _projects/_state/")
 
     print()
     if FAIL == 0:
