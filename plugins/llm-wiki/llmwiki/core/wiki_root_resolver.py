@@ -43,7 +43,7 @@ Scopes (plan §2-A 1..5):
                  (ambiguous — picking one silently could write to the wrong
                  wiki), fall through to none. Added 2026-08-08: opening the
                  PARENT of a wiki folder is a common accident (observed in the
-                 pi-side bashReview-exemption E2E), and without this scope the
+                 pi-side shellReview-exemption E2E), and without this scope the
                  session goes dormant with no wiki even though the intent is
                  obvious when there is only one candidate.
   6. none      — None.

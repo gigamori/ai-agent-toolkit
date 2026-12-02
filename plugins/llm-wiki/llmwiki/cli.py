@@ -133,7 +133,7 @@ def _resolve_root(argv: list[str]) -> int:
     # outside it. Read back one value per line there is no separator to
     # mis-split in the first place — the tab-contaminated-root failure
     # `_scan_pages` guards against below cannot be constructed from this shape.
-    # CC has no bashReview, so this is a shared-core sync, not a CC fix.
+    # CC has no shellReview, so this is a shared-core sync, not a CC fix.
     print(res.root.as_posix())
     print(res.scope)
     return 0
@@ -315,11 +315,11 @@ def _file(argv: list[str]) -> int:
     #
     # Why it exists: the STDIN form obliges the caller to write
     # `printf '%s' "<body>" | llmwiki file ...`, and a pipe puts the command
-    # outside pi-studio's bundled-tooling bashReview exemption (its allow-list has
+    # outside pi-studio's bundled-tooling shellReview exemption (its allow-list has
     # no `|`), so the FE-A filing path raises a confirmation modal every time
     # (measured 2026-08-07 on the pi side: 2 of 3 judge models rule that form
     # irreversible). With the body in a file the call is a single bare command and
-    # qualifies. CC has no bashReview — this arrives here as a shared-core sync so
+    # qualifies. CC has no shellReview — this arrives here as a shared-core sync so
     # `llmwiki/cli.py` does not fork between the two harnesses.
     #
     # The file is DELETED after a successful read, but only when its basename
