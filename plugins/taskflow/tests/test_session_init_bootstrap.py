@@ -22,7 +22,8 @@ from progress_digest import u16len, INLINE_BUDGET_U16, IN_PROGRESS_ROWS_MAX  # n
 BOOTSTRAP_MARKER = "[taskflow bootstrap - read this block before anything else]"
 PROJECT_INDEX_MARKER = "[Project Index:"
 ACTION_REQUIRED_MARKER = "!!ACTION_REQUIRED"
-PREFLIGHT_FULL_MARKER = "(1) ask the user to approve scaffold generation"
+PREFLIGHT_FULL_MARKER = "only ask the user to approve scaffold generation"
+PREFLIGHT_NO_WRITE_MARKER = "create no file, even if the message already asks for it"
 PREFLIGHT_PENDING_MARKER = "Do not re-ask for approval on every turn."
 PREFLIGHT_BOUNDARY_MARKER = "another project's files"
 PREFLIGHT_REBUILD_MARKER = "/scripts/rebuild_progress.py"
@@ -431,8 +432,12 @@ def main() -> int:
         check(idx != -1 and idx_action != -1 and idx < idx_action,
               f"bootstrap offset {idx} precedes ACTION_REQUIRED offset {idx_action}")
         check(PREFLIGHT_FULL_MARKER in ctx,
-              "a heavy turn carries the full scaffold procedure, which is the only "
-              "variant that tells the LLM to ask for approval")
+              "a heavy turn carries the ask-for-approval variant, the only one that tells "
+              "the LLM to ask")
+        check(PREFLIGHT_NO_WRITE_MARKER in ctx,
+              "a heavy turn forbids writing on its own turn even when the user's message "
+              "already asks for creation, because its banner carries no index.md skeleton; "
+              "the write moves to the next turn, whose notice carries it")
         check(PREFLIGHT_PENDING_MARKER not in ctx,
               "a heavy turn does not also carry the standing notice variant")
 
@@ -451,7 +456,7 @@ def main() -> int:
               "an absolute plugin path would make the preview fit machine-dependent")
         check(f"`_projects/{PROJECT}/index.md`" in ctx,
               "a heavy turn names the project index by its full path, so it cannot be "
-              "read as the master _projects/index.md named later in the same sentence")
+              "read as the master _projects/index.md")
         check(UNEXPANDED_PLUGIN_ROOT not in ctx,
               "no injected block reaches the agent with an unexpanded "
               "${CLAUDE_PLUGIN_ROOT}; the agent's shell has no such variable, so a "
@@ -666,6 +671,9 @@ def main() -> int:
               "not from a pre-seeded fixture")
         check(PREFLIGHT_FULL_MARKER not in ctx2,
               "live turn 2 does not repeat the ask-for-approval procedure")
+        check(PREFLIGHT_NO_WRITE_MARKER not in ctx2,
+              "live turn 2 does not forbid writing; it is the turn the approved scaffold "
+              "is written on")
 
         elements = canonical_index_elements(root / "prompts", PROJECT)
         check(len(elements) == CANONICAL_INDEX_ELEMENTS,

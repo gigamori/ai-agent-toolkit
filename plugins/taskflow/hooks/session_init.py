@@ -611,6 +611,9 @@ with open(state_path, 'w', encoding='utf-8') as f:
 # one line -- so a heavy variant one unit over the cap loses the whole banner, not
 # just the addition. The canonical skeleton is project_routing.md "Project index
 # format"; the notice is the variant the approval-then-write turn receives.
+# The heavy variant therefore forbids writing on its own turn even when the user's
+# message already asks for creation: a project-creation request as the session's
+# first utterance would otherwise be written from a banner with no skeleton.
 # The notice quotes the canonical's own column-0 lines verbatim -- H1, the
 # purpose line and both headings -- so the agreement gate is a substring check
 # over every skeleton element rather than over section names alone. Quoting
@@ -624,12 +627,12 @@ if current_project:
     if heavy_turn:
       action_required = (
         f'\n\n!!ACTION_REQUIRED (preflight): '
-        f'`_projects/{current_project}/progress.md` does not exist. First, '
-        f'(1) ask the user to approve scaffold generation; (2) on approval, create '
-        f'`_projects/{current_project}/index.md` and `project-notes/index.md`, add the row '
-        f'to `_projects/index.md`, then generate `progress.md` with the rebuild command in '
-        f'the routing rules. If Plan mode blocks writes, confirm with the user first. '
-        f'Response leading lines still apply during this preflight.'
+        f'`_projects/{current_project}/progress.md` does not exist. This turn, only ask '
+        f'the user to approve scaffold generation; create no file, even if the message '
+        f'already asks for it. On approval, the next turn\'s notice gives the format for '
+        f'`_projects/{current_project}/index.md`, and `progress.md` comes from the rebuild '
+        f'command in the routing rules. If Plan mode blocks writes, confirm with the user '
+        f'first. Response leading lines still apply.'
       )
     else:
       action_required = (
