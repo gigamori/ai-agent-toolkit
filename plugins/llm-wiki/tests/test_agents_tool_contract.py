@@ -288,6 +288,8 @@ def test_floor_surfaces_no_longer_demote_to_outstanding_items():
            not demotion.search(text)) for name, text in texts.items()),
         *((f"{name} names no abolished mark word {word}", word not in text)
           for name, text in texts.items() for word in _ABOLISHED_MARK_WORDS),
+        *((f"{name} names no abolished facet `decisions`", "`decisions`" not in text)
+          for name, text in texts.items()),
         ("the lint agent sends the reader to the raw transcript",
          "check the approval in the raw transcript"
          in _flat(texts["agents/wiki-lint.md"])),

@@ -260,7 +260,7 @@ Read-only. Runs the deterministic link / index graph checks (`llmwiki/lint/link_
 
 A page written from a transcript does not quote the approval of a decision, so a `FLOOR-VIOLATION` alone does not show that a decision was unapproved: check the approval in the raw transcript the page names (`raw/derived/…`) before relying on the flag.
 
-The transcript decision floor's affirmative-token check (`AFFIRMATIVE_TOKENS`, `transcript_floor.py`) is **English-only**. On a Japanese-language transcript, every `decisions` candidate currently fails the check and fires `FLOOR-VIOLATION` — the floor is effectively inert for Japanese content and manual judgment applies instead. This is a known, accepted limitation (Japanese affirmation/negation is predominantly postfix and isn't reliably coverable by the same token approach), not a bug; the fail direction stays conservative (over-flagging, never a false admit).
+The transcript decision floor's affirmative-token check (`AFFIRMATIVE_TOKENS`, `transcript_floor.py`) is **English-only**. On a Japanese-language transcript, every decision candidate currently fails the check and fires `FLOOR-VIOLATION` — the floor is effectively inert for Japanese content and manual judgment applies instead. This is a known, accepted limitation (Japanese affirmation/negation is predominantly postfix and isn't reliably coverable by the same token approach), not a bug; the fail direction stays conservative (over-flagging, never a false admit).
 
 ### Articles, dated lines and updates
 

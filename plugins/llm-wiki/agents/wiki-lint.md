@@ -31,7 +31,9 @@ input: `missing-crossrefs:` (`link_lint.lint` — `[(src_rel_path, target_name),
 
 For pages with `doc_type == transcript`, apply the decision-rule floor. This is a
 `[混在]` step: the **rule frame is code**, the **meaning judgment is
-yours**. <!-- design: §5 --> You own isolating which span is the candidate `decisions` claim (and the
+yours**. <!-- design: §5 --> On these pages a decision is written as a present-tense statement
+resting on the date it was decided, such as "(decided 2026-08-04)", or as a dated line
+(`- YYYY-MM-DD: `) recording a decision taken. You own isolating those decision claims (and the
 deciding speaker); the CODE owns the deterministic affirmative-token check that is
 the R5 backstop — do NOT re-decide token presence in prose, and do NOT attempt to
 run the check yourself. The deterministic check body (the `floor-check` verb over
@@ -43,7 +45,7 @@ array, wrapped between two `---CANDIDATES---` marker lines:
 
 ```
 ---CANDIDATES---
-[{"span": "<decisions-claim span text>", "speaker": "<deciding speaker or null>"}, ...]
+[{"span": "<decision-claim span text>", "speaker": "<deciding speaker or null>"}, ...]
 ---CANDIDATES---
 ```
 
@@ -59,7 +61,7 @@ unapproved: before relying on the line as a decision, check the approval in the 
 transcript the page names (`raw/derived/…`). A claim that was never approved is not written
 as a decision; an alternative that was considered and not adopted is said to be so next to the decision. <!-- design: compact2.md:69-70; R5/D11 --> This
 code check DETECTS decision-floor violations after the fact — lint is read-only
-and runs after the write, so it flags a non-admissible `decisions` claim rather
+and runs after the write, so it flags a non-admissible decision claim rather
 than stopping or preventing the write or the factualization. The plugin's transcript
 distillation rules (`agents/wiki-ingest-extract.md`) are the upstream semantic step that
 governs how the claim is recorded; containment of the blast radius is by location (the

@@ -6,12 +6,12 @@
 
 Design §5 type-specific lint = `[混在]`: the RULE FRAME is code, the SEMANTIC
 judgment (which span is the claim) is LLM. This module owns ONLY the code frame:
-given a span the LLM has already isolated as a candidate `decisions` claim, it
+given a span the LLM has already isolated as a candidate decision claim, it
 DETERMINISTICALLY checks whether an explicit affirmative token from the deciding
 speaker is present in that span.
 
 Floor (compact2.md:69-70 / design R5 / D11):
-  - a claim is admissible under "decisions" ONLY with an explicit affirmative
+  - a claim is admissible as a decision ONLY with an explicit affirmative
     token from the deciding speaker present in the cited source span;
   - silence / absence of objection is NON-affirmation -> a non-admissible claim
     is not recorded as a decision; an alternative that was considered and not
@@ -111,7 +111,7 @@ def _contains_affirmative(span: str) -> "str | None":
 
 
 def check_decision_claim(span: str, *, speaker: "str | None" = None) -> FloorResult:
-    """DETERMINISTIC floor for a candidate `decisions` claim span.
+    """DETERMINISTIC floor for a candidate decision-claim span.
 
     The LLM owns isolating `span` as the claim; this code owns token presence.
     When `speaker` is supplied, the affirmative must co-occur with that speaker's
