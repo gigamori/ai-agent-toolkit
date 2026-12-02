@@ -128,9 +128,8 @@ BOOTSTRAP_BLOCK = (
   "   body. Add [tasks: <file>.md ...] as well when you did task work without\n"
   "   editing that task's own tasks/<status>/*.md file.\n"
   "3. TRUNCATION: if this context was cut short with a \"Full output saved to:\n"
-  "   <path>\" notice, Read that file now and follow it before answering. The\n"
-  "   project index, the routing rules and the guidelines are all in it and are\n"
-  "   not optional."
+  "   <path>\" notice, Read that file now, before answering. It holds the\n"
+  "   project index, routing rules and guidelines."
 )
 
 def strip_leading_html_comments(text):
