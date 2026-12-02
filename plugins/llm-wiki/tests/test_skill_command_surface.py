@@ -892,3 +892,57 @@ def test_wiki_query_reads_dated_lines_and_files_a_produced_page_in_the_article_f
     assert not unmet, (
         "a reader of a dated line must know what the date means, and a page "
         f"produced for filing takes the form the Stage1 section writes; unmet: {unmet}")
+
+
+def test_wiki_query_filing_execution_tells_what_to_do_after_exists_and_page_frontmatter():
+    _, body = _load_skill_md("wiki-query")
+    section = _heading_section(body, r"^### Filing execution", 3)
+    unmet = _unmet(
+        ("the section exists", bool(section)),
+        ("names the exists refusal", "`exists` \u2192 a page with that name is already" in section),
+        ("says nothing was written", "and nothing was written" in section),
+        ("offers saving under another page name the user gives",
+         "under another page name they give" in section),
+        ("offers /wiki-file --last=<N>", "`/wiki-file --last=<N>`" in section),
+        ("says a filing directive is met by the attempt just made",
+         "is met by the attempt you just made" in section),
+        ("forbids an unprompted second file call",
+         "Do not run `file` again on your own." in section),
+        ("names the page_frontmatter refusal", "`page_frontmatter` \u2192" in section),
+        ("forbids changing the answer to get past it",
+         "do not change the answer to get past it" in section),
+    )
+    assert not unmet, (
+        "after a refusal the model's next move is the user's choice, and the skill is where "
+        f"it learns that; unmet: {unmet}")
+
+
+def test_wiki_file_step_five_shows_new_or_overwrite_from_the_exists_value():
+    _, body = _load_skill_md("wiki-file")
+    flat = _flat(body)
+    step_five = _heading_section(body, r"^## Step 5", 2)
+    unmet = _unmet(
+        ("Step 5 exists", bool(step_five)),
+        ("Step 5 names the preview entry", "`preview`" in step_five),
+        ("Step 5 names the exists value", "`exists`" in step_five),
+        ("Step 5 says a page overwrites an existing page",
+         "overwrites an existing page" in step_five),
+        ("Step 5 no longer asks for a NEW page or an UPDATE",
+         "NEW page or an UPDATE" not in flat),
+        ("the preview note no longer says only Step 3a uses it",
+         "Only Step 3a uses it" not in flat),
+        ("the preview note says Step 3a and Step 5 use it",
+         "Step 3a and Step 5 use it" in flat),
+    )
+    assert not unmet, (
+        "the page list Step 5 shows must take new-or-overwrite from the code's exists value, "
+        f"not from the model's reading of the manifests; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", ["wiki-ingest-docs", "wiki-ingest-sessions"])
+def test_ingest_skills_do_not_say_preview_serves_only_whole_session(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    flat = _flat(body)
+    assert "serves only `/wiki-file --whole-session`" not in flat
+    assert "`preview` serves only `/wiki-file`; ignore it here" in flat, (
+        "Step 5 of /wiki-file also uses preview, so the note must name the whole command")

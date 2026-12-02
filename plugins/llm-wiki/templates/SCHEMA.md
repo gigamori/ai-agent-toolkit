@@ -157,8 +157,10 @@ three root keys on every new or updated manifest page: `provenance: derived`,
 sidecar is authoritative; worker scalar values are replaced, and the latest
 projection transaction determines the origin. Other header lines and the body
 are preserved byte-for-byte, and the resulting page counts toward the byte
-budget. Manifest files, raw, ledgers, untouched pages, FE-A and FE-B pages are not
-normalized. See `wiki/README.md` for accepted header structure and rejection
+budget. Manifest files, raw, ledgers, untouched pages and FE-B pages are not
+normalized. The `file` verb (the two-step answer save, FE-A) writes its page under
+`provenance: derived`, `derived_origin: conversation`, `doc_type: default`; a body
+that already starts with a header has those three keys replaced. See `wiki/README.md` for accepted header structure and rejection
 behavior; this page-header check does not parse this schema's config.
 
 ## 3. config resolution (design §3)

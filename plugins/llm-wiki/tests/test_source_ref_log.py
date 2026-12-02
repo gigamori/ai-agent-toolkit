@@ -5,6 +5,7 @@ import pytest
 
 from llmwiki import cli
 from llmwiki.core import content_hash as ch
+from llmwiki.core import wiki_index
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import source_ref_log as srl
 from llmwiki.write import transaction as tx
@@ -290,10 +291,28 @@ def test_file_verb_records_the_conversation_origin(monkeypatch, capsys, tmp_path
 
 
 def test_file_verb_rollback_removes_the_record(monkeypatch, capsys, tmp_path):
-    root = _make_wiki_for_file_verb(tmp_path, schema_config="  max_bytes: 10\n")
-    monkeypatch.setattr("sys.stdin", io.StringIO("this body is over ten bytes"))
-    with pytest.raises(WriteRejected):
-        cli.main(["file", root, "wiki/derived/over.md", "Over"])
+    root = _make_wiki_for_file_verb(tmp_path)
+    body = "the answer body"
+    page = tmp_path / "wiki" / "derived" / "late.md"
+    raw = tmp_path / "raw" / "derived" / f"{ch.content_hash(body)}.md"
+    reached = []
 
+    def fail_after_the_writes(wiki_root):
+        assert len(srl.read_entries(tmp_path)) == 1, "the ledger row exists before the failure"
+        assert raw.is_file(), "the raw snapshot exists before the failure"
+        assert page.is_file(), "the page exists before the failure"
+        reached.append(True)
+        raise RuntimeError("index regeneration failed")
+
+    monkeypatch.setattr(wiki_index, "regenerate", fail_after_the_writes)
+    monkeypatch.setattr("sys.stdin", io.StringIO(body))
+    with pytest.raises(RuntimeError):
+        cli.main(["file", root, "wiki/derived/late.md", "Late"])
+
+    assert reached == [True], "the failure was injected after the ledger, raw and page writes"
     assert srl.read_entries(tmp_path) == []
     assert not srl.source_ref_log_path(tmp_path).exists()
+    assert not raw.exists()
+    assert not page.exists()
+    assert not (tmp_path / tx.LOCK_NAME).exists()
+    assert not (tmp_path / tx.JOURNAL_DIR).exists()

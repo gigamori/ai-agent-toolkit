@@ -30,7 +30,10 @@ Verbs (bin/llmwiki, dep-free):
     file         <root> <page> <title> [--content-file P]
                               -> frontends.fe_a -> write_tool/transaction/...
                               body on STDIN, or from P; a P named llmwiki-body-*
-                              is deleted after it is read
+                              is deleted after it is read; the page gets a
+                              three-key header (provenance, derived_origin,
+                              doc_type); an existing <page> is refused
+                              (`REJECTED exists`) and nothing is written
     declare      <root>       -> marker.detect / config_resolver.declare (read-only)
     promote-check <root> <rel> -> promote.{derived_to_source_path,detect_contamination} (read-only, no move)
     promote      <root> <rel> -> promote.promote (move; AFTER human approval)
@@ -306,6 +309,9 @@ def _file(argv: list[str]) -> int:
     from llmwiki.core import marker, wiki_index, wiki_log
     from llmwiki.ingest import frontends
     from llmwiki.ingest import source_ref_log
+    from llmwiki.ingest.page_frontmatter import (
+        PagePreparationRejected, normalize_projection_frontmatter,
+    )
     from llmwiki.write import transaction
     from llmwiki.write.write_tool import WriteSession, WriteRejected
 
@@ -348,7 +354,8 @@ def _file(argv: list[str]) -> int:
     usage = ("usage: file <root> <page> <title> [--content-file <path>] "
              "(page content on STDIN unless --content-file is given; "
              f"a --content-file whose name starts with '{CONTENT_FILE_TEMP_PREFIX}' "
-             "is deleted after it is read; <page> must be under wiki/derived/)")
+             "is deleted after it is read; <page> must be under wiki/derived/ and "
+             "must not already exist)")
 
     positional: list[str] = []
     content_file: "str | None" = None
@@ -429,8 +436,30 @@ def _file(argv: list[str]) -> int:
     if fe.exists:
         print("dedup no-op")
         return 0
+    # Appended to the `exists` and `page_frontmatter` refusals only: the caller
+    # must ask the user before running `file` again. The other gates keep their
+    # own reasons (`cross_namespace` is cured by retargeting under wiki/derived/).
+    retry_tail = "; nothing was written; ask the user before running file again"
     try:
         with transaction.transaction(root, f"file|derived | {title}"):
+            # 0) refuse BEFORE anything is written: build the page text, run the
+            #    allowlist gate (`add` only checks and stages; `commit` writes),
+            #    then refuse an existing page. Nothing is journaled yet, so a
+            #    refusal leaves the wiki byte-identical.
+            try:
+                page_content = normalize_projection_frontmatter(
+                    fe.body, str(fe.frontmatter["derived_origin"]),
+                    doc_type="default")
+            except PagePreparationRejected as exc:
+                raise WriteRejected(f"{exc.reason}{retry_tail}", exc.gate) from exc
+            sess = WriteSession(root,
+                                max_count=int(res["max_count"].value),
+                                max_bytes=int(res["max_bytes"].value),
+                                origin="derived")
+            op = sess.add(page, page_content)
+            if (Path(root) / Path(op.rel_path)).exists():
+                raise WriteRejected(
+                    f"page already exists: {op.rel_path}{retry_tail}", "exists")
             # 1) raw provenance snapshot (D1/D18): journal the create FIRST so a
             #    failed filing rolls it back — engine-written (like the driver's
             #    begin), NOT through the page allowlist (raw/ is protected there).
@@ -450,13 +479,9 @@ def _file(argv: list[str]) -> int:
                 derived_origin=str(fe.frontmatter.get("derived_origin", "")),
                 recorded_at=source_ref_log.today(),
             )])
-            # 2) the PAGE is the REDACTED body (D16), through the allowlist gate
-            #    (origin=derived -> wiki/derived/ only, D20).
-            sess = WriteSession(root,
-                                max_count=int(res["max_count"].value),
-                                max_bytes=int(res["max_bytes"].value),
-                                origin="derived")
-            sess.add(page, fe.body)
+            # 2) the PAGE is the REDACTED body (D16) under the three-key header,
+            #    already through the allowlist gate above (origin=derived ->
+            #    wiki/derived/ only, D20).
             written = sess.commit()
             transaction.journal_before_write(root, ["index.md", "log.md"])
             wiki_index.regenerate(root)

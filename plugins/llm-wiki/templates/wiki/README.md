@@ -36,7 +36,9 @@ sidecar, not the worker; when both origins update one page, the latest transacti
 wins. The manifest itself is unchanged. Other header lines and all body bytes
 (including LF/CRLF and trailing newlines) are preserved. The final page, including
 these three lines, counts toward the byte budget. Untouched pages are not
-backfilled; raw, ledgers, FE-A and FE-B pages are not normalized.
+backfilled; raw, ledgers and FE-B pages are not normalized. The `file` verb (FE-A) writes
+its page under `provenance: derived`, `derived_origin: conversation`,
+`doc_type: default`, and rejects an unreadable header as `page_frontmatter`.
 
 ### Accepted projection-page frontmatter
 

@@ -110,7 +110,7 @@ budget, opening no transaction):
     cluster count). Print {clusters: [[rel_path,...], ...], manifest_paths:
     [...], preview: [{rel_path, exists, title, summary}, ...]}. `preview` lists
     the pages that can be written (the plan's `touched`, in plan order) for a
-    human to approve before Stage2: `exists` is decided here from the file
+    human to approve before anything is written: `exists` is decided here from the file
     system, `title` / `summary` come from the blob's `edits[]` element with the
     same `rel_path` (empty string when there is none). It is not saved in the
     sidecar.

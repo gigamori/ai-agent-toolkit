@@ -8,6 +8,9 @@ import pytest
 
 from llmwiki import cli
 
+_FE_A_HEADER = ("---\nprovenance: derived\nderived_origin: conversation\n"
+                "doc_type: default\n---\n")
+
 
 def _run(argv, stdin=""):
     out, err = io.StringIO(), io.StringIO()
@@ -235,7 +238,7 @@ def test_file_content_file_is_read_instead_of_stdin(tmp_path):
                        "--content-file", str(body)], stdin="from stdin")
     assert rc == 0, out
     assert (tmp_path / "wiki" / "derived" / "p.md").read_text(encoding="utf-8") == (
-        "from the content file"
+        _FE_A_HEADER + "from the content file"
     ), "the flag wins over stdin, which deliberately carries different text here"
 
 
@@ -273,7 +276,7 @@ def test_file_still_reads_stdin_when_flag_absent(tmp_path):
     rc, out, _ = _run(["file", root, "wiki/derived/t.md", "T"], stdin="classic stdin body")
     assert rc == 0, out
     assert (tmp_path / "wiki" / "derived" / "t.md").read_text(encoding="utf-8") == (
-        "classic stdin body"
+        _FE_A_HEADER + "classic stdin body"
     )
 
 
@@ -303,4 +306,5 @@ def test_file_title_may_start_with_dashes(tmp_path):
     root = _make_wiki(tmp_path)
     rc, out, _ = _run(["file", root, "wiki/derived/x.md", "--- draft ---"], stdin="body")
     assert rc == 0, out
-    assert (tmp_path / "wiki" / "derived" / "x.md").read_text(encoding="utf-8") == "body"
+    assert (tmp_path / "wiki" / "derived" / "x.md").read_text(encoding="utf-8") == (
+        _FE_A_HEADER + "body")

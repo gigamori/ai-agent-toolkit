@@ -218,3 +218,15 @@ The verb echoes the `[wiki] write_mode = <value> (<source>)` line first (D5). It
 honors `WriteRejected` exactly as the ingest apply-worker does — on rejection it
 prints `REJECTED <gate> <reason>` and re-raises (budget → route to the human
 gate; cross_namespace → keep the target under `wiki/derived/`). Never promote here.
+
+`exists` → a page with that name is already in the wiki, and nothing was written. Tell the
+user and let them choose. One way keeps the answer as they read it: save it under another
+page name they give. The other hands it to `/wiki-file --last=<N>`, with N reaching the
+exchange that holds the answer: it writes that exchange up again and decides from the
+conversation whether to update the existing article or write another page, and it shows the
+pages before writing them when `write_mode` is `explicit`. A `[llm-wiki:file]` directive is
+met by the attempt you just made; it does not call for another `file` under a name you make
+up. Do not run `file` again on your own.
+
+`page_frontmatter` → the answer begins with a `---` block that is not a readable page header,
+and nothing was written. Tell the user; do not change the answer to get past it.

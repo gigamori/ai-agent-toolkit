@@ -296,7 +296,7 @@ driver persists the plan to the sidecar and prints `{"clusters": [[rel_path, ...
 "summary"}, ...]}`, each cluster ≤ K, `manifest_paths[i]` aligned to `clusters[i]`. The
 0-based index of each cluster is its ordinal; keep the workers and manifests in that
 order. `preview` lists, in plan order, the pages that can be written; `exists` is decided
-by the code from the file system (never from Stage1's `op`). Only Step 3a uses it.
+by the code from the file system (never from Stage1's `op`). Step 3a and Step 5 use it.
 
 **An empty plan.** If `plan-fanout` returns `"clusters": []`, Stage1 proposed no page.
 Dispatch no Stage2 worker (skip Step 4); Steps 3a, 5 and 6 say what follows.
@@ -367,7 +367,8 @@ question over the same pages would add no decision.
 the normal path, not an edge case), ask before any page is written — one multiple-choice question with
 the choices `Yes, file it` and `No, cancel`, showing the page list drawn from the Step 4
 manifests. List every `rel_path` you are about to write, and for each say whether it is a
-NEW page or an UPDATE to an existing one. This is the point of the gate: the user asked to
+NEW page or overwrites an existing page, as the `exists` value of its `preview` entry from
+Step 3 says. This is the point of the gate: the user asked to
 file, but never chose which pages get created — this is where LLM-authored content becomes
 visible before it lands.
 

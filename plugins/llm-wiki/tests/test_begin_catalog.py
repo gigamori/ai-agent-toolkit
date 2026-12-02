@@ -206,10 +206,17 @@ def test_catalog_summary_of_a_page_without_a_heading_is_its_first_paragraph(tmp_
     _page(tmp_path, "wiki/long-bare.md", "abcdefghij" * 30 + "\n")
     _page(tmp_path, "wiki/crlf-bare.md", "line one\r\nline two\r\n")
     _page(tmp_path, "wiki/blank.md", "\n\n")
+    _page(tmp_path, "wiki/h2-first.md", "## Decisions\n\n- Use X.\n\n## Later\n\nNot this.\n")
+    _page(tmp_path, "wiki/framed-h2.md",
+          "---\nprovenance: derived\n---\n## Summary\n\nThe answer text.\n")
+    _page(tmp_path, "wiki/h2-only.md", "## Only a heading\n")
 
     got = {e.rel_path: (e.title, e.summary) for e in catalog.entries(tmp_path, "source")}
 
     assert got == {
+        "wiki/h2-first.md": ("h2-first", "- Use X."),
+        "wiki/framed-h2.md": ("framed-h2", "The answer text."),
+        "wiki/h2-only.md": ("h2-only", ""),
         "wiki/framed-bare.md": ("framed-bare", "First line continues here."),
         "wiki/fenced-bare.md": ("fenced-bare", "After the fence."),
         "wiki/long-bare.md": ("long-bare", ("abcdefghij" * 30)[:200]),

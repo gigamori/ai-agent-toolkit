@@ -251,6 +251,12 @@ steps:
    findings, with the date and target of each"* — and read the reply.
 2. Ask for that answer to be saved — *"save that as a page."* What you read is saved under
    `wiki/derived/` as synthesis, with no question asked, because you have already read it.
+   If a page with that name already exists, nothing is written and Claude asks you what to do:
+   save the answer under another page name you give (the text stays exactly as you read it), or
+   use `/wiki-file --last=<N>`, with N reaching the exchange that holds the answer. That command
+   writes the exchange up again, so the wording changes, and it decides from the conversation
+   whether to update the existing article or write another page; with `write_mode=explicit` it
+   shows the pages before writing, each marked as a new page or as overwriting an existing one.
 
 If one request asks for both (*"summarize it and save it"*), Claude shows you the exact page
 content first and writes only after you approve — whatever `write_mode` says. Asking for the
@@ -295,8 +301,11 @@ the engine sets `provenance: derived`, `derived_origin: cc-log` (or `pi-log`), a
 it is not a list of all sources. Other header fields and the body keep their exact
 bytes, including newlines. The worker's draft is kept unchanged; the saved page
 can differ by these three lines, which count toward the size limit. Pages not
-updated, source copies, ledgers, document imports and the two-step answer save
-are not relabeled.
+updated, source copies, ledgers and document imports are not relabeled. A page saved by the
+two-step answer save gets its own three lines, `provenance: derived`,
+`derived_origin: conversation` and `doc_type: default`; if the saved answer already starts with
+a page header, those three keys are replaced and its other lines are kept, and a header the
+engine cannot read stops the save with nothing written.
 
 **Pages that already exist.** If your wiki already has an article on a subject, `/wiki-file`
 (like `/wiki-ingest-docs` and `/wiki-ingest-sessions`) updates it instead of starting a
@@ -314,7 +323,7 @@ again with narrowing text. A run that cannot ask (`claude -p`) stops there; for 
 imports use `/wiki-ingest-sessions`.
 
 With the default `write_mode=explicit`, the default and `--last` runs show the exact page
-list first — which pages are new and which get updated — and write nothing until you approve.
+list first — each marked as a new page or as overwriting an existing one — and write nothing until you approve.
 
 **Nothing worth keeping?** If nothing in the range qualifies, `/wiki-file` writes no pages and
 records those turns as filed. With `write_mode=explicit` it asks first and says so; if what you

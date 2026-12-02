@@ -554,7 +554,7 @@ touched-page set from the blob's `touched` field; it also still accepts a bare
 `[rel_path, ...]` list or inline JSON). The driver reads K from the sidecar, persists
 the resulting cluster plan to the sidecar as `planned_clusters` (C2 basis), and prints
 `{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...], "preview":
-[...]}` (`preview` serves only `/wiki-file --whole-session`; ignore it here), each
+[...]}` (`preview` serves only `/wiki-file`; ignore it here), each
 cluster ≤ K (a ≤ K touched set yields a single cluster). `manifest_paths[i]` is the
 code-authored absolute path to save cluster `i`'s manifest to (Step 7) — one per ordinal,
 aligned to `clusters`. Always call it: the 0-based index of each cluster in the returned

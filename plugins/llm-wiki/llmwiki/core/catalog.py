@@ -15,7 +15,8 @@ I/O contract:
              summary = the first paragraph after that heading (the lines up to the next
                        blank line, heading or fence, whitespace collapsed), cut to its
                        first 200 characters; empty when there is none. A page with no
-                       heading takes the first paragraph of its body.
+                       `# ` heading takes the first paragraph of its body, passing over
+                       any heading lines that come before it.
              Front matter is skipped.
     entry_of(wiki_root, rel_path) -> CatalogEntry
       out  : the entry of one page by the same rule, whether or not the path is a file
@@ -80,7 +81,7 @@ def _text_lines(text: str) -> "list[str]":
     return out
 
 
-def _first_paragraph(lines: "list[str]") -> str:
+def _first_paragraph(lines: "list[str]", skip_leading_headings: bool = False) -> str:
     block: "list[str]" = []
     for line in lines:
         if not line.strip():
@@ -88,6 +89,8 @@ def _first_paragraph(lines: "list[str]") -> str:
                 break
             continue
         if _ANY_HEADING_RE.match(line):
+            if skip_leading_headings and not block:
+                continue
             break
         block.append(line.strip())
     return " ".join(" ".join(block).split())[:SUMMARY_CHARS]
@@ -99,7 +102,7 @@ def _title_and_summary(rel_path: str, text: str) -> "tuple[str, str]":
         match = _H1_RE.match(line)
         if match:
             return " ".join(match.group(1).split()), _first_paragraph(lines[i + 1:])
-    return Path(rel_path).stem, _first_paragraph(lines)
+    return Path(rel_path).stem, _first_paragraph(lines, skip_leading_headings=True)
 
 
 def entry_of(wiki_root: "str | Path", rel_path: str) -> "CatalogEntry":

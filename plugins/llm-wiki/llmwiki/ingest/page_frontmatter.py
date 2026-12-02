@@ -111,7 +111,8 @@ def _scalar(value: str) -> bool:
     return value[0] not in "[{&*!|>%@`"
 
 
-def normalize_projection_frontmatter(content: str, derived_origin: str) -> str:
+def normalize_projection_frontmatter(content: str, derived_origin: str, *,
+                                     doc_type: str = "transcript") -> str:
     try:
         content.encode("utf-8")
     except UnicodeError:
@@ -125,7 +126,7 @@ def normalize_projection_frontmatter(content: str, derived_origin: str) -> str:
         first_lf = re.search(r"\r?\n", content)
         eol = first_lf.group() if first_lf else "\n"
         axes = eol.join(f"{key}: {value}" for key, value in zip(
-            _AXES, ("derived", derived_origin, "transcript"))) + eol
+            _AXES, ("derived", derived_origin, doc_type))) + eol
         return "---" + eol + axes + "---" + (eol + content if content else "")
 
     eol = lines[0][2]
@@ -198,7 +199,7 @@ def normalize_projection_frontmatter(content: str, derived_origin: str) -> str:
             retained.append(raw)
 
     axes = eol.join(f"{key}: {value}" for key, value in zip(
-        _AXES, ("derived", derived_origin, "transcript"))) + eol
+        _AXES, ("derived", derived_origin, doc_type))) + eol
     return lines[0][0] + axes + "".join(retained) + "".join(raw for raw, _, _ in lines[close:])
 
 
