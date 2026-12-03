@@ -294,6 +294,20 @@ budget, opening no transaction):
     (C3 step 2 / F3: the temp turn JSON is pre-redaction) `project-batch` also
     prunes stale (>24h) `llmwiki-turns-*` dirs at its start. Opens NO transaction.
 
+  sweep-start <root> --sid=<sid> --items=sessions|docs [flags]
+  sweep-next  <root> --sid=<sid> [--answer=<symbol>] [--pending] [--cancel]
+    (compound verbs, S1; `llmwiki.ingest.sweep`) Run a SET of items — every
+    session of a scope (`--items=sessions`) or every file of a glob
+    (`--items=docs`, one file too) — one transaction per item, with the loop, the
+    failure routes, the counters, the questions and the summary decided in code
+    and kept in a state directory (`SWEEP_DIR_PREFIX`) under the system temp
+    dir. Each call composes the verbs above inside one process and returns ONE
+    action as JSON (`dispatch` a subagent, `ask` a question, `done`, `stopped`);
+    the verb itself never starts a subagent. Like `apply-finish` they open no
+    transaction primitive of their own, so they are outside plan R-f's budget of
+    four transaction verbs. Stage replies are saved by the plugin's PostToolUse
+    hook (`hooks/wiki_sweep_capture.py`) to the path the code registered.
+
 Sidecar `.llmwiki.txn` (JSON, beside `.llmwiki.lock`):
   {journal_dir, origin, doc_type, max_count, max_bytes,
    apply_fanout_k, fe_hash, pid, lock_token, pending_ledger_entries, refile}
@@ -432,6 +446,8 @@ INGEST_VERBS = (
     "session-plan",
     "project-batch",
     "project-batch-cleanup",
+    "sweep-start",
+    "sweep-next",
 )
 
 # begin's accepted --flags (DEC-a: strict parse for begin and session-plan; the
@@ -1932,7 +1948,7 @@ def _sids_in_project_dir(project_dir: Path) -> list[str]:
     return sids
 
 
-def _order_sids_by_started_ts(sids: list[str]) -> list[str]:
+def _order_sids_by_started_ts(sids: list[str], *, narrow: bool = False) -> list[str]:
     """Order sids by each session's earliest record ts ASCENDING (F2-B).
 
     The sort key is `cc_session.started` (= min(ts) over the session's records)
@@ -1942,9 +1958,20 @@ def _order_sids_by_started_ts(sids: list[str]) -> list[str]:
     (e.g. a log DuckDB could not parse) sorts LAST but is still returned (never
     dropped) so the plan stays complete; ties fall back to the sid string for a
     deterministic order.
+
+    `narrow` (internal, set by `sweep-start`): read only the project dirs that
+    hold a `<sid>.jsonl` of `sids` (`cc_paths.session_project_dirs`) instead of
+    every session log; no such dir -> every sid sorts last, by sid string.
     """
     if not sids:
         return []
+    views_sql = None
+    if narrow:
+        project_dirs = cc_paths.session_project_dirs(sids)
+        if not project_dirs:
+            return sorted(sids)
+        views_sql = cc_paths.read_cc_views_sql_for_dirs(
+            cc_log_project._VIEWS_SQL, project_dirs)
     try:
         import duckdb
     except ImportError as exc:  # pragma: no cover - declared in the PEP723 header
@@ -1955,7 +1982,8 @@ def _order_sids_by_started_ts(sids: list[str]) -> list[str]:
         # cc-log DuckDB schema — cc_log_project._VIEWS_SQL points at cc_views.sql).
         # Loaded through cc_paths so the base glob covers the same universes the
         # dir lookups above do (`$CLAUDE_CONFIG_DIR` union `~/.claude`).
-        con.execute(cc_paths.read_cc_views_sql(cc_log_project._VIEWS_SQL))
+        con.execute(views_sql if views_sql is not None
+                    else cc_paths.read_cc_views_sql(cc_log_project._VIEWS_SQL))
         placeholders = ",".join("?" for _ in sids)
         rows = con.execute(
             f"SELECT session_id, started FROM cc_session "
@@ -2006,7 +2034,7 @@ def _pi_walk_ts_by_sid() -> "dict[str, str]":
     return ts_by_sid
 
 
-def _order_sids(sids, kind: str) -> list[str]:
+def _order_sids(sids, kind: str, *, narrow: bool = False) -> list[str]:
     """Dispatch session ordering by kind (design C, change point 9).
 
     `auto`/`fe_b_prime` (cc): `sids` is a bare sid list; delegates UNCHANGED to
@@ -2022,13 +2050,16 @@ def _order_sids(sids, kind: str) -> list[str]:
     """
     if kind == ORIGIN_FE_PI_LOG:
         return [sid for _ts, sid in sorted(sids, key=lambda pair: (pair[0], pair[1]))]
+    if narrow:
+        return _order_sids_by_started_ts(sids, narrow=True)
     return _order_sids_by_started_ts(sids)
 
 
 def session_plan(wiki_root: str, *, pj: "str | None" = None,
                  kind: str = "auto", sid: "str | None" = None,
                  workspace: bool = False,
-                 scope: "str | None" = None) -> dict:
+                 scope: "str | None" = None,
+                 _narrow_scan: bool = False) -> dict:
     """Resolve the Path B session-id SET, ordered by session-start ts ascending.
 
     Read-only (no lock / checkpoint / write / transaction). Ownership is NOT
@@ -2102,6 +2133,9 @@ def session_plan(wiki_root: str, *, pj: "str | None" = None,
              present in taskflow state but with no discoverable pi session file
              (only possible on the `fe_pi_log` pj-path); it is 0 on every other path.
     `write_mode` is the wiki/default read-time value, not a reservation for begin.
+    `_narrow_scan` (internal; the CLI never sets it, `sweep-start` does) narrows
+    the cc start-ts ordering to the project dirs holding the planned sids'
+    `<sid>.jsonl` (see `_order_sids_by_started_ts`).
     Missing/empty config uses the default; unknown non-empty values are preserved
     like begin. Schema read/decoding failures raise DriverOpError before any write.
     """
@@ -2225,7 +2259,7 @@ def session_plan(wiki_root: str, *, pj: "str | None" = None,
                 f"session-plan matched zero sessions in CC project dir "
                 f"{project_dir} (resolved via {source})")
 
-    ordered = _order_sids(sids, origin)
+    ordered = _order_sids(sids, origin, narrow=_narrow_scan)
     return {"sids": ordered, "scope": scope_out, "pattern": pattern,
             "filtered_out": 0, "write_mode": write_mode}
 
@@ -2267,8 +2301,14 @@ _STAGE1_DIR_PREFIX = "llmwiki-stage1-"
 # lock-free (R-f), so age is the only safe liveness signal available here.
 _BATCH_STALE_PRUNE_SECONDS = 24 * 60 * 60
 
+# One directory per sweep (`sweep-start` / `sweep-next`) holds every temp file of
+# that sweep: its state, the projected turn files, each item's Stage1 blob,
+# catalog and manifests, and the capture registrations.
+SWEEP_DIR_PREFIX = "llmwiki-sweep-"
+
 # Every driver-created temp dir prefix the backstop prune is responsible for.
-_PRUNABLE_TEMP_PREFIXES = (_BATCH_TURNS_PREFIX, _STAGE1_DIR_PREFIX)
+_PRUNABLE_TEMP_PREFIXES = (_BATCH_TURNS_PREFIX, _STAGE1_DIR_PREFIX,
+                           SWEEP_DIR_PREFIX)
 
 
 def _prune_stale_batch_dirs(now: "float | None" = None,
@@ -2313,7 +2353,9 @@ def _prune_stale_batch_dirs(now: "float | None" = None,
 
 
 def project_batch(wiki_root: str, sids: "list[str]", *,
-                  kind: str = "auto") -> dict:
+                  kind: str = "auto",
+                  _dest_dir: "Path | None" = None,
+                  _narrow_scan: bool = False) -> dict:
     """Extract turns for ALL sids in one scan; write per-sid JSON; return the map.
 
     Read-only (no lock / checkpoint / write to the wiki / transaction). The turn
@@ -2325,6 +2367,11 @@ def project_batch(wiki_root: str, sids: "list[str]", *,
     "auto->fe_b_prime 既定"). Dispatches to
     `_PROJECTOR_BY_ORIGIN[resolved].extract_turns_batch` — cc_log_project for
     `fe_b_prime`, pi_log_project for `fe_pi_log` (same call shape, table B).
+
+    `_narrow_scan` (internal; the CLI never sets it, `sweep-start` does): for
+    `fe_b_prime` the scan reads only the project dirs holding a `<sid>.jsonl`
+    of the given sids instead of every session log (so it fits one 600 s Bash
+    call on a large corpus). It does not apply to `fe_pi_log`.
 
     Output: {out_dir: <temp dir>, turns: {sid: <per-sid turn-json path>},
              scanned: <sid count>, turns_total: <extracted turns, all sids>}.
@@ -2353,9 +2400,16 @@ def project_batch(wiki_root: str, sids: "list[str]", *,
     # One scan for all sids (the expensive half; R1). ledger is the hash single
     # source of truth — the extracted turns carry their F5 hash so begin's
     # project_from_turns agrees on the dedup/ledger key without re-hashing.
-    extracted = projector.extract_turns_batch(sids, ledger=ledger)
+    if _narrow_scan and origin == ORIGIN_FE_B_PRIME:
+        extracted = projector.extract_turns_batch(sids, ledger=ledger, narrow=True)
+    else:
+        extracted = projector.extract_turns_batch(sids, ledger=ledger)
 
-    out_dir = Path(tempfile.mkdtemp(prefix=_BATCH_TURNS_PREFIX))
+    if _dest_dir is not None:
+        out_dir = Path(_dest_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path(tempfile.mkdtemp(prefix=_BATCH_TURNS_PREFIX))
     turns_map: dict[str, str] = {}
     turns_total = 0
     for sid in sids:
@@ -2484,6 +2538,12 @@ def main(argv: "list[str] | None" = None) -> int:
     if verb == "apply-finish":
         from llmwiki.ingest.apply_finish import run_apply_finish_cli
         return run_apply_finish_cli(rest)
+    # S1 compound verbs: like `apply-finish` they own their argv parsing and a
+    # richer stdout/stderr/exit contract, and compose the verbs above inside one
+    # process. Imported lazily: `sweep` imports this module at its top.
+    if verb in ("sweep-start", "sweep-next"):
+        from llmwiki.ingest.sweep import run_sweep_cli
+        return run_sweep_cli(verb, rest)
     pos, opts = _parse_opts(rest)
     try:
         if verb == "begin":

@@ -45,12 +45,12 @@ def test_unknown_first_token_is_usage_no_hint(capsys):
     assert "usage: llmwiki-ingest ingest" in err
 
 
-def test_usage_banner_lists_all_nine_verbs(capsys):
+def test_usage_banner_lists_all_eleven_verbs(capsys):
     _SHIM.main([])
     err = capsys.readouterr().err
     for verb in drv.INGEST_VERBS:
         assert verb in err
-    assert len(drv.INGEST_VERBS) == 9
+    assert len(drv.INGEST_VERBS) == 11
 
 
 def test_ingest_group_passes_through(capsys, monkeypatch):

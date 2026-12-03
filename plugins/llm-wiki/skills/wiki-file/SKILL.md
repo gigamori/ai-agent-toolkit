@@ -515,21 +515,21 @@ Never `rm -rf` the directory yourself.
 
 ## Transaction-residue rule — stop and report
 
-This rule outranks everything else in this skill: the failure-continue handling, the `finish fail` path and the REJECT handling of `apply-finish`. It also outranks any recovery the driver's own message suggests, such as running `abort` or running `begin` again. "Item" below means whatever one transaction covers in this run: a file, a session, or the whole run.
+This rule outranks everything else in this skill: the failure-continue handling, the `finish fail` path, the REJECT handling of `apply-finish` and anything a `sweep-next` action says. It also outranks any recovery the driver's own message suggests, such as running `abort` or running `begin` again. "Item" below means whatever one transaction covers in this run: a file, a session, or the whole run.
 
 **Signals.** Any one of these is transaction residue, not the failure of one item:
 
-- (a) `begin` exits 2 and prints `.llmwiki.lock already held` or `stale-journal:` on stderr.
-- (b) A later driver verb for the same item (`plan-fanout`, `apply-finish` or `finish`) exits 2 and prints `no .llmwiki.txn sidecar`, `REFUSED no-journal` or `lock ownership mismatch` on stderr.
-- (c) `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/` remains in the wiki root while no new page was written, seen before this run's first `begin` or after an item's closing verb has returned.
+- (a) `begin`, `sweep-start` or `sweep-next` (which runs `begin`) exits 2 and prints `.llmwiki.lock already held` or `stale-journal:` on stderr, or `sweep-next` returns the action `stopped` for one of them.
+- (b) A later driver verb for the same item (`plan-fanout`, `apply-finish` or `finish`, or `sweep-next`, which runs them) exits 2 and prints `no .llmwiki.txn sidecar`, `REFUSED no-journal` or `lock ownership mismatch` on stderr, or `sweep-next` returns the action `stopped` for one of them.
+- (c) `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/` remains in the wiki root while no new page was written, seen before this run's first `begin` (or `sweep-start`) or after an item's closing verb has returned.
 
 **What a signal means.** (a) Another ingest is running against this wiki root, or an earlier run was interrupted. (b) This item's transaction was closed outside this run, or another ingest holds the lock. (c) An interrupted run left residue, or an ingest is running. In every case you cannot tell whether the residue is yours.
 
 **What you do.**
 
-- Do NOT run `ingest abort`, do NOT call `finish fail`, and do NOT retry `begin`.
+- Do NOT run `ingest abort`, do NOT call `finish fail`, and do NOT retry `begin` or start the sweep again.
 - Do NOT delete or move `.llmwiki.lock`, `.llmwiki.txn` or `.llmwiki.txn.d/`.
-- Stop the whole run. If you are processing several items, do not start the next one.
+- Stop the whole run. If you are processing several items, do not start the next one. A `stopped` action means the code has already stopped the sweep and removed its temporary directory: show its `report`, which holds the results so far, the number of items left untouched and the reason.
 - Report the wiki root, the stderr line(s) that triggered the stop, and the results so far.
 - Before stopping, do only the exit handling that leaves the wiki root untouched, and only if this skill has it: write the run summary (the counts so far, the number of items left untouched, and this signal as the reason for stopping) and remove temporary directories.
 

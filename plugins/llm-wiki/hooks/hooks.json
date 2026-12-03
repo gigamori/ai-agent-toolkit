@@ -30,6 +30,15 @@
             "command": "uv run --script ${CLAUDE_PLUGIN_ROOT}/hooks/wiki_note_offer.py || true"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --script ${CLAUDE_PLUGIN_ROOT}/hooks/wiki_sweep_capture.py || true"
+          }
+        ]
       }
     ]
   }

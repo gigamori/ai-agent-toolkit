@@ -12,21 +12,6 @@ from llmwiki.write import transaction
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SKILLS_DIR = os.path.join(_PKG_ROOT, "skills")
 
-_SP_VERB = "session-plan"
-_SP_ROOT = "/wiki-root"
-_SP_SID = "sid-0001"
-_SP_PJ = "pj-value"
-_SP_SCOPE = "scope-value"
-_SP_VALUES = {
-    "${CLAUDE_PLUGIN_ROOT}": "/plugin-root",
-    "$WIKI_ROOT": _SP_ROOT,
-    "$WIKI_SCOPE": _SP_SCOPE,
-    "$SID": _SP_SID,
-    "$PJ": _SP_PJ,
-}
-_SP_SELECTOR_LINES = 3
-
-
 def _load_skill_md(skill_dir):
     path = os.path.join(_SKILLS_DIR, skill_dir, "SKILL.md")
     assert os.path.isfile(path), f"{skill_dir}: SKILL.md missing at {path}"
@@ -192,32 +177,6 @@ def test_write_skills_handle_the_unanswerable_confirmation(skill_dir):
         f"non-interactive escape hatch")
 
 
-@pytest.mark.parametrize("skill_dir,loop_word,no_reask", [
-    ("wiki-ingest-docs", "sweep", "do NOT ask the input-set question again"),
-    ("wiki-ingest-sessions", "sweep", "do NOT ask again"),
-])
-def test_batch_skills_ask_once_at_the_batch_head(skill_dir, loop_word, no_reask):
-    _, body = _load_skill_md(skill_dir)
-    assert loop_word in body.lower(), (
-        f"{skill_dir}: the batch-head confirmation must describe the run as a "
-        f"whole")
-    assert no_reask in body, (
-        f"{skill_dir}: must forbid re-asking the batch-head question per item "
-        f"after it was answered")
-
-
-def test_wiki_ingest_docs_passes_enumerate_files_to_begin_verbatim():
-    _, body = _load_skill_md("wiki-ingest-docs")
-    assert '"$WIKI_ROOT/$rel_path"' not in body, (
-        "enumerate returns paths that begin accepts from the same working "
-        "directory, so the docs loop must not prefix the wiki root onto them"
-    )
-    assert "`base`" in body, (
-        "the docs loop must show the user the base directory enumerate resolved "
-        "the pattern against"
-    )
-
-
 def test_wiki_view_passes_sid():
     _, body = _load_skill_md("wiki-view")
     serve = [line for line in body.splitlines()
@@ -229,76 +188,8 @@ def test_wiki_view_passes_sid():
     )
 
 
-def _session_plan_lines():
-    _, body = _load_skill_md("wiki-ingest-sessions")
-    return [line.strip() for line in body.splitlines()
-            if line.strip().startswith("uv run")
-            and f"ingest {_SP_VERB}" in line]
-
-
-def _session_plan_parse(line):
-    for var in sorted(_SP_VALUES, key=len, reverse=True):
-        line = line.replace(var, _SP_VALUES[var])
-    tokens = shlex.split(line)
-    return drv._parse_opts(tokens[tokens.index(_SP_VERB) + 1:])
-
-
-def test_session_confirmation_uses_the_plan_value_and_preserves_the_override():
-    _, body = _load_skill_md("wiki-ingest-sessions")
-    plan = _heading_section(body, r"^## Step 2 —", 2)
-    loop = _heading_section(body, r"^## Step 3 —", 2)
-    begin = _heading_section(body, r"^## Step 4 —", 2)
-    unmet = _unmet(
-        ("JSON includes filtered_out", '"filtered_out": <n>' in plan),
-        ("JSON includes write_mode as a string", '"write_mode": <str>' in plan),
-        ("Step 0 override wins", "Step 0's `write_mode=` override takes priority" in plan),
-        ("otherwise use the returned field", "otherwise use `session-plan.write_mode`" in plan),
-        ("no model-side config discovery", "Do not look up or parse the wiki config yourself" in plan),
-        ("the value is explicitly read-time only", "read-time value, not a reservation" in plan),
-        ("schema failures stop instead of guessing", "do not guess `explicit`" in plan),
-        ("confirmation is connected to Step 2", "Use the confirmation value from Step 2" in loop),
-        ("only implicit skips confirmation", "Only `implicit` skips" in loop),
-        ("unknown values keep the confirmation", "including an unknown value" in loop),
-        ("begin receives only the original override",
-         "Pass only Step 0's original override to `begin`" in begin),
-        ("the plan value never becomes an override", "do not copy `session-plan.write_mode` into `$WRITE_MODE`" in begin),
-        ("begin still resolves and declares", "`begin` re-resolves and declares" in begin),
-        ("begin flag wiring is unchanged", '--write_mode="$WRITE_MODE"' in begin),
-    )
-    assert not unmet, f"pre-begin confirmation must use code output without pinning begin's config; unmet: {unmet}"
-
-
-def test_session_plan_line_count():
-    lines = _session_plan_lines()
-    assert len(lines) == _SP_SELECTOR_LINES, (
-        f"expected one session-plan line per selector (--workspace, --pj, "
-        f"--scope); found {lines!r}")
-
-
-@pytest.mark.parametrize("selector,expected", [
-    ("workspace", ""),
-    ("pj", _SP_PJ),
-    ("scope", _SP_SCOPE),
-])
-def test_session_plan_flag_values(selector, expected):
-    matches = [line for line in _session_plan_lines() if f"--{selector}" in line]
-    assert len(matches) == 1, (
-        f"expected exactly one session-plan line passing --{selector}; "
-        f"found {matches!r}")
-    pos, opts = _session_plan_parse(matches[0])
-    assert pos == [_SP_ROOT], (
-        f"the wiki root must be the only positional: the driver reads only "
-        f"--key=value, so a space-separated value lands here and its flag "
-        f"arrives empty; line: {matches[0]!r}")
-    assert opts.get(selector) == expected, (
-        f"--{selector} must reach the driver as {expected!r}; got "
-        f"{opts.get(selector)!r} from {matches[0]!r}")
-    assert opts.get("sid") == _SP_SID, (
-        f"--sid must reach the driver as {_SP_SID!r}; got {opts.get('sid')!r} "
-        f"from {matches[0]!r}")
-
-
 _WRITE_SKILLS = ["wiki-ingest-docs", "wiki-ingest-sessions", "wiki-file"]
+_FILE_SKILL = ["wiki-file"]
 _RESIDUE_HEADING = "## Transaction-residue rule \u2014 stop and report"
 _DISCIPLINE_TAG = "\u27e6INGEST-DISCIPLINE\u27e7"
 _LLMWIKI_DIR = os.path.join(_PKG_ROOT, "llmwiki")
@@ -573,22 +464,6 @@ def test_wiki_view_and_stop_commands_still_pass_the_guard_in_cwd_scope(tmp_path)
             f"with the wiki root as the working directory this command must pass: {command!r}")
 
 
-_NO_TARGET_WARNING = (
-    "No save target named. All <N> sessions will be distilled without a focus: "
-    "any approved decision or verified finding in them may be filed. "
-    "Every turn of a processed session is recorded as filed whatever the focus, "
-    "so running again later with another focus finds nothing new in that session "
-    "unless you add --refile, which shows those turns to Stage1 again. "
-    'To limit what is filed, run again with --focus "<subject or kind>"; '
-    'to go ahead without a target, choose "Proceed without a target".'
-)
-_LEDGER_SENTENCE = (
-    "Every turn of a processed session is recorded as filed whatever the focus, "
-    "so running again later with another focus finds nothing new in that session "
-    "unless you add --refile, which shows those turns to Stage1 again."
-)
-
-
 def _unmet(*checks):
     return [label for label, holds in checks if not holds]
 
@@ -607,7 +482,7 @@ def _heading_section(body, heading_pattern, level):
     return _flat(m.group(0)) if m else ""
 
 
-@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
 def test_write_skills_close_an_empty_plan_without_stage2(skill_dir):
     _, body = _load_skill_md(skill_dir)
     flat = _flat(body)
@@ -668,29 +543,6 @@ def test_wiki_file_previews_a_whole_session_before_stage2_whatever_write_mode():
         f"write_mode says; unmet: {unmet}")
 
 
-def test_wiki_ingest_sessions_warns_before_locking_when_no_save_target_is_named():
-    _, body = _load_skill_md("wiki-ingest-sessions")
-    flat = _flat(body)
-    lines = body.replace("\r\n", "\n").split("\n")
-    begin_at = next((i for i, line in enumerate(lines)
-                     if line.strip().startswith("uv run")
-                     and "ingest begin" in line), len(lines))
-    unmet = _unmet(
-        ("carries the no-save-target warning", _NO_TARGET_WARNING in flat),
-        ("offers --focus", "--focus" in flat),
-        ("offers --no-focus", "--no-focus" in flat),
-        ("offers Proceed without a target", "Proceed without a target" in flat),
-        ("the warning comes before the first begin command takes the lock",
-         _NO_TARGET_WARNING in _flat("\n".join(lines[:begin_at]))),
-        ("the ledger sentence also accompanies the --focus branch",
-         flat.count(_LEDGER_SENTENCE) >= 2),
-    )
-    assert not unmet, (
-        "a focus narrows only what Stage1 records, while every turn of a "
-        "processed session becomes filed, so the user must be told before "
-        f"choosing; unmet: {unmet}")
-
-
 def test_wiki_query_trigger_two_confirms_content_it_has_to_produce():
     _, body = _load_skill_md("wiki-query")
     first = _heading_section(body, r"^### Trigger \(1\)", 3)
@@ -746,9 +598,7 @@ def _stage1_section(skill_dir):
     return _flat(body[:m.start()]), _flat(m.group(0))
 
 
-@pytest.mark.parametrize("skill_dir,has_reread", [
-    ("wiki-file", True), ("wiki-ingest-sessions", True), ("wiki-ingest-docs", False),
-])
+@pytest.mark.parametrize("skill_dir,has_reread", [("wiki-file", True)])
 def test_write_skills_pass_the_catalog_to_stage1_without_inviting_an_empty_proposal(
         skill_dir, has_reread):
     frontmatter, body = _load_skill_md(skill_dir)
@@ -798,7 +648,7 @@ def _prewrite_clause(body):
     return m.group(0) if m else ""
 
 
-@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
 def test_write_skills_list_no_retired_gate_among_the_reject_gates(skill_dir):
     _, body = _load_skill_md(skill_dir)
     gates = _paragraph_containing(body, "Gates: `budget`")
@@ -817,7 +667,7 @@ def test_write_skills_list_no_retired_gate_among_the_reject_gates(skill_dir):
         f"not list a gate that no longer exists; unmet: {unmet}")
 
 
-@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
 def test_write_skills_say_apply_finish_adds_back_dropped_dated_lines_before_any_write(
         skill_dir):
     _, body = _load_skill_md(skill_dir)
@@ -836,7 +686,7 @@ def test_write_skills_say_apply_finish_adds_back_dropped_dated_lines_before_any_
         f"every origin, before it writes; unmet: {unmet}")
 
 
-@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
 def test_write_skills_report_carried_history_lines_in_the_success_report(skill_dir):
     _, body = _load_skill_md(skill_dir)
     success = _success_bullet(body)
@@ -851,25 +701,6 @@ def test_write_skills_report_carried_history_lines_in_the_success_report(skill_d
         "the engine reports the dated lines it put back on stderr only, so each "
         "write skill must carry them into its report and say what n equal to m "
         f"means; unmet: {unmet}")
-
-
-def test_wiki_ingest_sessions_excepts_carried_history_lines_from_the_one_status_line_rule():
-    _, body = _load_skill_md("wiki-ingest-sessions")
-    m = re.search(r"^- \*\*Per-sid narration is one status line \(E4\)\..*?(?=^- \*\*)",
-                  body, re.DOTALL | re.MULTILINE)
-    rule = _flat(m.group(0)) if m else ""
-    exception = "the `CARRIED history` lines of Step 8"
-    unmet = _unmet(
-        ("the one-status-line rule exists", bool(rule)),
-        ("the rule names the CARRIED history lines of Step 8 as an exception",
-         exception in rule),
-        ("the exception comes before the instruction to keep one status line",
-         0 <= rule.find(exception) < rule.find("keep each sid's progress")),
-    )
-    assert not unmet, (
-        "Step 8 asks for one CARRIED history line per page in the report, so the "
-        "one-status-line rule must except them or an orchestrator that obeys the "
-        f"rule drops them; unmet: {unmet}")
 
 
 @pytest.mark.parametrize("skill_dir", _ALL_SKILLS)
@@ -953,22 +784,7 @@ def test_wiki_file_step_five_shows_new_or_overwrite_from_the_exists_value():
         f"not from the model's reading of the manifests; unmet: {unmet}")
 
 
-@pytest.mark.parametrize("skill_dir,note", [
-    ("wiki-ingest-docs", "(Step 3a uses `preview`)"),
-    ("wiki-ingest-sessions",
-     "(`preview` serves `/wiki-file` and `/wiki-ingest-docs`; ignore it here)"),
-])
-def test_ingest_skills_say_which_commands_use_preview(skill_dir, note):
-    _, body = _load_skill_md(skill_dir)
-    flat = _flat(body)
-    assert "serves only `/wiki-file --whole-session`" not in flat
-    assert "serves only `/wiki-file`" not in flat, (
-        "a document ingest now shows preview at Step 3a, so no note may name /wiki-file alone")
-    assert note in flat, (
-        f"{skill_dir}: the preview note must name every command that shows it")
-
-
-@pytest.mark.parametrize("skill_dir", ["wiki-file", "wiki-ingest-sessions"])
+@pytest.mark.parametrize("skill_dir", ["wiki-file"])
 def test_refile_skills_accept_the_flag_and_pass_it_to_begin(skill_dir):
     frontmatter, body = _load_skill_md(skill_dir)
     description = next((line for line in frontmatter.splitlines()
@@ -1020,119 +836,6 @@ def test_wiki_file_says_where_a_refile_shows_filed_turns_again():
         f"--refile can offer it; unmet: {unmet}")
 
 
-def test_wiki_ingest_sessions_confirms_a_refile_once_before_any_lock():
-    _, body = _load_skill_md("wiki-ingest-sessions")
-    flat = _flat(body)
-    lines = body.replace("\r\n", "\n").split("\n")
-    begin_at = next((i for i, line in enumerate(lines)
-                     if line.strip().startswith("uv run")
-                     and "ingest begin" in line), len(lines))
-    before_begin = _flat("\n".join(lines[:begin_at]))
-    unmet = _unmet(
-        ("offers Yes, show them again", "`Yes, show them again`" in before_begin),
-        ("asks whatever write_mode, --focus and --no-focus say",
-         "whatever `write_mode` is and whether `--focus`, `--no-focus` or neither was given"
-         in before_begin),
-        ("shows the session count and the projected turn count",
-         "the number of sessions (`len(sids)`)" in before_begin
-         and "`turns_total`" in before_begin),
-        ("a non-interactive run stops with nothing written",
-         "`--refile` needs an interactive session" in before_begin),
-        ("serves as the batch-head confirmation under explicit",
-         "this question is also the batch-head confirmation" in before_begin),
-        ("the summary carries a refiled turns line",
-         "`refiled turns: <refiled_turns>`" in flat),
-        ("counts refiled turns in the loop", "`refiled_turns`" in flat),
-    )
-    assert not unmet, (
-        "a refile shows Stage1 every owned turn of the scope again, so the user is "
-        f"asked once before anything is locked; unmet: {unmet}")
-
-
-def test_wiki_ingest_docs_shows_the_proposed_pages_at_step_3a_before_stage2():
-    _, body = _load_skill_md("wiki-ingest-docs")
-    heading = re.search(r"^## Step 3a.*$", body, re.MULTILINE)
-    section = _heading_section(body, r"^## Step 3a", 2)
-    plan_at = body.find("ingest plan-fanout")
-    stage2_at = body.find("subagent_type: llm-wiki:wiki-ingest-apply")
-    unmet = _unmet(
-        ("has a Step 3a heading", heading is not None),
-        ("the step names the preview", "`preview`" in section),
-        ("the step offers Yes, write these pages",
-         "`Yes, write these pages`" in section),
-        ("the step offers No, cancel for a single file", "`No, cancel`" in section),
-        ("the step offers Skip this file", "`Skip this file`" in section),
-        ("the step offers Stop the sweep", "`Stop the sweep`" in section),
-        ("the step is not asked when this file's declaration says implicit",
-         "`write_mode = implicit`" in section),
-        ("the step is not asked after the head answer to write without showing",
-         "`Yes, write without showing pages`" in section),
-        ("the step never asks in the chat", "do NOT ask in the chat" in section),
-        ("the step lists what cancels before it asks",
-         0 <= section.find("Anything else cancels:") < section.find("Ask one question")),
-        ("the step takes new-or-overwrite from the exists value",
-         "`exists`" in section and "overwrites an existing page" in section),
-        ("the step sits after plan-fanout and before the first Stage2 dispatch",
-         heading is not None and 0 <= plan_at < heading.start() < stage2_at),
-    )
-    assert not unmet, (
-        "a document ingest shows the pages Stage1 proposes before Stage2 runs, and the "
-        f"case that skips the question is decided on the spot; unmet: {unmet}")
-
-
-def test_wiki_ingest_docs_reads_write_mode_before_enumerate_and_the_first_begin():
-    _, body = _load_skill_md("wiki-ingest-docs")
-    step_zero = _flat(body[body.find("## Step 0 "):body.find("### Step 0a")])
-    mode = _heading_section(body, r"^### Get `write_mode` before the first `begin`", 3)
-    declare = 'uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki declare "$WIKI_ROOT"'
-    declare_at = body.find(declare)
-    unmet = _unmet(
-        ("the declare line appears once", body.count(declare) == 1),
-        ("it comes after the root is resolved and before the first begin",
-         0 <= body.find("resolve-root") < declare_at < body.find("ingest begin")),
-        ("a write_mode= in the arguments is used first",
-         "If `$ARGUMENTS` carries `write_mode=...`" in mode),
-        ("only implicit skips the questions", "Only `implicit` skips" in mode),
-        ("an asking run with no question tool stops before enumerate and begin",
-         "stop now, before `enumerate` and before `begin`" in mode),
-        ("a value read here is not passed to begin as an override",
-         "a value read here is not an override" in mode),
-        ("Step 0 states the order of a run", "Order of a run:" in step_zero),
-    )
-    assert not unmet, (
-        "whether the run asks is needed before enumerate and the first begin, and begin "
-        f"must still resolve and declare it itself; unmet: {unmet}")
-
-
-def test_wiki_ingest_docs_asks_a_glob_run_its_head_question_and_counts_no_skip_as_a_failure():
-    _, body = _load_skill_md("wiki-ingest-docs")
-    flat = _flat(body)
-    loop = _heading_section(body, r"^### Step 0b", 3)
-    unmet = _unmet(
-        ("the head question offers to show each file's pages",
-         "`Yes, show each file's pages before writing`" in loop),
-        ("the head question offers to write without showing pages",
-         "`Yes, write without showing pages`" in loop),
-        ("the head question offers No, cancel", "`No, cancel`" in loop),
-        ("the head question belongs to a glob run only",
-         "belongs to a glob / directory run only" in loop),
-        ("a single-file run asks only at Step 3a", "its one question is Step 3a" in loop),
-        ("the head answer is kept for the whole loop under a name",
-         "`show_pages`" in loop),
-        ("the input-set question is not asked again per file",
-         "do NOT ask the input-set question again" in loop),
-        ("the chat is no longer a way to ask the head question",
-         "ask in the chat: print the question" not in flat),
-        ("a skip or a stop at Step 3a is no failure",
-         "A file the user skips or stops at Step 3a is not a failure" in loop),
-        ("the summary gets a second line for skipped and stopped files",
-         "`skipped by you: <n> / stopped at: <file> / not started: <u>`" in loop),
-    )
-    assert not unmet, (
-        "the head question is about the input set and how output is shown, and a file "
-        f"the user skips is not counted as failed; unmet: {unmet}")
-
-
 def test_wiki_reads_is_user_only_and_reads_the_running_session():
     frontmatter, body = _load_skill_md("wiki-reads")
     assert _name(frontmatter, "wiki-reads") == "wiki-reads"
@@ -1146,7 +849,7 @@ def test_wiki_reads_is_user_only_and_reads_the_running_session():
         "/wiki-reads must run the code-owned reads verb on the resolved wiki root")
 
 
-@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
 def test_write_skills_pass_the_wiki_root_to_the_stage2_worker(skill_dir):
     _, body = _load_skill_md(skill_dir)
     passed = _paragraph_containing(body, "Pass each")

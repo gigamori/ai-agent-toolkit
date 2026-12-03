@@ -172,6 +172,49 @@ def apply_cc_projects_glob(sql: str) -> str:
     return sql.replace(CC_PROJECTS_GLOB_ANCHOR, f"[{listed}]")
 
 
+def session_project_dirs(sids: "list[str]") -> list[Path]:
+    """The CC project dirs that hold a top-level `<sid>.jsonl` for any of `sids`.
+
+    One shallow listing per project dir under each root of `cc_projects_roots()`
+    (env universe first), never a walk of the session files. Result is sorted
+    within a root and deduped; an empty list means no sid has a session file.
+    A session's own file, its `<sid>/subagents/agent-*.jsonl` children and its
+    fork copies are read by globbing the returned dirs.
+    """
+    wanted = {f"{sid}.jsonl" for sid in sids}
+    found: list[Path] = []
+    for root in cc_projects_roots():
+        try:
+            children = sorted(p for p in root.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                names = set(os.listdir(child))
+            except OSError:
+                continue
+            if names & wanted and child not in found:
+                found.append(child)
+    return found
+
+
+def apply_project_dirs_glob(sql: str, project_dirs: "list[Path]") -> str:
+    """Point the views' base glob at `project_dirs` only (a DuckDB glob list).
+
+    Every dir must hold at least one `*.jsonl` (DuckDB aborts the whole view
+    stack on a glob that matches nothing), so the caller passes dirs from
+    `session_project_dirs`.
+    """
+    globs = [f"{_escape_glob_dir(d.as_posix())}/{_GLOB_TAIL}" for d in project_dirs]
+    listed = ", ".join("'" + g.replace("'", "''") + "'" for g in globs)
+    return sql.replace(CC_PROJECTS_GLOB_ANCHOR, f"[{listed}]")
+
+
+def read_cc_views_sql_for_dirs(path: Path, project_dirs: "list[Path]") -> str:
+    """Read a cc-views SQL file with its base glob narrowed to `project_dirs`."""
+    return apply_project_dirs_glob(path.read_text(encoding="utf-8"), project_dirs)
+
+
 def read_cc_views_sql(path: Path) -> str:
     """Read a cc-views SQL file and apply the glob injection (the loader path).
 

@@ -11,7 +11,7 @@ the read path (dep-free `llmwiki`) is never coupled to duckdb's native install
 `import llmwiki` resolves under path-import (no-install), then subordinates the
 existing `ingest_driver` verb-CLI verbatim:
 
-    ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup} ...
+    ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup|sweep-start|sweep-next} ...
 
 The first token after the program name is the literal `ingest` verb-group; the
 rest is the driver's own argv (begin <root> <source> ..., finish <root>

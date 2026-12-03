@@ -642,7 +642,8 @@ def _turn_to_dict(turn: _Turn, *, ledger) -> dict:
     }
 
 
-def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]":
+def extract_turns_batch(sids: "list[str]", *, ledger,
+                        narrow: bool = False) -> "dict[str, list[dict]]":
     """Project MANY sids out of the vendored views in ONE DuckDB scan (R1/F-H1).
 
     This is the EXPENSIVE half of the projector (the full ~/.claude/projects
@@ -655,6 +656,13 @@ def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]"
     Args:
         sids: the session ids to project (agent children fold in via shared sid).
         ledger: the llmwiki.ingest.ledger module (hash single source of truth).
+        narrow: False reads every session log under the CC projects roots.
+            True reads only the project dirs that hold a top-level
+            `<sid>.jsonl` for one of `sids` (`cc_paths.session_project_dirs`),
+            so the scan cost follows those dirs instead of the whole corpus. A
+            record of a sid that lives only in another project dir (a fork copy
+            kept elsewhere) is not read; sids with no session file map to an
+            empty list without any scan.
 
     Returns:
         {sid: [turn_dict, ...]} — each turn_dict is the JSON-safe hand-off shape
@@ -667,9 +675,16 @@ def extract_turns_batch(sids: "list[str]", *, ledger) -> "dict[str, list[dict]]"
     result: dict[str, list[dict]] = {sid: [] for sid in sids}
     if not sids:
         return result
+    views_sql = None
+    if narrow:
+        project_dirs = cc_paths.session_project_dirs(sids)
+        if not project_dirs:
+            return result
+        views_sql = cc_paths.read_cc_views_sql_for_dirs(_VIEWS_SQL, project_dirs)
     try:
         con = duckdb.connect()
-        con.execute(cc_paths.read_cc_views_sql(_VIEWS_SQL))
+        con.execute(views_sql if views_sql is not None
+                    else cc_paths.read_cc_views_sql(_VIEWS_SQL))
         placeholders = ",".join("?" for _ in sids)
         sql = (
             f"SELECT\n{_PROJECT_COLUMNS}\n"
