@@ -360,8 +360,10 @@ text, and nothing else** — a page manifest, a JSON array `[{"rel_path": ...,
 proposed-edits blob (or one cluster of it) — **never the raw untrusted source** (the
 quarantine seam, D17).
 
-Pass each worker: `$STAGE1_BLOB_PATH`, this cluster's `rel_path` list, and
-`origin: fe_b_prime` (→ derived tier). Save each returned manifest verbatim to
+Pass each worker: `$STAGE1_BLOB_PATH`, this cluster's `rel_path` list,
+`origin: fe_b_prime` (→ derived tier), and `$WIKI_ROOT`, so that it can Read the existing
+page at `<wiki root>/<rel_path>` for each `rel_path` of its cluster — only the pages of its
+own cluster, nothing else under the wiki root. Save each returned manifest verbatim to
 `manifest_paths[ordinal]` (the code-authored path from Step 3 — do not construct one).
 Collect the ordered list of manifest paths for Step 5. Apply nothing here.
 

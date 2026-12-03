@@ -162,8 +162,9 @@ no text before or after, must `json.loads` cleanly):
 - `edits` — one entry per touched page: `op` (`new`|`update`), `title` (the page's title),
   `summary` (one sentence on what the page records) and the proposed content/diff (prose is
   fine inside the JSON string). `title` and `summary` are required: on a whole-session
-  filing the orchestrator shows them for approval before Stage2, and Stage2 uses `title` as
-  the page title. This is what Stage2 authors from.
+  filing and on a document ingest (unless the user waived it) the orchestrator shows them
+  for approval before Stage2, and Stage2 uses `title` as the page title. This is what Stage2
+  authors from.
 - `contradictions` — existing pages your extraction makes stale (may be `[]`).
 - `doc_type` — the resolved type/profile (include any "profile candidate" note as text).
 

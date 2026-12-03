@@ -604,7 +604,7 @@ touched-page set from the blob's `touched` field; it also still accepts a bare
 `[rel_path, ...]` list or inline JSON). The driver reads K from the sidecar, persists
 the resulting cluster plan to the sidecar as `planned_clusters` (C2 basis), and prints
 `{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...], "preview":
-[...]}` (`preview` serves only `/wiki-file`; ignore it here), each
+[...]}` (`preview` serves `/wiki-file` and `/wiki-ingest-docs`; ignore it here), each
 cluster ≤ K (a ≤ K touched set yields a single cluster). `manifest_paths[i]` is the
 code-authored absolute path to save cluster `i`'s manifest to (Step 7) — one per ordinal,
 aligned to `clusters`. Always call it: the 0-based index of each cluster in the returned
@@ -629,10 +629,12 @@ source** (the quarantine seam, D17). You do not author page content yourself; th
 manifests are applied by the `apply-finish` verb you run in Step 8.
 
 Pass each apply-worker: the path `$STAGE1_BLOB_PATH` (Step 5) plus this cluster's
-`rel_path` list from `plan-fanout` (Step 6), and the `origin` from `begin`'s JSON
-(`fe_b_prime` → derived tier), instructing it to Read the JSON blob from that path (it
-holds `tools: Read` — no write tool added, E2), author each page from the blob's `edits`
-entries whose `rel_path` is in its cluster, and reply with the manifest JSON array only,
+`rel_path` list from `plan-fanout` (Step 6), the `origin` from `begin`'s JSON
+(`fe_b_prime` → derived tier), and `$WIKI_ROOT`, instructing it to Read the JSON blob from
+that path (it holds `tools: Read` — no write tool added, E2), to Read the existing page at
+`<wiki root>/<rel_path>` for each `rel_path` of its cluster — only the pages of its own
+cluster, nothing else under the wiki root — to author each page from the blob's `edits`
+entries whose `rel_path` is in its cluster, and to reply with the manifest JSON array only,
 restricted to its cluster's `rel_path`s.
 
 For each worker's returned manifest, in plan-fanout cluster order (ordinal 0 first),

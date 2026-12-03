@@ -394,3 +394,35 @@ def test_stage1_contract_sets_no_page_quota_and_carries_preview_fields():
     assert not unmet, (
         "a page-count target is read as a quota and pads a short input, and the "
         f"preview needs a title and summary per page; unmet: {unmet}")
+
+
+def test_stage2_reads_the_page_at_the_wiki_root_and_updates_it_whatever_the_op_says():
+    _, body = _load_agent_md("wiki-ingest-apply.md")
+    flat = _flat(body)
+    unmet = _unmet(
+        ("the list of what the orchestrator passes names the wiki root",
+         "and the wiki root" in flat),
+        ("it Reads the page at the wiki root for each path of its cluster",
+         "Read `<wiki root>/<rel_path>`" in flat),
+        ("an existing page is written as an update whatever op says",
+         "write the entry as an update of that page, whatever its `op` says" in flat),
+        ("it reads only its own cluster's paths",
+         "only your own cluster's paths" in flat),
+        ("op no longer tells new from update", "`op` tells new vs update" not in flat),
+        ("the read is no longer tied to op: update", "On `op: update`, Read" not in flat),
+        ("the dated-line sentence is kept",
+         "every line in it that starts with a date stays in the new page unchanged"
+         in flat),
+    )
+    assert not unmet, (
+        "a page that is already there is updated, not replaced, whatever Stage1 wrote "
+        f"in op; unmet: {unmet}")
+
+
+def test_stage1_says_title_and_summary_serve_a_document_ingest_approval_too():
+    _, body = _load_agent_md("wiki-ingest-extract.md")
+    flat = _flat(body)
+    assert ("on a whole-session filing and on a document ingest (unless the user waived "
+            "it) the orchestrator shows them for approval before Stage2") in flat, (
+        "title and summary are required because a document ingest shows them too, "
+        "not only a whole-session filing")

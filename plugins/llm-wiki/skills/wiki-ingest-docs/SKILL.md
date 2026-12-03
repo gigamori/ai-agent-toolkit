@@ -40,7 +40,8 @@ below is shared; they differ only in what they point it at.
 > lives on disk in the `.llmwiki.txn` sidecar — you NEVER thread the journal dir,
 > budget, lock handle, or fe-hash yourself; you pass the driver only the opaque
 > `<root>` (plus `<source>` to `begin`, the per-cluster manifests to `apply-finish`,
-> and — only on a pre-apply stage failure — a `fail` outcome to `finish`).
+> and — only on a pre-apply stage failure, or when the user does not approve the pages at
+> Step 3a — a `fail` outcome to `finish`).
 > Every byte still passes through `write_tool.WriteSession` inside the
 > `apply-finish` verb YOU run over the workers' returned manifests (the verb
 > journals each write); NEITHER LLM stage has a write tool — the Stage2
@@ -97,10 +98,14 @@ bare `docs` directory token is also handled there, and it resolves a relative to
 against the same base — the process CWD — so rule (c) and the driver agree.)
 
 - **Single file** → run the per-file ingest cycle in Steps 1–5 once on that token,
-  then report. (This is the unchanged classic flow.)
+  then report. (Its one question comes at Step 3a, not before `begin`.)
 - **Glob / directory** → go to Step 0a: call `enumerate`, then loop Steps 1–5 once per
   returned file (G-c: one transaction per file), with failure-continue and a final
   summary (Step 0b).
+
+Order of a run: resolve `WIKI_ROOT`, then `write_mode` (the two sections after Step 0b),
+then — for a glob / directory — `enumerate` and Step 0b's head question, then Steps 1–5 once
+per file.
 
 ### Step 0a — `enumerate`: expand the glob in the driver, not the shell
 
@@ -145,41 +150,47 @@ read-only: no lock, no checkpoint, no sidecar).
 
 ### Step 0b — loop per file (one independent transaction each) + summary
 
-**Before the first `begin`, take the batch-head confirmation (D5).** When `write_mode`
-resolved to `explicit`, a glob/dir run must not ask N times — one question covers the
-whole sweep. Ask ONCE here — one multiple-choice question with the choices
-`Yes, run the sweep` and `No, cancel` — listing the `base` directory and the enumerated
-`files` (and the `excluded` count).
+**Before the first `begin`, take the batch-head question (D5).** It belongs to a glob /
+directory run only. When `write_mode` is not `implicit` (the section "Get `write_mode`
+before the first `begin`" read it), a glob/dir run must not ask N times what goes in — one
+question covers the input set. Ask ONCE here — one multiple-choice question with the
+choices `Yes, show each file's pages before writing`, `Yes, write without showing pages`
+and `No, cancel` — listing the `base` directory and the enumerated `files` (and the
+`excluded` count). Both `Yes` choices approve the input set; they differ in what Step 3a does
+for each file: after the first, Step 3a asks per file; after the second, Step 3a is not
+asked. When `write_mode` is `implicit`, skip this question (Step 1 announces that per-apply
+confirmation is skipped): every file is written without Step 3a.
 
 If your environment gives you a tool for asking the user multiple-choice questions, ask
-with that tool. If it does not, ask in the chat: print the question and the choices, then
-end your turn.
+with that tool. (A run that would ask and has no such tool stopped before `enumerate`, at
+the section "Get `write_mode` before the first `begin`".)
 
-Proceed only on explicit approval: the user picks `Yes, run the sweep`, or a free-text
-answer to the question (or, when you asked in the chat, the user's next message) plainly
-approves this. Anything else cancels: `No, cancel`, an answer that does not plainly
-approve, an answer that adds conditions, the question closed without an answer, or the
-question tool failing. The answer applies to every file in the loop:
+Proceed only on explicit approval: the user picks one of the two `Yes` choices, or a
+free-text answer plainly approves one of them. Anything else cancels: `No, cancel`, an
+answer that does not plainly approve, an answer that adds conditions, the question closed
+without an answer, or the question tool failing. The answer applies to every file in the
+loop; keep it for the whole loop as `show_pages` (`yes` after the first `Yes`, `no` after
+the second):
 
-- **Approved** → run the loop; do NOT ask again per file.
+- **Approved** → run the loop; do NOT ask the input-set question again per file. Step 3a is
+  a different question, about one file's output, asked per file while `show_pages` is `yes`.
 - **Cancelled** → nothing was locked or written yet (`enumerate` is read-only), so simply
   stop and report. There is no transaction to roll back at this point.
 
-Per-file confirmation is deliberately NOT offered: the pages a given file produces are
-not known until its own Stage2 has run, so a per-file prompt would interrupt the sweep N
-times to show information the batch-head question cannot preview anyway. The gate here is
-over the INPUT SET; the write allowlist and the per-file transaction remain the gates over
-the output. Skip the question entirely when `write_mode` resolved to `implicit` (you
-already announced at Step 1 that per-apply confirmation is skipped).
+The head question is about the INPUT SET — which files go in — and, through its two `Yes`
+choices, about whether the sweep shows each file's output. The question about one file's
+OUTPUT is Step 3a. The write allowlist and the per-file transaction remain the gates over
+what is written.
 
-**A non-interactive run cannot answer this.** `claude -p` and other automated callers have
-no way to reply. Ask before anything is locked — as specified here — so a caller that
-cannot answer simply stops with nothing written. Do NOT guess an answer and do NOT proceed
-to write; report that the run needs an interactive session or a deliberate
-`write_mode=implicit` override.
+**A non-interactive run cannot answer a question.** `claude -p` and other automated
+callers have no way to reply. A run that would ask and has no tool for asking stops before
+`enumerate`, with nothing locked or written. A run that has a tool but gets no answer is
+cancelled at the head question (nothing locked) or rolled back at Step 3a (`finish fail`);
+nothing is written either way. Do NOT guess an answer and do NOT proceed to write; report
+that the run needs an interactive session or a deliberate `write_mode=implicit` override.
 
-**A single-file run (Step 0's single-file branch) takes the same confirmation**, asked
-once before its one `begin`.
+**A single-file run (Step 0's single-file branch) takes no head question**: its one question
+is Step 3a, asked after `plan-fanout` while its transaction is open.
 
 For each entry of `files`, run the full per-file cycle Steps 1–5 with that entry,
 unchanged, as `$SOURCE` — do not prefix `$WIKI_ROOT/`. `enumerate` resolved the pattern
@@ -197,9 +208,9 @@ thread no transaction state across files, and you do not wrap the loop in a sing
 spanning transaction. The loop is N independent driver transactions, one per file (G-c).
 
 Maintain four counters across the loop: `total` (= len(files)), `succeeded`, `failed`,
-`dedup_skipped`. A commit of 0 pages (Stage1 proposed none) counts as `succeeded`; there is
-no new counter, and the file's status says `0 pages (raw kept; re-ingesting identical
-content is a dedup no-op)`.
+`dedup_skipped`, and keep `show_pages` (the head answer) beside them. A commit of 0 pages
+(Stage1 proposed none) counts as `succeeded`; there is no new counter, and the file's
+status says `0 pages (raw kept; re-ingesting identical content is a dedup no-op)`.
 
 - A file whose `begin` reports `dedup_noop: true` (it also returns `auto_closed: true`)
   → the driver already closed that file's transaction (rolled back + released the lock);
@@ -212,7 +223,12 @@ content is a dedup no-op)`.
   where it failed (Step 5), except that a transaction-residue signal (see the section
   "Transaction-residue rule — stop and report") is not a failure of one file: it is not
   counted as `failed`, it gets no `finish fail`, the loop does not continue, and that
-  section governs. Otherwise: a `begin` error → `begin` already rolled back (replayed the
+  section governs. A file the user skips or stops at Step 3a is not a failure either: it is
+  not counted as `failed`, but it does get `finish fail` (Step 5), which rolls it back, and
+  it is noted for the summary (each skipped file, and the file at which the sweep was
+  stopped). `Skip this file` goes on to the next file; `Stop the sweep`, and any answer that
+  is not a plain approval, ends the loop, and the files after it are not started.
+  Otherwise: a `begin` error → `begin` already rolled back (replayed the
   checkpoint) and released the lock itself, so do not call `finish` — report its stderr
   only; a Stage1/Stage2 error, or a `plan-fanout` budget gate (a failure before apply)
   → call its own `finish fail` (Step 5); an `apply-finish` REJECT (a write gate or an
@@ -226,6 +242,12 @@ After the loop, always report the summary line verbatim:
 
 with `N=total`, `M=succeeded`, `K=failed`, `S=dedup_skipped` (and optionally the
 `excluded` count from `enumerate`). This summary is mandatory even if every file failed.
+
+When the user skipped a file or stopped the sweep at Step 3a, add one line after it, with
+only the parts that apply: `skipped by you: <n> / stopped at: <file> / not started: <u>` —
+`n` is the number of files skipped, `file` the file at which the sweep was stopped, `u` the
+files after it that were never started. Those files are in none of M, K or S:
+N = M + K + S + n + (1 if the sweep was stopped) + u.
 
 The Steps 1–5 below define one per-file cycle. In the single-file case you run them once;
 in the glob/dir case you run them once per enumerated file. They are identical either way
@@ -261,6 +283,26 @@ report that this skill requires an active wiki (pass `--root <path>` or run
 from a wiki root) and STOP. Before acting, show the user the resolved root and
 scope (e.g. `active wiki: <root> (scope: pj|workspace|cwd|child|prompt)`). The driver
 still enforces the marker and errors with "not a wiki root" if absent.
+
+### Get `write_mode` before the first `begin`
+
+Whether this run asks the user is decided by `write_mode`, and the run needs the value
+before `enumerate` (a glob / directory) or before its one `begin` (a single file). If
+`$ARGUMENTS` carries `write_mode=...`, use that value. Otherwise run the driver's read-only
+`declare` verb and read the value from its one line, `[wiki] write_mode = <value> (<source>)`:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki declare "$WIKI_ROOT"
+```
+
+If it prints `NOT-A-WIKI` (exit 2), stop; nothing was locked. Only `implicit` skips every
+question of this run (the head question and Step 3a); `explicit`, or a value you do not
+recognise, asks. When the run asks and your environment gives you no tool for asking the
+user multiple-choice questions, stop now, before `enumerate` and before `begin`: report that
+this run needs an interactive session or a deliberate `write_mode=implicit`; nothing is
+locked and nothing is written. Do not ask in the chat instead: Step 3a asks while the
+transaction is open, so no question of this run is asked there. Pass `begin` only the
+`write_mode=` that `$ARGUMENTS` carried; a value read here is not an override.
 
 ## Step 1 — `begin`: open the transaction, normalize, declare (one driver call)
 
@@ -409,7 +451,7 @@ touched-page set from the blob's `touched` field; it also still accepts a bare
 `[rel_path, ...]` list or inline JSON). The driver reads K from the sidecar, persists
 the resulting cluster plan to the sidecar as `planned_clusters` (C2 basis), and prints
 `{"clusters": [[rel_path, ...], ...], "manifest_paths": [<absolute path>, ...], "preview":
-[...]}` (`preview` serves only `/wiki-file`; ignore it here), each
+[...]}` (Step 3a uses `preview`), each
 cluster ≤ K (a ≤ K touched set yields a single cluster). `manifest_paths[i]` is the
 code-authored absolute path to save cluster `i`'s manifest to (Step 4) — one per ordinal,
 aligned to `clusters`. Always call it: the 0-based index of each cluster in the returned
@@ -419,7 +461,52 @@ manifests to `apply-finish` is the ordinal — so keep the workers and manifests
 cluster order.
 
 **An empty plan.** If `plan-fanout` returns `"clusters": []`, Stage1 proposed no page for
-this file. Dispatch no Stage2 worker (skip Step 4) and go to Step 5 with no manifest.
+this file. Dispatch no Stage2 worker (skip Step 4); once Step 3a is through, go to Step 5
+with no manifest.
+
+## Step 3a — Show the proposed pages, before Stage2
+
+After `plan-fanout` and before the first Stage2 dispatch, show the pages Stage1 proposes and
+get the user's approval before Stage2 runs. The transaction is open while you ask: this
+file's lock is held until the answer is in and the closing verb has run.
+
+**Whether to ask — decide it here, from what you hold now.** Do NOT ask, and go on to Step 4
+(or to Step 5 when `clusters` is `[]`), when this file's `begin` declaration says
+`write_mode = implicit`, or when this is a glob / directory run and the head answer was
+`Yes, write without showing pages`. In every other case, ask.
+
+Show one line per element of `preview`: whether the page is NEW or overwrites an existing
+page (`exists`, which the code decides from the file system, never from Stage1's `op`), its
+`rel_path`, its title and its summary; show `(none)` for an empty title or summary. Do not
+write "UPDATE". In a glob / directory run, begin with `file i of N` and the file's path. If
+`preview` is empty, say instead that no page was proposed: if the user approves, the file is
+committed with 0 pages, its raw is kept, and re-ingesting the same content is a dedup no-op;
+if the user cancels (in a glob run: skips), the raw is rolled back too and the file can be
+ingested again later.
+
+Proceed only on explicit approval: the user picks `Yes, write these pages`, or a free-text
+answer plainly approves this. Anything else cancels: an answer that does not plainly approve,
+an answer that adds conditions or corrections ("drop the second page", "change the title"),
+the question closed without an answer, or the question tool failing. A free-text answer that
+plainly picks one of the other choices counts as that choice.
+
+Ask one question with your environment's tool for asking the user multiple-choice
+questions. A single-file run offers
+`Yes, write these pages` and `No, cancel`. A glob / directory run offers
+`Yes, write these pages`, `Skip this file` and `Stop the sweep`. If your environment has no
+such tool, do NOT ask in the chat — the transaction is open — and treat it as a cancel,
+reporting that the run needs an interactive session or a deliberate `write_mode=implicit`.
+
+- Approved (`Yes, write these pages`) → Step 4 (skipped when `clusters` is `[]`), then Step 5.
+- Single-file run, cancelled → Step 5's `finish fail` path. Nothing is written, the raw is
+  rolled back, and you report the cancel.
+- Glob / directory run, `Skip this file` → `finish fail` for this file, note it as skipped,
+  and go on to the next file.
+- Glob / directory run, `Stop the sweep`, or any cancelling answer → `finish fail` for this
+  file, note it as the file at which the sweep stopped, end the loop and report the summary.
+
+A skip or a stop is not a failure of the file (Step 0b). Do NOT re-ask, re-word or retry around
+a cancel, and do not let the user pick or edit pages inside the list.
 
 ## Step 4 — Stage2 APPLY (workers author manifests; you collect them per cluster)
 
@@ -434,11 +521,13 @@ raw untrusted source** (the quarantine seam, D17). You do not author page conten
 yourself; the workers' manifests are applied by the `apply-finish` verb you run in Step 5.
 
 Pass each apply-worker: the path `$STAGE1_BLOB_PATH` (Step 2) plus this cluster's
-`rel_path` list from `plan-fanout` (Step 3), and the `origin` from `begin`'s JSON
-(`fe_b` → source tier, `fe_b_prime` → derived tier), instructing it to Read the JSON blob
-from that path (it holds `tools: Read` — no write tool added, E2), author each page from the
-blob's `edits` entries whose `rel_path` is in its cluster, and reply with the manifest JSON
-array only, restricted to its cluster's `rel_path`s.
+`rel_path` list from `plan-fanout` (Step 3), the `origin` from `begin`'s JSON
+(`fe_b` → source tier, `fe_b_prime` → derived tier), and `$WIKI_ROOT`, instructing it to Read
+the JSON blob from that path (it holds `tools: Read` — no write tool added, E2), to Read the
+existing page at `<wiki root>/<rel_path>` for each `rel_path` of its cluster — only the pages
+of its own cluster, nothing else under the wiki root — to author each page from the blob's
+`edits` entries whose `rel_path` is in its cluster, and to reply with the manifest JSON array
+only, restricted to its cluster's `rel_path`s.
 
 For each worker's returned manifest, in plan-fanout cluster order (ordinal 0 first),
 save each worker's manifest to `manifest_paths[ordinal]` verbatim (the code-authored path
@@ -459,9 +548,11 @@ the `apply-finish` call and roll it back via `finish fail` (Step 5's failure pat
 
 ## Step 5 — `apply-finish`: apply every manifest + central join + single commit (or `finish fail` on a pre-apply error)
 
-**The pre-apply confirmation for this run was already taken at Step 0b (batch head).** Do
-NOT ask again here — that is the whole point of hoisting it: one question governs the
-sweep. If it was cancelled, the loop never started.
+**The pre-apply confirmation for this file was taken at Step 3a, or Step 3a was not asked**
+(`write_mode = implicit`, or the head answer `Yes, write without showing pages`). Do NOT
+ask again here: the user either answered about this file's pages at Step 3a or chose not to
+be asked. A file whose pages the user did not approve there never reaches `apply-finish`;
+it is rolled back by `finish fail` below.
 
 When every cluster's worker returned a manifest (Step 4), run the driver's compound
 `apply-finish` verb once for this file, passing one `--manifest` per cluster in ordinal
@@ -504,7 +595,9 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   content is a dedup no-op)`. If stderr has `CARRIED history <page> <n> of <m>` lines, add
   them to the report: the update left out <n> of that page's <m> dated lines and the
   engine put them back under `## Earlier dated lines`. When <n> equals <m>, say that the
-  update kept none of that page's dated lines.
+  update kept none of that page's dated lines. When Step 3a was not asked for this file,
+  also list the pages written: for each `rel_path` in `written`, NEW page or overwrites an
+  existing page, as the `exists` value of its `preview` entry (Step 3) says.
 - **REJECT** (exit non-zero) → stderr `REJECTED <gate> <reason>` + stdout
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled this file back (journal replayed:
   created files incl. orphan raw removed, modified files restored) and released the lock — so
@@ -520,8 +613,9 @@ not pass `expected_pages`: `apply-finish` proves every planned cluster ran from
   absolute/`..` path).
 
 **Pre-apply failure path — `finish fail`.** When a file failed before you could run
-`apply-finish` (a Stage1/Stage2 error, or a `plan-fanout` budget gate), the transaction is
-still open, so roll it back explicitly. (A `begin` error is NOT routed here — see Step 1:
+`apply-finish` (a Stage1/Stage2 error, a `plan-fanout` budget gate, or a Step 3a answer that
+did not approve the pages), the transaction is still open, so roll it back explicitly. (A
+`begin` error is NOT routed here — see Step 1:
 `begin` already rolled back and released the lock itself on failure, so do NOT call `finish`
 for a `begin` error.)
 

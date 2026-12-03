@@ -134,30 +134,52 @@ built before this ledger existed keeps working exactly as it did — its older s
 simply have no recorded link, and there is no way to fill them in afterwards, because
 the original address cannot be recovered from the copy.
 
-What happens: **you are asked to confirm up front**, before anything is read or copied,
-along with a one-line note of the settings in effect. Point it at a folder or a glob and
-you are asked **once** for the whole sweep — never once per file — because the question
-covers *what goes in*, not what comes out. Decline and nothing has been touched yet:
-there is no transaction to roll back. Approve, and each source is copied into `raw/`
-(secrets are scrubbed first), then Claude reads it and writes or updates the relevant
-pages. If anything goes wrong mid-way, that source's changes are rolled back cleanly, as
-if you'd never run it. When you ingest many files at once, each file is handled in its
-own independent transaction and you get a `succeeded / failed / skipped` summary at the
-end.
+What happens: you see a one-line note of the settings in effect, and **you review the
+pages before they are written**. Point it at a **single file** and nothing is asked up
+front: the file is copied into `raw/` (secrets are scrubbed first), Claude reads it and
+works out which pages it would write, and then you are shown that list — for each page,
+whether it is **new** or **overwrites an existing page**, its path, its title and its
+summary. Nothing is written unless you approve with `Yes, write these pages`. Decline and
+that file's changes are rolled back, the copy in `raw/` included.
 
-A non-interactive caller (`claude -p`, a script) has no way to answer, so it stops with
-nothing written rather than guessing. Use `write_mode=implicit` deliberately if you want
-such a run to proceed.
+Point it at a **folder or a glob** and you are first asked **once** about the whole sweep,
+before anything is read or copied, with the list of files: `Yes, show each file's pages
+before writing`, `Yes, write without showing pages`, or `No, cancel`. Cancel and nothing
+has been touched yet: there is no transaction to roll back. Choose the first and each file
+gets the page question above, with three answers: `Yes, write these pages`, `Skip this file`
+(that file is rolled back and the sweep goes on), or `Stop the sweep` (that file is rolled
+back and the files after it are not started; an answer that does not plainly approve counts
+as this one). Choose the second and the sweep writes every file without showing its pages;
+the report lists the pages written. A file you skipped or stopped is not counted as failed:
+the summary gets one more line, `skipped by you: <n> / stopped at: <file> / not started: <u>`.
+If anything goes wrong mid-way, that source's changes are rolled back cleanly, as if you'd
+never run it. When you ingest many files at once, each file is handled in its own
+independent transaction and you get a `succeeded / failed / skipped` summary at the end.
+
+The page question is asked while that file's import is open, so the wiki's lock is held
+until you answer. If you leave without answering, the lock stays and the next import stops
+and reports it (see *An import stalled* in section 7). With `write_mode=implicit` nothing is
+asked, and the report lists the pages written.
+
+A non-interactive caller (`claude -p`, a script) has no way to answer. If it cannot ask at
+all, it stops before anything is locked; if it can ask but gets no answer, it is rolled back
+at the page question. Either way nothing is written rather than guessed. Use
+`write_mode=implicit` deliberately if you want such a run to proceed.
 
 ```mermaid
 flowchart TD
-    S["Source: file / folder / glob"] --> CONF{"Confirm the input set?<br/>(write_mode: explicit)<br/>asked ONCE"}
+    S["Source: file / folder / glob"] --> CONF{"Folder or glob only:<br/>confirm the input set?<br/>asked ONCE"}
+    S -- single file --> R["Copied into raw/<br/>(secrets scrubbed)"]
     CONF -- decline --> STOP["Nothing touched —<br/>no rollback needed"]
-    CONF -- approve --> R["Copied into raw/<br/>(secrets scrubbed)"]
-    R --> READ["Claude reads it and<br/>drafts page updates"]
-    READ --> W["Pages written to<br/>wiki/ or wiki/derived/"]
+    CONF -- approve --> R
+    R --> PLAN["Claude reads it and<br/>proposes the pages"]
+    PLAN --> SHOW{"Show the pages?<br/>(write_mode: explicit)<br/>asked per file"}
+    SHOW -- "decline / skip / stop" --> RB["Rolled back —<br/>as if never run"]
+    SHOW -- approve --> DRAFT["Claude drafts the pages"]
+    DRAFT --> W["Pages written to<br/>wiki/ or wiki/derived/"]
     W --> OK["Catalog and log updated"]
-    READ -. "error at any step" .-> RB["Rolled back —<br/>as if never run"]
+    PLAN -. "error at any step" .-> RB
+    DRAFT -. "error at any step" .-> RB
 ```
 
 ### Ingest a session set — `/wiki-ingest-sessions`
@@ -565,7 +587,9 @@ import active, it is safe to run even if the import was interrupted very early.
 `/wiki-ingest` (and `/wiki-ingest-sessions`) runs as a multi-step orchestration. On a very
 small/fast model it can drop a step partway — leaving the transaction open, just like an
 interrupted import. Prefer a capable model for imports; to clear a stuck one, use the same
-`abort` shown above.
+`abort` shown above. An import that is waiting for your answer to the page question looks
+the same from another session — the lock is held and nothing has been written yet — so
+check that no session is waiting for you before you run `abort`: it discards that import.
 
 **Ingesting a `.jsonl` file was refused.**
 A `.jsonl` file is refused by default unless it's recognized as a Claude Code or pi

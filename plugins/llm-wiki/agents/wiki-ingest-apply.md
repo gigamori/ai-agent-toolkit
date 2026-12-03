@@ -30,24 +30,28 @@ journal) is the orchestrator's `finish`, after the fan-out join. <!-- design: D2
 orchestrator passes you: a PATH to the Stage1 proposed-edits blob — a JSON object
 `{"touched": [...], "edits": [{rel_path, op, title, summary, proposal}, ...],
 "contradictions": [...], "doc_type": ...}` (Read it with your `Read` tool) — plus your cluster's `rel_path` list on
-fan-out, and the `origin` from the driver's `begin` JSON (`fe_b` → source tier,
-`fe_b_prime` → derived tier). The budget (`max_count`, `max_bytes`) is NOT your
+fan-out, the `origin` from the driver's `begin` JSON (`fe_b` → source tier,
+`fe_b_prime` → derived tier), and the wiki root (the directory `wiki/` sits in). The budget
+(`max_count`, `max_bytes`) is NOT your
 concern and is not threaded to you — the `apply-finish` verb reads it from the
 `.llmwiki.txn` sidecar when the orchestrator runs it.
 
 ## Step 1 — Author the page updates
 
 From the blob's `edits` entries whose `rel_path` is in your cluster, author each page's full
-new content (`op` tells new vs update). Honor the blob's `contradictions`
-(note staleness in the page rather than silently overwriting).
+new content. For each `rel_path` of your cluster, Read `<wiki root>/<rel_path>` — only your
+own cluster's paths, nothing else under the wiki root. If the page is there, write the entry
+as an update of that page, whatever its `op` says; if it is not, write a new page.
+Honor the blob's `contradictions` (note staleness in the page rather than silently
+overwriting).
 Do not invent information beyond the proposals.
 
 Write what the proposal says, keeping each line's date and wording; copy a line that
 starts with a date (`- YYYY-MM-DD: `) exactly as it is. Use the entry's `title` as the
 page title and its `summary` as the first paragraph, and state in plain prose, once on
-the page, the `raw/…` source path the proposal names. On `op: update`, Read the existing
-wiki page (a wiki page, not the raw source the quarantine keeps from you): every line in
-it that starts with a date stays in the new page unchanged. The engine adds back any such
+the page, the `raw/…` source path the proposal names. The page you Read is a wiki page,
+not the raw source the quarantine keeps from you. When the page is there, every line in it
+that starts with a date stays in the new page unchanged. The engine adds back any such
 line that the page you return leaves out, at the end of the page under
 `## Earlier dated lines`.
 

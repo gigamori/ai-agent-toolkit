@@ -192,18 +192,18 @@ def test_write_skills_handle_the_unanswerable_confirmation(skill_dir):
         f"non-interactive escape hatch")
 
 
-@pytest.mark.parametrize("skill_dir,loop_word", [
-    ("wiki-ingest-docs", "sweep"),
-    ("wiki-ingest-sessions", "sweep"),
+@pytest.mark.parametrize("skill_dir,loop_word,no_reask", [
+    ("wiki-ingest-docs", "sweep", "do NOT ask the input-set question again"),
+    ("wiki-ingest-sessions", "sweep", "do NOT ask again"),
 ])
-def test_batch_skills_ask_once_at_the_batch_head(skill_dir, loop_word):
+def test_batch_skills_ask_once_at_the_batch_head(skill_dir, loop_word, no_reask):
     _, body = _load_skill_md(skill_dir)
     assert loop_word in body.lower(), (
         f"{skill_dir}: the batch-head confirmation must describe the run as a "
         f"whole")
-    assert "do NOT ask again" in body, (
-        f"{skill_dir}: must forbid re-asking per item after the batch-head "
-        f"confirmation")
+    assert no_reask in body, (
+        f"{skill_dir}: must forbid re-asking the batch-head question per item "
+        f"after it was answered")
 
 
 def test_wiki_ingest_docs_passes_enumerate_files_to_begin_verbatim():
@@ -953,13 +953,19 @@ def test_wiki_file_step_five_shows_new_or_overwrite_from_the_exists_value():
         f"not from the model's reading of the manifests; unmet: {unmet}")
 
 
-@pytest.mark.parametrize("skill_dir", ["wiki-ingest-docs", "wiki-ingest-sessions"])
-def test_ingest_skills_do_not_say_preview_serves_only_whole_session(skill_dir):
+@pytest.mark.parametrize("skill_dir,note", [
+    ("wiki-ingest-docs", "(Step 3a uses `preview`)"),
+    ("wiki-ingest-sessions",
+     "(`preview` serves `/wiki-file` and `/wiki-ingest-docs`; ignore it here)"),
+])
+def test_ingest_skills_say_which_commands_use_preview(skill_dir, note):
     _, body = _load_skill_md(skill_dir)
     flat = _flat(body)
     assert "serves only `/wiki-file --whole-session`" not in flat
-    assert "`preview` serves only `/wiki-file`; ignore it here" in flat, (
-        "Step 5 of /wiki-file also uses preview, so the note must name the whole command")
+    assert "serves only `/wiki-file`" not in flat, (
+        "a document ingest now shows preview at Step 3a, so no note may name /wiki-file alone")
+    assert note in flat, (
+        f"{skill_dir}: the preview note must name every command that shows it")
 
 
 @pytest.mark.parametrize("skill_dir", ["wiki-file", "wiki-ingest-sessions"])
@@ -1039,3 +1045,102 @@ def test_wiki_ingest_sessions_confirms_a_refile_once_before_any_lock():
     assert not unmet, (
         "a refile shows Stage1 every owned turn of the scope again, so the user is "
         f"asked once before anything is locked; unmet: {unmet}")
+
+
+def test_wiki_ingest_docs_shows_the_proposed_pages_at_step_3a_before_stage2():
+    _, body = _load_skill_md("wiki-ingest-docs")
+    heading = re.search(r"^## Step 3a.*$", body, re.MULTILINE)
+    section = _heading_section(body, r"^## Step 3a", 2)
+    plan_at = body.find("ingest plan-fanout")
+    stage2_at = body.find("subagent_type: llm-wiki:wiki-ingest-apply")
+    unmet = _unmet(
+        ("has a Step 3a heading", heading is not None),
+        ("the step names the preview", "`preview`" in section),
+        ("the step offers Yes, write these pages",
+         "`Yes, write these pages`" in section),
+        ("the step offers No, cancel for a single file", "`No, cancel`" in section),
+        ("the step offers Skip this file", "`Skip this file`" in section),
+        ("the step offers Stop the sweep", "`Stop the sweep`" in section),
+        ("the step is not asked when this file's declaration says implicit",
+         "`write_mode = implicit`" in section),
+        ("the step is not asked after the head answer to write without showing",
+         "`Yes, write without showing pages`" in section),
+        ("the step never asks in the chat", "do NOT ask in the chat" in section),
+        ("the step lists what cancels before it asks",
+         0 <= section.find("Anything else cancels:") < section.find("Ask one question")),
+        ("the step takes new-or-overwrite from the exists value",
+         "`exists`" in section and "overwrites an existing page" in section),
+        ("the step sits after plan-fanout and before the first Stage2 dispatch",
+         heading is not None and 0 <= plan_at < heading.start() < stage2_at),
+    )
+    assert not unmet, (
+        "a document ingest shows the pages Stage1 proposes before Stage2 runs, and the "
+        f"case that skips the question is decided on the spot; unmet: {unmet}")
+
+
+def test_wiki_ingest_docs_reads_write_mode_before_enumerate_and_the_first_begin():
+    _, body = _load_skill_md("wiki-ingest-docs")
+    step_zero = _flat(body[body.find("## Step 0 "):body.find("### Step 0a")])
+    mode = _heading_section(body, r"^### Get `write_mode` before the first `begin`", 3)
+    declare = 'uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki declare "$WIKI_ROOT"'
+    declare_at = body.find(declare)
+    unmet = _unmet(
+        ("the declare line appears once", body.count(declare) == 1),
+        ("it comes after the root is resolved and before the first begin",
+         0 <= body.find("resolve-root") < declare_at < body.find("ingest begin")),
+        ("a write_mode= in the arguments is used first",
+         "If `$ARGUMENTS` carries `write_mode=...`" in mode),
+        ("only implicit skips the questions", "Only `implicit` skips" in mode),
+        ("an asking run with no question tool stops before enumerate and begin",
+         "stop now, before `enumerate` and before `begin`" in mode),
+        ("a value read here is not passed to begin as an override",
+         "a value read here is not an override" in mode),
+        ("Step 0 states the order of a run", "Order of a run:" in step_zero),
+    )
+    assert not unmet, (
+        "whether the run asks is needed before enumerate and the first begin, and begin "
+        f"must still resolve and declare it itself; unmet: {unmet}")
+
+
+def test_wiki_ingest_docs_asks_a_glob_run_its_head_question_and_counts_no_skip_as_a_failure():
+    _, body = _load_skill_md("wiki-ingest-docs")
+    flat = _flat(body)
+    loop = _heading_section(body, r"^### Step 0b", 3)
+    unmet = _unmet(
+        ("the head question offers to show each file's pages",
+         "`Yes, show each file's pages before writing`" in loop),
+        ("the head question offers to write without showing pages",
+         "`Yes, write without showing pages`" in loop),
+        ("the head question offers No, cancel", "`No, cancel`" in loop),
+        ("the head question belongs to a glob run only",
+         "belongs to a glob / directory run only" in loop),
+        ("a single-file run asks only at Step 3a", "its one question is Step 3a" in loop),
+        ("the head answer is kept for the whole loop under a name",
+         "`show_pages`" in loop),
+        ("the input-set question is not asked again per file",
+         "do NOT ask the input-set question again" in loop),
+        ("the chat is no longer a way to ask the head question",
+         "ask in the chat: print the question" not in flat),
+        ("a skip or a stop at Step 3a is no failure",
+         "A file the user skips or stops at Step 3a is not a failure" in loop),
+        ("the summary gets a second line for skipped and stopped files",
+         "`skipped by you: <n> / stopped at: <file> / not started: <u>`" in loop),
+    )
+    assert not unmet, (
+        "the head question is about the input set and how output is shown, and a file "
+        f"the user skips is not counted as failed; unmet: {unmet}")
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_write_skills_pass_the_wiki_root_to_the_stage2_worker(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    passed = _paragraph_containing(body, "Pass each")
+    unmet = _unmet(
+        ("the paragraph that hands the worker its input exists", bool(passed)),
+        ("it hands over the wiki root", "`$WIKI_ROOT`" in passed),
+        ("it limits the worker to the pages of its own cluster",
+         "only the pages of its own cluster" in passed),
+    )
+    assert not unmet, (
+        "the worker reads the existing page at the wiki root, which it can only do "
+        f"when it is told where the wiki root is; unmet: {unmet}")
