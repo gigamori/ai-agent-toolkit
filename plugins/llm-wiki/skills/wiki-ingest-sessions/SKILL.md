@@ -125,12 +125,18 @@ This rule outranks everything else in this skill: the failure-continue handling,
 - Report the wiki root, the stderr line(s) that triggered the stop, and the results so far.
 - Before stopping, do only the exit handling that leaves the wiki root untouched, and only if this skill has it: write the run summary (the counts so far, the number of items left untouched, and this signal as the reason for stopping) and remove temporary directories.
 
-**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root. Then run:
+**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root, and that the session that opened the transaction is not waiting between verbs or for an answer. Then run `abort` without a token:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT"
 ```
 
-Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery. It rolls back the open transaction whoever owns it: it checks only that the sidecar token and the lock token match, not whether the owner is still running.
+When the root holds an open transaction this changes nothing: it exits 2 and prints the transaction's token, origin, source, start time and the time of its last recorded stage. If those facts describe a transaction that is really abandoned, name it:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT" --txn="<token printed by the first call>"
+```
+
+`abort` also exits 2, changing nothing, while one of the verbs that mark their work (`plan-fanout`, `finish`, `apply-finish`, `ingest-apply`) is running on the transaction (or, with no sidecar, while the process that owns the lock is running); `sweep-start` and `sweep-next` leave no such mark. A pid that is not running but still blocks it is released with `--not-running=<pid>`. `abort` cannot tell whether a session that is between verbs or waiting for an answer will come back; naming `--txn` is the operator's statement that it will not. Residue with no sidecar (an interrupted `begin`) needs no token once its process is gone. Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery.
 
 ⟦INGEST-DISCIPLINE⟧ Before every driver call, re-confirm: no delegation, no wrapper scripts, no stdout-parsing tools, no manual lock removal — one verb, one Bash call.

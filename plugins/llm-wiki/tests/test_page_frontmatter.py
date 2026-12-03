@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki import cli
 from llmwiki.ingest import apply_finish as af
 from llmwiki.ingest import ingest_driver as drv
@@ -142,7 +143,7 @@ def _open(root, monkeypatch, origin="fe_b_prime", rels=None):
                                     "first_ts": "2026-01-02T00:00:00+00:00"}]))
         drv.begin(str(root), "sid-frontmatter", kind=origin, apply_fanout_k="1",
                   out_dir=str(root / ".output"))
-    drv.plan_fanout(str(root), json.dumps([_REL] if rels is None else rels))
+    drv.plan_fanout(str(root), json.dumps([_REL] if rels is None else rels), txn=txn_of(str(root)))
     return before
 
 
@@ -151,13 +152,13 @@ def _apply(root, origin, entries, mode, monkeypatch, ordinal=0):
         path = root.parent / (root.name + "-manifest.json")
         path.write_text(json.dumps(entries, ensure_ascii=True), encoding="utf-8")
         original = path.read_bytes()
-        result = af.apply_finish(str(root), origin, [str(path)])
+        result = af.apply_finish(str(root), origin, [str(path)], txn=txn_of(str(root)))
         assert path.read_bytes() == original
         assert result == {"clusters": [{"ordinal": 0, "written": [e["rel_path"] for e in entries]}],
                           "committed": True}
     else:
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(entries)))
-        assert cli._ingest_apply([str(root), origin, str(ordinal)]) == 0
+        assert cli._ingest_apply([str(root), origin, str(ordinal), f"--txn={txn_of(root)}"]) == 0
 
 
 @pytest.mark.parametrize("origin,axis", _ORIGINS)
@@ -185,7 +186,7 @@ def test_projection_candidates_match_across_apply_paths(
         assert outputs[-1] == expected.encode("utf-8"), "only root axes may change; all retained slices stay byte-exact"
         assert (root / "wiki/derived/untouched.md").read_bytes() == b"untouched\r\n"
         if mode == "granular":
-            assert drv.finish(str(root), "success") == {"committed": True}
+            assert drv.finish(str(root), "success", txn=txn_of(str(root))) == {"committed": True}
     assert outputs[0] == outputs[1]
     assert entries == original
 
@@ -209,7 +210,7 @@ def test_projection_frontmatter_rejection_has_location_without_content(
         assert (root / tx.JOURNAL_DIR).is_dir()
         captured = capsys.readouterr()
         assert "REJECTED page_frontmatter" in captured.out and "rolled_back" not in captured.out
-        assert drv.finish(str(root), "fail") == {"rolled_back": True}
+        assert drv.finish(str(root), "fail", txn=txn_of(str(root))) == {"rolled_back": True}
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
@@ -244,13 +245,13 @@ def test_metadata_is_checked_even_for_empty_manifests(
     error = af.ApplyFinishRejected if mode == "compound" else WriteRejected
     with pytest.raises(error) as exc:
         if mode == "compound":
-            af.apply_finish(str(root), cli_origin, [])
+            af.apply_finish(str(root), cli_origin, [], txn=txn_of(str(root)))
         else:
             _apply(root, cli_origin, [], mode, monkeypatch)
     assert (exc.value.gate, exc.value.reason) == ("transaction_metadata", f"transaction {reason}")
     if mode == "granular":
         assert drv._read_sidecar(root) == state
-        drv.finish(str(root), "fail")
+        drv.finish(str(root), "fail", txn=txn_of(str(root)))
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
@@ -267,14 +268,14 @@ def test_projection_budget_counts_the_three_generated_lines(tmp_path, monkeypatc
         _apply(root, "fe_b_prime", [{"rel_path": _REL, "content": content}], mode, monkeypatch)
         assert (root / _REL).read_bytes() == _wrapped(content, "cc-log").encode("utf-8")
         if mode == "granular":
-            drv.finish(str(root), "fail")
+            drv.finish(str(root), "fail", txn=txn_of(str(root)))
     else:
         error = af.ApplyFinishRejected if mode == "compound" else WriteRejected
         with pytest.raises(error) as exc:
             _apply(root, "fe_b_prime", [{"rel_path": _REL, "content": content}], mode, monkeypatch)
         assert exc.value.gate == "budget"
         if mode == "granular":
-            drv.finish(str(root), "fail")
+            drv.finish(str(root), "fail", txn=txn_of(str(root)))
         assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
@@ -295,7 +296,7 @@ def test_later_compound_frontmatter_is_checked_before_any_page_write(tmp_path, m
 
     monkeypatch.setattr(WriteSession, "commit", record)
     capsys.readouterr()
-    assert af.run_apply_finish_cli([str(root), "fe_b_prime", "--manifest", paths[0],
+    assert af.run_apply_finish_cli([str(root), "fe_b_prime", f"--txn={txn_of(root)}", "--manifest", paths[0],
                                     "--manifest", paths[1]]) == 1
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"rolled_back": True}
@@ -318,7 +319,7 @@ def test_granular_rejection_leaves_prior_receipt_until_finish_fail(tmp_path, mon
     assert state["applied_clusters"] == [0]
     assert (root / _REL).read_bytes() == _wrapped("new\n", "cc-log").encode("utf-8")
     assert not (root / "wiki/derived/z.md").exists()
-    assert drv.finish(str(root), "fail") == {"rolled_back": True}
+    assert drv.finish(str(root), "fail", txn=txn_of(str(root))) == {"rolled_back": True}
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
@@ -330,7 +331,7 @@ def test_source_documents_are_not_frontmatter_normalized(tmp_path, monkeypatch, 
     _apply(root, "fe_b", [{"rel_path": _REL, "content": content}], mode, monkeypatch)
     assert (root / _REL).read_text(encoding="utf-8") == content
     if mode == "granular":
-        drv.finish(str(root), "fail")
+        drv.finish(str(root), "fail", txn=txn_of(str(root)))
 
 
 @pytest.mark.parametrize("origin,axis", _ORIGINS)
@@ -342,19 +343,20 @@ def test_real_dep_free_cli_preserves_utf8_and_newline_bytes(tmp_path, monkeypatc
     expected = "---" + eol + _axes(axis, eol) + content[len("---" + eol):]
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", PYTHON_BASIC_REPL="1")
     entry = Path(__file__).resolve().parent.parent / "bin/llmwiki"
-    proc = subprocess.run([sys.executable, "-S", str(entry), "ingest-apply", str(root), origin, "0"],
+    proc = subprocess.run([sys.executable, "-S", str(entry), "ingest-apply", str(root), origin, "0", f"--txn={txn_of(root)}"],
                           input=json.dumps([{"rel_path": _REL, "content": content}], ensure_ascii=False).encode("utf-8"),
                           capture_output=True, env=env, timeout=60, shell=False, cwd=root)
     assert proc.returncode == 0, proc.stderr.decode("utf-8")
     assert proc.stdout.decode("utf-8").startswith("written:")
     assert (root / _REL).read_bytes() == expected.encode("utf-8")
-    drv.finish(str(root), "fail")
+    drv.finish(str(root), "fail", txn=txn_of(str(root)))
 
 
 @pytest.mark.parametrize("failure", ["no-journal", "no-sidecar", "foreign-lock"])
 def test_granular_preflight_refuses_without_mutating_the_transaction(tmp_path, monkeypatch, failure):
     root = tmp_path / "wiki-root"
     _open(root, monkeypatch)
+    token = txn_of(root)
     if failure == "no-journal":
         (root / tx.JOURNAL_DIR).rename(root / "saved-journal")
     elif failure == "no-sidecar":
@@ -363,7 +365,7 @@ def test_granular_preflight_refuses_without_mutating_the_transaction(tmp_path, m
         (root / tx.LOCK_NAME).write_text(json.dumps({"token": "foreign"}), encoding="utf-8")
     before = _snapshot(root)
     monkeypatch.setattr(sys, "stdin", io.StringIO("[]"))
-    assert cli._ingest_apply([str(root), "fe_b", "0"]) == 2
+    assert cli._ingest_apply([str(root), "fe_b", "0", f"--txn={token}"]) == 2
     assert _snapshot(root) == before, "ownership and existence checks precede metadata rejection or any rollback"
 
 
@@ -374,7 +376,7 @@ def test_real_granular_cli_rejects_without_receipt_or_rollback(tmp_path, monkeyp
     origin = "fe_b_prime" if gate == "page_frontmatter" else "fe_b"
     entry = Path(__file__).resolve().parent.parent / "bin/llmwiki"
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", PYTHON_BASIC_REPL="1")
-    proc = subprocess.run([sys.executable, "-S", str(entry), "ingest-apply", str(root), origin, "0"],
+    proc = subprocess.run([sys.executable, "-S", str(entry), "ingest-apply", str(root), origin, "0", f"--txn={txn_of(root)}"],
                           input=json.dumps([{"rel_path": _REL, "content": "\ufeffprivate-value"}]).encode("utf-8"),
                           capture_output=True, env=env, timeout=60, shell=False, cwd=root)
     assert proc.returncode == 1
@@ -384,7 +386,7 @@ def test_real_granular_cli_rejects_without_receipt_or_rollback(tmp_path, monkeyp
     assert "private-value" not in stdout + stderr
     assert "applied_clusters" not in drv._read_sidecar(root)
     assert (root / tx.JOURNAL_DIR).is_dir()
-    assert drv.finish(str(root), "fail") == {"rolled_back": True}
+    assert drv.finish(str(root), "fail", txn=txn_of(str(root))) == {"rolled_back": True}
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
@@ -401,7 +403,7 @@ def test_projection_cross_cluster_budget_carries_normalized_bytes(tmp_path, monk
         path.write_text(json.dumps([{"rel_path": rel, "content": content}]), encoding="utf-8")
         paths.append(str(path))
     with pytest.raises(af.ApplyFinishRejected) as exc:
-        af.apply_finish(str(root), "fe_b_prime", paths)
+        af.apply_finish(str(root), "fe_b_prime", paths, txn=txn_of(str(root)))
     assert exc.value.gate == "budget"
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 

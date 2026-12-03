@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import cc_log_project
 
@@ -54,7 +55,7 @@ def test_fe_b_prime_ledger_skipped_zero_first_ingest(tmp_path, monkeypatch):
     assert out["origin"] == drv.ORIGIN_FE_B_PRIME
     assert out["ledger_skipped"] == 0
     assert "ledger_skipped" in out
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_fe_b_prime_ledger_skipped_positive_on_rerun(tmp_path, monkeypatch):
@@ -63,7 +64,7 @@ def test_fe_b_prime_ledger_skipped_positive_on_rerun(tmp_path, monkeypatch):
     out = drv.begin(str(tmp_path), "somesid.jsonl", kind="fe_b_prime")
     assert out["origin"] == drv.ORIGIN_FE_B_PRIME
     assert out["ledger_skipped"] == 62
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_fe_b_ledger_skipped_zero_and_key_present(tmp_path):
@@ -77,4 +78,4 @@ def test_fe_b_ledger_skipped_zero_and_key_present(tmp_path):
         "never has to distinguish absent from zero"
     )
     assert out["ledger_skipped"] == 0
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))

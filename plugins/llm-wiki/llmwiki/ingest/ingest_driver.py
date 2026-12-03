@@ -35,7 +35,11 @@ budget, opening no transaction):
     -> print JSON {declaration[], raw_rel_path, declaration_hash,
        stage1_blob_path, catalog_path, origin, doc_type, max_count, max_bytes,
        apply_fanout_k, dedup_noop, redaction_flags[], ledger_skipped,
-       cutoff_dropped, exchanges_dropped, refiled, reused_raw}
+       cutoff_dropped, exchanges_dropped, refiled, reused_raw, txn}
+       `txn` is the transaction's ownership token (null when begin auto-closed):
+       plan-fanout, ingest-apply, apply-finish and finish each need it as
+       `--txn=<token>` (missing -> EX_USAGE; not this transaction's -> rc 2
+       `lock ownership mismatch`, nothing touched).
        (E1/D-1: `raw_rel_path`=
        `fe.rel_path` + code-side `declaration_hash` REPLACE the old inline
        `redacted_body`). `stage1_blob_path` (#1 follow-up) is the ABSOLUTE path the
@@ -125,7 +129,7 @@ budget, opening no transaction):
     value used to be dropped silently at the `_FE_BY_ORIGIN` dispatch. A local
     absolute path is refused too (D12 keeps absolute paths out of a wiki).
 
-  plan-fanout <root> <stage1_proposal_path_or_json>
+  plan-fanout <root> <stage1_proposal_path_or_json> --txn=<token>
     touched <= k -> one cluster; touched > k -> ceil(touched/k) clusters each
     <= k. touched > max_count -> DriverError (F2 ingest-grain budget / human gate,
     since the per-worker WriteSession budget would otherwise be multiplied by the
@@ -137,20 +141,25 @@ budget, opening no transaction):
     same `rel_path` (empty string when there is none). It is not saved in the
     sidecar.
 
-  finish <root> <outcome:success|fail>
+  finish <root> <outcome:success|fail> --txn=<token>
     reconstruct lock handle + checkpoint from the sidecar -> join (confirm
     expected pages on disk) -> wiki_index.regenerate -> wiki_log.append
     (FE-dispatched prefix) -> transaction.commit (discard journal, success) OR
     transaction.rollback (replay journal, fail) -> transaction.release_lock
     (always) -> delete the sidecar. Print {committed:true} or {rolled_back:true}.
 
-  abort <root>
+  abort <root> [--txn=<token>] [--not-running=<pid>]
     rollback + release_lock + delete sidecar (manual recovery, D-g; an operator
     verb, never run by an orchestrator). Recovers from a sidecar, a journal or a
-    lock alone; no-op-with-message if none of them remains. Does NOT check
-    whether the owning ingest is still running: it refuses only when the sidecar
-    and lock tokens both exist and differ, so run it only after confirming no
-    other ingest uses this wiki root.
+    lock alone; no-op-with-message if none of them remains. With a sidecar it
+    changes nothing and exits 2 (printing the transaction's token, origin,
+    source, start time and last recorded stage time) unless `--txn` names that
+    transaction; a wrong token exits 2 `lock ownership mismatch`. It also exits
+    2 while a live pid works on the transaction (an `active-<pid>` mark in the
+    journal dir, or, with no sidecar, the pid in the lock); `--not-running=<pid>`
+    drops that one pid from the check. It cannot tell whether a session that is
+    between verbs or waiting for an answer will come back: naming `--txn` is the
+    operator's statement that it will not, so confirm that first.
 
   enumerate <root> <glob>   (read-only helper, plan §2 A-1 / G-a/G-b/G-e/G-d)
     Expand the glob in Python (`Path.glob`, no shell expansion; OS-independent +
@@ -310,7 +319,8 @@ budget, opening no transaction):
 
 Sidecar `.llmwiki.txn` (JSON, beside `.llmwiki.lock`):
   {journal_dir, origin, doc_type, max_count, max_bytes,
-   apply_fanout_k, fe_hash, pid, lock_token, pending_ledger_entries, refile}
+   apply_fanout_k, fe_hash, pid, lock_token, started_at, source,
+   pending_ledger_entries, refile}
 
 `refile` is present (true) only when `begin` ran with `--refile`; `finish` then
 titles the log.md line `refile <fe_hash12>` instead of `ingest <fe_hash12>`.
@@ -322,8 +332,12 @@ transaction; on rollback the journal reverts the append (F3). The T2 projector
 populates this list; the current FE paths emit none, so `begin` writes it empty.
 
 `lock_token` (DEC-R1=D) records the ownership token `begin` wrote into the lock
-file, so `finish` / `abort` refuse to operate on a transaction they do not own
-(token mismatch) — defense-in-depth atop the residue-shape reclaim guard.
+file and returned as `txn`. Every verb that works on the open transaction
+compares the caller's `--txn` with it (and with the lock file's token), so a
+caller that was not handed the token — e.g. the loser of a lock-held `begin` —
+cannot close, roll back or write into someone else's transaction.
+`started_at` (offset-aware ISO8601) and `source` (begin's <source> argument)
+are shown by `abort` when it refuses to act without `--txn`.
 
 NOTE: the FE-B' projector module is `cc_log_project` (fork-aware; projects a
 single sid out of the vendored DuckDB views, dedups + ledger-diffs the turns).
@@ -339,7 +353,9 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 from llmwiki.core import marker
@@ -517,6 +533,50 @@ def _checkpoint_from_sidecar(state: dict) -> transaction.Checkpoint:
 
 def _lock_handle(wiki_root: "str | Path") -> transaction.LockHandle:
     return transaction.LockHandle(path=Path(wiki_root) / transaction.LOCK_NAME)
+
+
+def require_txn(txn: "str | None", verb: str) -> str:
+    """The `--txn` token a transaction verb must carry; usage error (64) if absent."""
+    if not txn:
+        raise DriverUsageError(
+            f"{verb} requires --txn=<token> (the `txn` value `begin` returned "
+            f"for this transaction)")
+    return txn
+
+
+def check_ownership(root: Path, state: "dict | None", txn: str, verb: str) -> dict:
+    """Return `state` when `txn` owns the transaction; else raise a rc-2 sentinel.
+
+    No sidecar -> `no .llmwiki.txn sidecar`; a token that is not the sidecar's
+    `lock_token`, or an on-disk lock that carries a different token ->
+    `lock ownership mismatch`. Nothing is touched on a refusal.
+    """
+    if state is None:
+        raise DriverError(
+            f"no .llmwiki.txn sidecar; {verb} needs an open transaction "
+            f"(run `begin` first)")
+    if transaction.ownership_mismatch(root, state.get("lock_token"), txn):
+        raise DriverError(
+            f"lock ownership mismatch: --txn is not the token of the open "
+            f"transaction (or .llmwiki.lock is held by a different ingest); "
+            f"refusing to {verb} (to recover a transaction, run `abort`)")
+    return state
+
+
+@contextmanager
+def active_verb(root: "str | Path"):
+    """Mark this process as working on the open transaction while the body runs.
+
+    `abort` refuses while a live pid holds a mark. The mark is made BEFORE the
+    sidecar is read, so an `abort` that claims the sidecar after our read still
+    finds the mark. A nested use in the same process (`apply-finish` -> `finish`)
+    makes no second mark.
+    """
+    mark = transaction.mark_active(root)
+    try:
+        yield
+    finally:
+        transaction.clear_active(mark)
 
 
 # --------------------------------------------------------------------------- #
@@ -1053,6 +1113,9 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
                 "fe_hash": fe.hash,
                 "pid": handle_pid(handle),
                 "lock_token": handle.token,
+                "started_at": datetime.now().astimezone().isoformat(
+                    timespec="seconds"),
+                "source": source,
                 # Projection origins (fe_b_prime, fe_pi_log) carry the projector's
                 # novel turn-content-hash entries; FE-B has no projection so it
                 # emits none.
@@ -1183,6 +1246,10 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         "max_count": max_count,
         "max_bytes": max_bytes,
         "apply_fanout_k": k,
+        # The transaction's ownership token: every verb that works on this open
+        # transaction (plan-fanout, ingest-apply, apply-finish, finish) must be
+        # given it as `--txn`. None when begin auto-closed (no transaction).
+        "txn": handle.token if live else None,
         "dedup_noop": not live,
         # C1: begin auto-closed the txn on a dedup no-op (rollback + release_lock
         # above), so the caller must NOT run finish — true iff dedup_noop.
@@ -1285,15 +1352,20 @@ def _edit_labels(stage1_proposal: str) -> dict:
     return labels
 
 
-def plan_fanout(wiki_root: str, stage1_proposal: str) -> dict:
+def plan_fanout(wiki_root: str, stage1_proposal: str, *, txn: str) -> dict:
     """touched <= k -> one cluster; touched > k -> ceil(touched/k) clusters,
 
     each cluster <= k (plan §3 / F6 cluster split = code, D23). Total touched is
-    first gated against max_count (F2 ingest-grain budget) -> human gate."""
+    first gated against max_count (F2 ingest-grain budget) -> human gate.
+    `txn` is the token `begin` returned; a different one is refused."""
+    require_txn(txn, "plan-fanout")
     root = Path(wiki_root)
-    state = _read_sidecar(root)
-    if state is None:
-        raise DriverError("no .llmwiki.txn sidecar; call begin first")
+    with active_verb(root):
+        return _plan_fanout_owned(root, stage1_proposal, txn)
+
+
+def _plan_fanout_owned(root: Path, stage1_proposal: str, txn: str) -> dict:
+    state = check_ownership(root, _read_sidecar(root), txn, "plan-fanout")
     k = int(state["apply_fanout_k"])
     if k <= 0:
         raise DriverUsageError(f"apply_fanout_k must be positive, got {k}")
@@ -1392,29 +1464,27 @@ def _log_header_for_origin(origin: str) -> tuple[str, str]:
     return header_fn()
 
 
-def finish(wiki_root: str, outcome: str, *,
+def finish(wiki_root: str, outcome: str, *, txn: str,
            expected_pages: "list[str] | None" = None,
            title: "str | None" = None) -> dict:
     if outcome not in ("success", "fail"):
         raise DriverUsageError(f"outcome must be success|fail, got {outcome!r}")
+    require_txn(txn, "finish")
     root = Path(wiki_root)
+    with active_verb(root):
+        return _finish_owned(root, outcome, txn, expected_pages, title)
 
+
+def _finish_owned(root: Path, outcome: str, txn: str,
+                  expected_pages: "list[str] | None",
+                  title: "str | None") -> dict:
     # reconstruct lock handle + checkpoint from the sidecar (zero LLM-threaded
     # state — single transaction, D23 central join).
-    state = _read_sidecar(root)
-    if state is None:
-        raise DriverError("no .llmwiki.txn sidecar; nothing to finish")
-    # DEC-R1=D ownership check: the on-disk lock must be the one begin acquired.
-    # When BOTH tokens exist and disagree, this residue belongs to a DIFFERENT
-    # ingest -> refuse WITHOUT touching its lock/journal/sidecar (do not
-    # commit/rollback/release someone else's transaction).
-    expected_token = state.get("lock_token")
-    actual_token = transaction.read_lock_token(root)
-    if (expected_token is not None and actual_token is not None
-            and expected_token != actual_token):
-        raise DriverError(
-            "lock ownership mismatch: .llmwiki.lock is held by a different "
-            "ingest; refusing to finish (recover the owning transaction via `abort`)")
+    # Ownership: the caller must hold the token `begin` returned for THIS
+    # transaction (success and fail alike) — a call that merely finds a sidecar
+    # and a lock on disk is not the owner and must not close or roll back the
+    # transaction. Refusal touches nothing (lock/journal/sidecar stay).
+    state = check_ownership(root, _read_sidecar(root), txn, "finish")
     cp = _checkpoint_from_sidecar(state)
     handle = _lock_handle(root)
 
@@ -1499,7 +1569,71 @@ def finish(wiki_root: str, outcome: str, *,
 # --------------------------------------------------------------------------- #
 # verb: abort
 # --------------------------------------------------------------------------- #
-def abort(wiki_root: str) -> dict:
+def _abort_facts(root: Path, state: dict) -> str:
+    """The refusal text of `abort` without `--txn`: what the transaction is."""
+    try:
+        last = datetime.fromtimestamp(
+            _sidecar_path(root).stat().st_mtime).astimezone().isoformat(
+                timespec="seconds")
+    except OSError:
+        last = "unknown"
+    return (
+        "abort refused without --txn: an open transaction exists "
+        f"(token={state.get('lock_token')}, origin={state.get('origin')}, "
+        f"source={state.get('source', 'unknown')}, "
+        f"started_at={state.get('started_at', 'unknown')}, "
+        f"last_recorded_stage_at={last}). Nothing was changed. If its owner is "
+        f"not running, roll it back with `abort <root> --txn={state.get('lock_token')}`; "
+        "an ingest that is waiting between verbs or for an answer looks the "
+        "same from outside and would be rolled back too")
+
+
+def _claim_sidecar(root: Path) -> "tuple[Path | None, bool]":
+    """Move the sidecar into the journal dir so no new verb can read it.
+
+    Returns (claimed path or None when the sidecar was already gone, whether this
+    call created the journal dir).
+    """
+    jr = root / transaction.JOURNAL_DIR
+    created = not jr.is_dir()
+    jr.mkdir(parents=True, exist_ok=True)
+    claimed = jr / transaction.CLAIMED_SIDECAR
+    try:
+        os.replace(_sidecar_path(root), claimed)
+    except FileNotFoundError:
+        if created:
+            _rmdir_quiet(jr)
+        return None, False
+    except PermissionError as exc:
+        if created:
+            _rmdir_quiet(jr)
+        raise DriverError(
+            f"abort refused: the sidecar is in use right now ({exc}); retry") from exc
+    return claimed, created
+
+
+def _rmdir_quiet(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
+
+
+def _unclaim_sidecar(root: Path, claimed: Path, created_journal: bool) -> None:
+    """Put a claimed sidecar back; a sidecar a verb wrote meanwhile wins."""
+    if _sidecar_path(root).exists():
+        try:
+            claimed.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        os.replace(claimed, _sidecar_path(root))
+    if created_journal:
+        _rmdir_quiet(root / transaction.JOURNAL_DIR)
+
+
+def abort(wiki_root: str, *, txn: "str | None" = None,
+          not_running: "int | None" = None) -> dict:
     """Manual recovery (D-g): rollback + release_lock + delete sidecar.
 
     Sidecar-INDEPENDENT (F1): `begin` writes the sidecar LAST (after the lock, the
@@ -1510,6 +1644,17 @@ def abort(wiki_root: str) -> dict:
     replays the journal (fixed path under the root — removes the orphan raw) and
     releases the lock regardless of whether the sidecar was ever written. Truly
     nothing present => no-op-with-message. Idempotent (rollback is a no-op replay).
+
+    A transaction that HAS a sidecar is rolled back only when the operator names it
+    with `txn` (the token `begin` returned); without `txn` the call changes nothing
+    and prints the transaction's facts (rc 2). Whether the owning session will come
+    back between verbs is not decidable here; naming the token is the operator's
+    statement that it will not. What IS decidable is refused: while a live pid works
+    on the transaction (an `active-<pid>` mark, or — with no sidecar — the pid in the
+    lock) abort exits rc 2; `not_running` removes one named pid from that check.
+    The sidecar is claimed (moved into the journal dir) BEFORE the live-pid check,
+    so a verb that starts later finds no sidecar, and one that started earlier has
+    already left its mark.
     """
     root = Path(wiki_root)
     state = _read_sidecar(root)
@@ -1517,33 +1662,76 @@ def abort(wiki_root: str) -> dict:
     lock_present = (root / transaction.LOCK_NAME).is_file()
     if state is None and not journal_present and not lock_present:
         return {"aborted": False, "message": "no .llmwiki.txn sidecar; nothing to abort"}
-    # DEC-R1=D ownership check: refuse only when BOTH a sidecar token AND a live
-    # lock token exist and disagree (this residue is a DIFFERENT ingest). When
-    # the sidecar is absent (F1 crash shape) there is no token to compare, so
-    # sidecar-independent recovery from {journal, lock} still proceeds.
+    mismatch = (
+        "lock ownership mismatch; --txn is not the token of this transaction "
+        "— not aborting")
     if state is not None:
-        expected_token = state.get("lock_token")
-        actual_token = transaction.read_lock_token(root)
-        if (expected_token is not None and actual_token is not None
-                and expected_token != actual_token):
-            # P10: this is a REFUSAL (residue belongs to a different ingest),
-            # not a successful no-op — raise the bare DriverError SENTINEL
-            # (rc2 via main()'s bare-DriverError handler) instead of a rc0
-            # {"aborted": false}, matching finish()'s ownership-mismatch
-            # DriverError (:854) for the same DEC-R1=D check.
+        if not txn:
+            raise DriverError(_abort_facts(root, state))
+        if transaction.ownership_mismatch(root, state.get("lock_token"), txn):
+            raise DriverError(mismatch)
+        lock_token = state.get("lock_token")
+    else:
+        lock_token = transaction.read_lock_token(root)
+        if txn and lock_token is not None and txn != lock_token:
+            raise DriverError(mismatch)
+    skip = frozenset({not_running}) if not_running is not None else frozenset()
+    claimed, created_journal = (None, False)
+    own_handle = None
+    restore = False
+    if state is not None:
+        claimed, created_journal = _claim_sidecar(root)
+        if claimed is None:
+            return {"aborted": False, "message": (
+                "the transaction was closed while abort ran; nothing to abort")}
+        restore = True
+    try:
+        live = transaction.live_pids(
+            root, include_lock_pid=state is None, skip=skip)
+        if live:
             raise DriverError(
-                "lock ownership mismatch; residue belongs to a "
-                "different ingest — not aborting")
+                f"abort refused: process(es) {live} are working on this "
+                "transaction; wait for them, or if a pid is not running pass "
+                "--not-running=<pid>")
+        if state is not None and lock_present:
+            if transaction.read_lock_token(root) != lock_token:
+                _unlink_quiet(claimed)
+                restore = False
+                return {"aborted": False, "message": (
+                    "the transaction was closed while abort ran; nothing to abort")}
+        if not lock_present:
+            own_handle = transaction.acquire_lock(root)
+        restore = False
+    finally:
+        if restore:
+            _unclaim_sidecar(root, claimed, created_journal)
     # journal_dir is the fixed path under the root; the sidecar copy is only a hint.
     cp = (_checkpoint_from_sidecar(state) if state is not None
           else transaction.Checkpoint(journal_dir=str(root / transaction.JOURNAL_DIR)))
-    handle = _lock_handle(root)
     try:
         transaction.rollback(root, cp)
     finally:
-        transaction.release_lock(handle)
-        _delete_sidecar(root)
+        if own_handle is not None:
+            transaction.release_lock(own_handle)
+        else:
+            transaction.release_lock_if_token(root, lock_token)
+        if claimed is not None:
+            _unlink_quiet(claimed)
+            try:
+                current = _read_sidecar(root)
+            except ValueError:
+                current = None
+            if (current is not None
+                    and current.get("lock_token") == state.get("lock_token")):
+                _delete_sidecar(root)
     return {"aborted": True, "recovered_without_sidecar": state is None}
+
+
+def _unlink_quiet(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -2596,20 +2784,36 @@ def main(argv: "list[str] | None" = None) -> int:
             )
         elif verb == "plan-fanout":
             if len(pos) < 2:
-                raise DriverUsageError("plan-fanout requires <root> <stage1_proposal_path_or_json>")
-            result = plan_fanout(pos[0], pos[1])
+                raise DriverUsageError(
+                    "plan-fanout requires <root> <stage1_proposal_path_or_json> "
+                    "--txn=<token>")
+            result = plan_fanout(pos[0], pos[1], txn=require_txn(
+                opts.get("txn"), "plan-fanout"))
         elif verb == "finish":
             if len(pos) < 2:
-                raise DriverUsageError("finish requires <root> <outcome:success|fail>")
+                raise DriverUsageError(
+                    "finish requires <root> <outcome:success|fail> --txn=<token>")
             expected = opts.get("expected_pages")
             expected_pages = expected.split(",") if expected else None
             result = finish(pos[0], pos[1],
+                            txn=require_txn(opts.get("txn"), "finish"),
                             expected_pages=expected_pages,
                             title=opts.get("title"))
         elif verb == "abort":
             if len(pos) < 1:
                 raise DriverUsageError("abort requires <root>")
-            result = abort(pos[0])
+            if "txn" in opts and not opts["txn"]:
+                raise DriverUsageError(
+                    "abort: --txn needs a value in --txn=<token> form")
+            not_running = None
+            if "not-running" in opts:
+                try:
+                    not_running = int(opts["not-running"])
+                except ValueError:
+                    raise DriverUsageError(
+                        "abort: --not-running needs an integer pid in "
+                        "--not-running=<pid> form") from None
+            result = abort(pos[0], txn=opts.get("txn"), not_running=not_running)
         elif verb == "enumerate":
             if len(pos) < 2:
                 raise DriverUsageError("enumerate requires <root> <glob>")

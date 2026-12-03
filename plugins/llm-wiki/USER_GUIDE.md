@@ -158,7 +158,7 @@ independent transaction and you get a `succeeded / failed / skipped` summary at 
 
 The page question is asked while that file's import is open, so the wiki's lock is held
 until you answer. If you leave without answering, the lock stays and the next import stops
-and reports it (see *An import stalled* in section 7). With `write_mode=implicit` nothing is
+and reports it (see *A `/wiki-ingest-docs` or `/wiki-ingest-sessions` import stopped before it finished* in section 7). With `write_mode=implicit` nothing is
 asked, and the report lists the pages written.
 
 A non-interactive caller (`claude -p`, a script) has no way to answer. If it cannot ask at
@@ -600,32 +600,45 @@ with nothing to interrupt it. Once built, questions come back quickly.
 **"Another ingest is already running" but nothing is.**
 An import that was killed partway can leave a stale lock behind. If it left only a bare
 lock (no in-progress transaction), you don't need to do anything: the next import notices
-the previous process is gone and clears the lock automatically (the only case where the
-owner's liveness is checked). But if it was killed mid-transaction (a journal dir remains) —
+the previous process is gone and clears the lock automatically. But if it was killed mid-transaction (a journal dir remains) —
 or the lock's owner can't be verified — the lock is NOT auto-cleared, and the import skills
 stop and report it instead of clearing it. First make sure no other session is importing
-into this wiki; then roll back the interrupted import explicitly:
+into this wiki; then look at the open transaction and roll it back explicitly:
 
 ```
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root>
 ```
 
+Run like this, it does not roll anything back yet. When the wiki holds an in-progress
+transaction, it stops with an error and prints that transaction's token, origin, source,
+start time and the time of its last recorded stage. If those details describe an import that
+is really abandoned, run the same command again with the token it printed:
+
+```
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root> --txn=<token>
+```
+
 This returns the wiki to its state *before* the interrupted import (removing any
-half-written source) and releases the lock. `abort` does not check whether the import that
-holds the lock is still running — it rolls back whichever transaction is open — so run it
-only after confirming no other import is active. Run against a live import, it discards that
-import's changes, and that import then fails with `no .llmwiki.txn sidecar`. With no other
-import active, it is safe to run even if the import was interrupted very early.
+half-written source) and releases the lock. `abort` refuses, and changes nothing, while one of
+the steps that mark their work (`plan-fanout`, `finish`, `apply-finish`, `ingest-apply`) is
+running on the transaction; `sweep-start` and `sweep-next` leave no such mark. If the process it
+names is not running, add
+`--not-running=<pid>`. It cannot tell whether an import that is between steps, or waiting
+for your answer, will continue: giving the token is your statement that it will not. Run
+against a live import, it discards that import's changes, and that import then fails with
+`no .llmwiki.txn sidecar`. If the import was interrupted very early, before the transaction
+record was written, no token is needed once its process is gone.
 
 **An import stalled — a lock remains but no pages were written.**
-`/wiki-ingest-docs` (and `/wiki-ingest-sessions`) runs as a multi-step orchestration. On a very
-small/fast model it can drop a step partway — leaving the transaction open, just like an
-interrupted import. Prefer a capable model for imports; to clear a stuck one, use the same
-`abort` shown above. An import that is waiting for your answer to the page question looks
+`/wiki-file` runs as a multi-step orchestration: Claude itself runs the import's steps one after
+another. On a very small/fast model it can drop a step partway — leaving the transaction open,
+just like an interrupted import. Prefer a capable model for imports; to clear a stuck one, use the
+same `abort` shown above. (`/wiki-ingest-docs` and `/wiki-ingest-sessions` run those steps in
+code; for them, see the next entry.) An import that is waiting for your answer to the page question looks
 the same from another session — the lock is held and nothing has been written yet — so
-check that no session is waiting for you before you run `abort`: it discards that import.
+check that no session is waiting for you before you name its token with `--txn`: that discards the import.
 
-**A folder, glob or session-set import stopped before it finished.**
+**A `/wiki-ingest-docs` or `/wiki-ingest-sessions` import stopped before it finished.**
 `/wiki-ingest-docs` and `/wiki-ingest-sessions` run the whole loop in code (`sweep-start`, then
 `sweep-next` after each step) and keep its place in a temporary `llmwiki-sweep-*` folder. If the
 session ended, a question went unanswered or the context was compacted, ask Claude to carry on:
@@ -702,7 +715,7 @@ inconsistent, or its projection type is not transcript; Claude must not guess a
 label. The skill rolls back that transaction's changes; report the gate rather
 than bypassing it. For direct granular
 CLI use, a rejection alone has not rolled back: close the transaction with
-`finish fail`. The full accepted header structure is in
+`finish fail --txn=<token>` (the `txn` that `begin` printed). The full accepted header structure is in
 [the page template](templates/wiki/README.md).
 
 **`/wiki-file` only saved the last exchange.**

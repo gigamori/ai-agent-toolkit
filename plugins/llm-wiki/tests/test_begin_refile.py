@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.core import wiki_log
 from llmwiki.ingest import cc_log_project
 from llmwiki.ingest import ingest_driver as drv
@@ -63,7 +64,7 @@ def _begin(root, sid, kind, turns_path, **kw):
 
 
 def _commit(root, title=None):
-    return drv.finish(str(root), "success", expected_pages=[], title=title)
+    return drv.finish(str(root), "success", expected_pages=[], title=title, txn=txn_of(str(root)))
 
 
 def _raw_text(root, out):
@@ -109,7 +110,7 @@ def test_refile_after_commit_keeps_the_transaction_open_on_the_existing_raw(
     assert Path(catalog).is_file(), (
         "the catalog Stage1 reads is written for the reused raw too")
     assert Path(again["stage1_blob_path"]).parent == Path(catalog).parent
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
     assert (root / first["raw_rel_path"]).exists(), (
         "the reused raw is not journaled, so aborting the refile leaves it")
     assert _quiet(root)
@@ -129,7 +130,7 @@ def test_without_refile_held_turns_are_skipped_and_the_keys_are_zero(
     assert rerun["refiled"] == 0
     assert rerun["reused_raw"] is False
     assert rerun["ledger_skipped"] == 2
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
     assert _quiet(root)
 
 
@@ -175,7 +176,7 @@ def test_refile_shows_own_turns_again_and_still_drops_another_sessions_turns(
     state = json.loads((root / drv.SIDECAR_NAME).read_text(encoding="utf-8"))
     assert [e["hash"] for e in state["pending_ledger_entries"]] == [
         fresh["hash"]]
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -195,10 +196,10 @@ def test_refile_in_a_batch_does_not_show_the_shared_prefix_again(
 
     refile_a = _begin(root, "sid-a", kind, tf_a, refile=True)
     raw_a = _raw_text(root, refile_a)
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
     refile_b = _begin(root, "sid-b", kind, tf_b, refile=True)
     raw_b = _raw_text(root, refile_b)
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
 
     assert "a prefix both sessions carry" in raw_a
     assert refile_a["refiled"] == 2
@@ -292,7 +293,7 @@ def test_cli_accepts_a_bare_refile_and_reports_the_keys(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["refiled"] == 0
     assert out["reused_raw"] is False
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
 
 
 def test_cli_rejects_a_valued_refile(tmp_path):
@@ -324,7 +325,7 @@ def test_cli_without_refile_is_unchanged_for_a_document(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["refiled"] == 0
     assert out["reused_raw"] is False
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
 
 
 @pytest.mark.parametrize("module,kind", [
@@ -385,7 +386,7 @@ def test_refile_without_turns_file_reuses_the_raw_after_a_commit(
     assert again["reused_raw"] is True
     assert again["refiled"] == 2
     assert again["dedup_noop"] is False
-    drv.abort(str(root))
+    drv.abort(str(root), txn=txn_of(str(root)))
     assert _quiet(root)
 
 

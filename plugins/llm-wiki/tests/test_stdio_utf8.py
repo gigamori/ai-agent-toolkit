@@ -109,7 +109,8 @@ def test_ingest_apply_utf8_manifest_survives_cp932_locale(tmp_path):
         [{"rel_path": "wiki/utf8-apply.md", "content": _JP_BODY}],
         ensure_ascii=False,
     )
-    proc = _run_cli(["ingest-apply", str(root), "fe_b"],
+    txn = json.loads(begin.stdout.decode("utf-8"))["txn"]
+    proc = _run_cli(["ingest-apply", str(root), "fe_b", f"--txn={txn}"],
                     stdin_bytes=manifest.encode("utf-8"))
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
     page_bytes = (root / "wiki" / "utf8-apply.md").read_bytes()
@@ -119,7 +120,7 @@ def test_ingest_apply_utf8_manifest_survives_cp932_locale(tmp_path):
         [sys.executable, "-c",
          "import sys; from llmwiki.ingest.ingest_driver import main; "
          "sys.exit(main())",
-         "finish", str(root), "fail"],
+         "finish", str(root), "fail", f"--txn={txn}"],
         capture_output=True, env=env, timeout=120,
     )
     assert finish.returncode == 0, finish.stderr.decode("utf-8", "replace")

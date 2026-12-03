@@ -16,14 +16,14 @@ def _init_wiki_with_txn(tmp_path, origin="fe_b", max_bytes=10485760):
     (tmp_path / "log.md").write_text("# Log\n", encoding="utf-8")
     (tmp_path / transaction.JOURNAL_DIR).mkdir()
     (tmp_path / ".llmwiki.txn").write_text(
-        json.dumps({"max_count": 100, "max_bytes": max_bytes,
+        json.dumps({"lock_token": "tok-fixture", "max_count": 100, "max_bytes": max_bytes,
                     "origin": origin, "doc_type": "" if origin == "fe_b" else "transcript"}),
         encoding="utf-8")
 
 
 def _run_ingest_apply(monkeypatch, root, origin, manifest) -> int:
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(manifest)))
-    return cli._ingest_apply([str(root), origin])
+    return cli._ingest_apply([str(root), origin, "--txn=tok-fixture"])
 
 
 def test_fe_pi_log_maps_to_derived_tier(tmp_path, monkeypatch):

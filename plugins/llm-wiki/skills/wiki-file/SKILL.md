@@ -50,7 +50,8 @@ ledger, never a turn another session owns.
 > (replay it, fail) and always `release_lock`s. Between them the transaction state
 > lives on disk in the `.llmwiki.txn` sidecar — you NEVER thread the journal dir,
 > budget, lock handle, or fe-hash yourself; you pass the driver only the opaque
-> `<root>` (plus `<source>` to `begin`, the per-cluster manifests to `apply-finish`,
+> `<root>` (plus `<source>` to `begin`, the `txn` token that `begin` printed as `--txn` to
+> every later `plan-fanout`, `apply-finish` and `finish`, the per-cluster manifests to `apply-finish`,
 > and — only on a pre-apply stage failure — a `fail` outcome to `finish`).
 > Every byte still passes through `write_tool.WriteSession` inside the
 > `apply-finish` verb YOU run over the workers' returned manifests (the verb
@@ -62,7 +63,7 @@ ledger, never a turn another session owns.
 > D17/D19/D20/D23; gitless-journal-transaction.md.)
 
 If any step would write a wiki page outside the Stage2 allowlist tool, or would have
-you thread transaction state by hand, STOP and report
+you thread transaction state by hand (other than that `txn` token), STOP and report
 `[BLOCKED: write outside transaction/allowlist]`.
 
 > **Model requirement — do not run on a lightweight/minimal model.** This skill is a
@@ -227,7 +228,14 @@ From the printed JSON capture: `declaration`, `raw_rel_path`, `stage1_blob_path`
 `catalog_path` (the absolute path of the list of the pages that already exist and that
 Stage1 can update; `begin` writes it next to the Stage1 blob),
 `origin` (always `fe_b_prime` here), `doc_type` (always `transcript`), `max_count`,
-`max_bytes`, `apply_fanout_k`, `dedup_noop`, `ledger_skipped`, `refiled`, `reused_raw`, `redaction_flags`.
+`max_bytes`, `apply_fanout_k`, `dedup_noop`, `ledger_skipped`, `refiled`, `reused_raw`, `redaction_flags`,
+`txn` (this run's transaction token).
+
+Keep `txn` as `$TXN` and pass it as `--txn="$TXN"` to every later `plan-fanout`, `apply-finish`
+and `finish fail` call of this run. Take the value from THIS `begin`'s JSON: never reuse an
+earlier run's `txn`, and never read it from `.llmwiki.txn` or `.llmwiki.lock`. A driver verb that
+exits 64 and names `--txn` was called without it: repeat that same call with `--txn="$TXN"`.
+`txn` is `null` only when `dedup_noop` is `true`, which opens no transaction.
 
 Then:
 
@@ -309,7 +317,7 @@ JSON — **use that path verbatim; do not reconstruct a temp path yourself** (#1
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest plan-fanout \
-  "$WIKI_ROOT" "$STAGE1_BLOB_PATH"
+  "$WIKI_ROOT" "$STAGE1_BLOB_PATH" --txn="$TXN"
 ```
 
 Always call it, even when the touched count is ≤ K (D-COV: a single-cluster run still
@@ -441,7 +449,7 @@ Two carve-outs, both deliberate:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
-  "$WIKI_ROOT" fe_b_prime \
+  "$WIKI_ROOT" fe_b_prime --txn="$TXN" \
   --manifest "$MANIFEST_0" --manifest "$MANIFEST_1" ... \
   --title="$TITLE"
 ```
@@ -452,7 +460,7 @@ When `clusters` is `[]` the call has no `--manifest`:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
-  "$WIKI_ROOT" fe_b_prime \
+  "$WIKI_ROOT" fe_b_prime --txn="$TXN" \
   --title="$TITLE"
 ```
 
@@ -494,7 +502,7 @@ Stage1/Stage2 error, or a `plan-fanout` budget gate), the transaction is still o
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest finish \
-  "$WIKI_ROOT" fail
+  "$WIKI_ROOT" fail --txn="$TXN"
 ```
 
 The driver prints `{"rolled_back": true}` (journal replayed, lock released, sidecar
@@ -533,12 +541,18 @@ This rule outranks everything else in this skill: the failure-continue handling,
 - Report the wiki root, the stderr line(s) that triggered the stop, and the results so far.
 - Before stopping, do only the exit handling that leaves the wiki root untouched, and only if this skill has it: write the run summary (the counts so far, the number of items left untouched, and this signal as the reason for stopping) and remove temporary directories.
 
-**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root. Then run:
+**Operator recovery.** The operator, not the orchestrator, recovers. First confirm that no other session or process is ingesting into this wiki root, and that the session that opened the transaction is not waiting between verbs or for an answer. Then run `abort` without a token:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT"
 ```
 
-Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery. It rolls back the open transaction whoever owns it: it checks only that the sidecar token and the lock token match, not whether the owner is still running.
+When the root holds an open transaction this changes nothing: it exits 2 and prints the transaction's token, origin, source, start time and the time of its last recorded stage. If those facts describe a transaction that is really abandoned, name it:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort "$WIKI_ROOT" --txn="<token printed by the first call>"
+```
+
+`abort` also exits 2, changing nothing, while one of the verbs that mark their work (`plan-fanout`, `finish`, `apply-finish`, `ingest-apply`) is running on the transaction (or, with no sidecar, while the process that owns the lock is running); `sweep-start` and `sweep-next` leave no such mark. A pid that is not running but still blocks it is released with `--not-running=<pid>`. `abort` cannot tell whether a session that is between verbs or waiting for an answer will come back; naming `--txn` is the operator's statement that it will not. Residue with no sidecar (an interrupted `begin`) needs no token once its process is gone. Then run this skill again. Never clear residue by hand (`rm -f` and the like); `abort` is the only recovery.
 
 ⟦INGEST-DISCIPLINE⟧ Before every driver call, re-confirm: no delegation, no wrapper scripts, no stdout-parsing tools, no manual lock removal — one verb, one Bash invocation.

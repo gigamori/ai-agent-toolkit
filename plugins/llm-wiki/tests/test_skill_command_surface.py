@@ -278,6 +278,63 @@ def test_shared_rule_quotes_the_driver_residue_signals(signal, source_files, nee
     )
 
 
+_TXN_VERBS = ("plan-fanout", "apply-finish", "finish")
+_TXN_FLAG = '--txn="$TXN"'
+_DRIVER_COMMAND = re.compile(r"llmwiki-ingest ingest (\S+)")
+
+
+def _driver_commands(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    text = body.replace("\r\n", "\n")
+    commands = []
+    for block in re.findall(r"```bash\n(.*?)```", text, re.DOTALL):
+        joined = block.replace("\\\n", " ")
+        for line in joined.split("\n"):
+            m = _DRIVER_COMMAND.search(line)
+            if m:
+                commands.append((m.group(1), line))
+    return commands
+
+
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
+def test_every_transaction_verb_command_carries_the_begin_token(skill_dir):
+    commands = [(verb, line) for verb, line in _driver_commands(skill_dir)
+                if verb in _TXN_VERBS]
+    assert {verb for verb, _ in commands} == set(_TXN_VERBS), (
+        f"{skill_dir}: expected a command block for each of {_TXN_VERBS}; "
+        f"found {sorted({verb for verb, _ in commands})}")
+    missing = [line.strip() for _, line in commands if _TXN_FLAG not in line]
+    assert not missing, (
+        f"{skill_dir}: a driver verb that works on the open transaction is refused "
+        f"without the token begin returned; commands without {_TXN_FLAG}: {missing}")
+
+
+@pytest.mark.parametrize("skill_dir", _FILE_SKILL)
+def test_begin_value_list_names_the_token_and_forbids_reading_it_from_disk(skill_dir):
+    _, body = _load_skill_md(skill_dir)
+    flat = _flat(body)
+    assert "`txn`" in flat, f"{skill_dir}: begin's captured values must include `txn`"
+    assert "never read it from `.llmwiki.txn` or `.llmwiki.lock`" in flat, (
+        f"{skill_dir}: the token must come from begin's JSON, not from the files on disk")
+    assert "never reuse an earlier" in flat, (
+        f"{skill_dir}: a token from another item must not be reused")
+
+
+@pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
+def test_residue_rule_describes_the_two_step_abort_and_drops_the_token_only_claim(skill_dir):
+    section, _ = _residue_section(skill_dir)
+    text = _section_text(section)
+    assert 'ingest abort "$WIKI_ROOT"\n' in text, (
+        f"{skill_dir}: the first abort call carries no token")
+    assert 'ingest abort "$WIKI_ROOT" --txn=' in text, (
+        f"{skill_dir}: the second abort call names the transaction with --txn")
+    assert "--not-running=" in text, f"{skill_dir}: the pid release flag is missing"
+    assert "checks only that the sidecar token and the lock token match" not in text, (
+        f"{skill_dir}: abort no longer decides on the tokens alone")
+    assert "Do NOT run `ingest abort`, do NOT call `finish fail`" in text, (
+        f"{skill_dir}: the orchestrator's ban on abort and finish fail must stay")
+
+
 _INERT_KEYS = ("activation_scope", "read_grounding")
 _INERT_FILES = [
     "README.md", "README_ja.md", "USER_GUIDE.md", "USER_GUIDE_ja.md",

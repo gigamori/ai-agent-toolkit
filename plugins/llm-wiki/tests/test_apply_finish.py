@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import apply_finish as af
 from llmwiki.ingest import cc_log_project
@@ -66,7 +67,7 @@ def _begin_and_plan(tmp_path, touched, *, k="1", note=""):
     src = tmp_path / "input.txt"
     src.write_text("apply-finish fixture " + ",".join(touched) + note, encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k=k)
-    out = drv.plan_fanout(str(tmp_path), json.dumps(touched))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(touched), txn=txn_of(str(tmp_path)))
     return out["clusters"]
 
 
@@ -81,7 +82,7 @@ def test_apply_finish_success_contract(tmp_path, capsys):
                         [{"rel_path": "wiki/b.md", "content": "# B"}])
 
     rc = af.run_apply_finish_cli(
-        [str(tmp_path), "fe_b", "--manifest", m0, "--manifest", m1,
+        [str(tmp_path), "fe_b", f"--txn={txn_of(tmp_path)}", "--manifest", m0, "--manifest", m1,
          "--title=two clusters"])
     assert rc == 0
 
@@ -110,7 +111,7 @@ def test_apply_finish_manifest_count_mismatch_rolls_back(tmp_path):
                         [{"rel_path": "wiki/a.md", "content": "# A"}])
 
     with pytest.raises(af.ApplyFinishRejected) as ei:
-        af.apply_finish(str(tmp_path), "fe_b", [m0])
+        af.apply_finish(str(tmp_path), "fe_b", [m0], txn=txn_of(str(tmp_path)))
     assert ei.value.gate == "manifest_count"
     assert not (tmp_path / "wiki" / "a.md").exists()
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
@@ -127,7 +128,7 @@ def test_apply_finish_rel_path_not_in_cluster_rolls_back(tmp_path):
                         [{"rel_path": "wiki/c.md", "content": "# C"}])
 
     with pytest.raises(af.ApplyFinishRejected) as ei:
-        af.apply_finish(str(tmp_path), "fe_b", [m0, m1])
+        af.apply_finish(str(tmp_path), "fe_b", [m0, m1], txn=txn_of(str(tmp_path)))
     assert ei.value.gate == "cluster_pageset"
     assert not (tmp_path / "wiki" / "a.md").exists()
     assert not (tmp_path / "wiki" / "c.md").exists()
@@ -141,7 +142,7 @@ def test_apply_finish_second_manifest_reject_rolls_back_first(tmp_path, capsys, 
     state = drv._read_sidecar(tmp_path)
     state["apply_fanout_k"] = 1
     drv._write_sidecar(tmp_path, state)
-    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/derived/a.md", "wiki/derived/b.md"]))
+    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/derived/a.md", "wiki/derived/b.md"]), txn=txn_of(str(tmp_path)))
     state = drv._read_sidecar(tmp_path)
     state["planned_clusters"][1] = ["wiki/b.md"]
     drv._write_sidecar(tmp_path, state)
@@ -151,7 +152,7 @@ def test_apply_finish_second_manifest_reject_rolls_back_first(tmp_path, capsys, 
                         [{"rel_path": "wiki/b.md", "content": "# B"}])
 
     rc = af.run_apply_finish_cli(
-        [str(tmp_path), "fe_b_prime", "--manifest", m0, "--manifest", m1])
+        [str(tmp_path), "fe_b_prime", f"--txn={txn_of(tmp_path)}", "--manifest", m0, "--manifest", m1])
     assert rc == 1
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"rolled_back": True}
@@ -172,7 +173,7 @@ def test_apply_finish_refuses_foreign_lock(tmp_path):
         json.dumps({"pid": os.getpid(), "token": "FOREIGN"}), encoding="utf-8")
 
     with pytest.raises(drv.DriverError, match="ownership mismatch"):
-        af.apply_finish(str(tmp_path), "fe_b", [m0])
+        af.apply_finish(str(tmp_path), "fe_b", [m0], txn=txn_of(str(tmp_path)))
     assert (tmp_path / tx.LOCK_NAME).exists()
     assert (tmp_path / drv.SIDECAR_NAME).exists()
     assert not (tmp_path / "wiki" / "a.md").exists()
@@ -194,7 +195,7 @@ def test_apply_finish_cross_cluster_combined_over_budget_rolls_back(tmp_path, ca
                         [{"rel_path": "wiki/c.md", "content": body}])
 
     rc = af.run_apply_finish_cli(
-        [str(tmp_path), "fe_b", "--manifest", m0, "--manifest", m1,
+        [str(tmp_path), "fe_b", f"--txn={txn_of(tmp_path)}", "--manifest", m0, "--manifest", m1,
          "--manifest", m2])
     assert rc == 1
     captured = capsys.readouterr()
@@ -221,7 +222,7 @@ def test_apply_finish_cross_cluster_under_combined_budget_succeeds(tmp_path, cap
                         [{"rel_path": "wiki/c.md", "content": body}])
 
     rc = af.run_apply_finish_cli(
-        [str(tmp_path), "fe_b", "--manifest", m0, "--manifest", m1,
+        [str(tmp_path), "fe_b", f"--txn={txn_of(tmp_path)}", "--manifest", m0, "--manifest", m1,
          "--manifest", m2])
     assert rc == 0, (
         "the same three manifests commit under the default budget, so the sibling "
@@ -255,7 +256,7 @@ def _unmet(*checks):
 
 def _run_cli(argv, capsys):
     capsys.readouterr()
-    rc = af.run_apply_finish_cli(argv)
+    rc = af.run_apply_finish_cli([argv[0], argv[1], f"--txn={txn_of(argv[0])}", *argv[2:]])
     return rc, capsys.readouterr()
 
 
@@ -324,7 +325,7 @@ def _open_update(tmp_path, monkeypatch, name, origin, rel, old_text):
     page = _seed_page(root, rel, old_text) if old_text is not None else root / rel
     if origin == "fe_b_prime":
         _begin_derived(root, monkeypatch)
-        drv.plan_fanout(str(root), json.dumps([rel]))
+        drv.plan_fanout(str(root), json.dumps([rel]), txn=txn_of(str(root)))
     else:
         _begin_and_plan(root, [rel])
     return root, page
@@ -661,7 +662,7 @@ def test_apply_finish_reports_no_carried_line_when_a_later_manifest_rolls_the_ru
     state = drv._read_sidecar(root)
     state["apply_fanout_k"] = 1
     drv._write_sidecar(root, state)
-    drv.plan_fanout(str(root), json.dumps([rel, "wiki/derived/b.md"]))
+    drv.plan_fanout(str(root), json.dumps([rel, "wiki/derived/b.md"]), txn=txn_of(str(root)))
     state = drv._read_sidecar(root)
     state["planned_clusters"][1] = ["wiki/b.md"]
     drv._write_sidecar(root, state)

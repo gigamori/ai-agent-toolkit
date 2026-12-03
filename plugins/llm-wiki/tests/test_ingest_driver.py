@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import cc_log_project
 from llmwiki.write import transaction as tx
@@ -59,7 +60,8 @@ def test_begin_finish_success_round_trip(tmp_path):
     (tmp_path / "wiki" / "page.md").write_text("# Page", encoding="utf-8")
 
     res = drv.finish(str(tmp_path), "success",
-                     expected_pages=["wiki/page.md"], title="page")
+                     expected_pages=["wiki/page.md"], title="page",
+                     txn=txn_of(str(tmp_path)))
     assert res == {"committed": True}
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
     assert not (tmp_path / tx.LOCK_NAME).exists()
@@ -77,7 +79,7 @@ def test_finish_fail_replays_and_cleans_orphan_raw(tmp_path):
     raw_rel = f"raw/{fe_hash}.txt"
     assert (tmp_path / raw_rel).exists()
 
-    res = drv.finish(str(tmp_path), "fail")
+    res = drv.finish(str(tmp_path), "fail", txn=txn_of(str(tmp_path)))
     assert res == {"rolled_back": True}
     assert not (tmp_path / raw_rel).exists()
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
@@ -105,7 +107,8 @@ def test_finish_success_failure_rolls_back(tmp_path, monkeypatch):
 
     with pytest.raises(RuntimeError):
         drv.finish(str(tmp_path), "success",
-                   expected_pages=["wiki/page.md"], title="page")
+                   expected_pages=["wiki/page.md"], title="page",
+                   txn=txn_of(str(tmp_path)))
 
     assert not (tmp_path / raw_rel).exists()
     assert not (tmp_path / "wiki" / "page.md").exists()
@@ -123,7 +126,7 @@ def test_abort_replays_and_deletes_sidecar(tmp_path):
     raw_rel = f"raw/{fe_hash}.txt"
     assert (tmp_path / raw_rel).exists()
 
-    res = drv.abort(str(tmp_path))
+    res = drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
     assert res["aborted"] is True
     assert not (tmp_path / raw_rel).exists()
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
@@ -132,14 +135,16 @@ def test_abort_replays_and_deletes_sidecar(tmp_path):
 
 def test_abort_no_sidecar_is_noop_with_message(tmp_path):
     _init_wiki(tmp_path)
-    res = drv.abort(str(tmp_path))
+    res = drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
     assert res["aborted"] is False
     assert "message" in res
 
 
 def test_abort_recovers_crashed_begin_without_sidecar(tmp_path):
     _init_wiki(tmp_path)
-    tx.acquire_lock(str(tmp_path))
+    handle = tx.acquire_lock(str(tmp_path))
+    (tmp_path / tx.LOCK_NAME).write_text(
+        json.dumps({"pid": 2**31 - 1, "token": handle.token}), encoding="utf-8")
     tx.checkpoint(str(tmp_path))
     tx.journal_before_write(str(tmp_path), ["raw/deadbeef.txt"])
     (tmp_path / "raw").mkdir(exist_ok=True)
@@ -161,7 +166,7 @@ def test_dedup_noop_path(tmp_path):
     src.write_text("stable third-party content", encoding="utf-8")
 
     drv.begin(str(tmp_path), str(src), kind="fe_b")
-    drv.finish(str(tmp_path), "success", title="first")
+    drv.finish(str(tmp_path), "success", title="first", txn=txn_of(str(tmp_path)))
 
     out = drv.begin(str(tmp_path), str(src), kind="fe_b")
     assert out["dedup_noop"] is True
@@ -176,7 +181,7 @@ def test_dedup_begin_auto_closes_without_residue(tmp_path):
     src.write_text("owned third-party content", encoding="utf-8")
 
     drv.begin(str(tmp_path), str(src), kind="fe_b")
-    drv.finish(str(tmp_path), "success", title="owned")
+    drv.finish(str(tmp_path), "success", title="owned", txn=txn_of(str(tmp_path)))
 
     out = drv.begin(str(tmp_path), str(src), kind="fe_b")
     assert out["dedup_noop"] is True
@@ -197,9 +202,9 @@ def test_plan_fanout_under_k_one_cluster(tmp_path):
     src.write_text("x", encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b")
     touched = [f"wiki/p{i}.md" for i in range(7)]
-    out = drv.plan_fanout(str(tmp_path), json.dumps({"touched": touched}))
+    out = drv.plan_fanout(str(tmp_path), json.dumps({"touched": touched}), txn=txn_of(str(tmp_path)))
     assert out["clusters"] == [touched]
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_over_k_ceil_split_each_le_k(tmp_path):
@@ -208,12 +213,12 @@ def test_plan_fanout_over_k_ceil_split_each_le_k(tmp_path):
     src.write_text("x", encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b")
     touched = [f"wiki/p{i}.md" for i in range(23)]
-    out = drv.plan_fanout(str(tmp_path), json.dumps(touched))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(touched), txn=txn_of(str(tmp_path)))
     clusters = out["clusters"]
     assert len(clusters) == 3
     assert all(len(c) <= 10 for c in clusters)
     assert [p for c in clusters for p in c] == touched
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_manifest_paths_inline_json_uses_system_temp(tmp_path):
@@ -222,7 +227,7 @@ def test_plan_fanout_manifest_paths_inline_json_uses_system_temp(tmp_path):
     src.write_text("x", encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b")
     touched = [f"wiki/p{i}.md" for i in range(23)]
-    out = drv.plan_fanout(str(tmp_path), json.dumps(touched))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(touched), txn=txn_of(str(tmp_path)))
     state = drv._read_sidecar(tmp_path)
     fe_hash12 = state["fe_hash"][:12]
     assert len(out["manifest_paths"]) == len(out["clusters"]) == 3
@@ -231,7 +236,7 @@ def test_plan_fanout_manifest_paths_inline_json_uses_system_temp(tmp_path):
         assert path.is_absolute()
         assert path.parent == Path(tempfile.gettempdir())
         assert path.name == f"manifest-{fe_hash12}-{i}.json"
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_manifest_paths_file_input_parented_at_blob_dir(tmp_path):
@@ -244,7 +249,7 @@ def test_plan_fanout_manifest_paths_file_input_parented_at_blob_dir(tmp_path):
     blobdir.mkdir()
     proposal_path = blobdir / "stage1.json"
     proposal_path.write_text(json.dumps({"touched": touched}), encoding="utf-8")
-    out = drv.plan_fanout(str(tmp_path), str(proposal_path))
+    out = drv.plan_fanout(str(tmp_path), str(proposal_path), txn=txn_of(str(tmp_path)))
     state = drv._read_sidecar(tmp_path)
     fe_hash12 = state["fe_hash"][:12]
     assert len(out["manifest_paths"]) == len(out["clusters"])
@@ -253,7 +258,7 @@ def test_plan_fanout_manifest_paths_file_input_parented_at_blob_dir(tmp_path):
         assert path.is_absolute()
         assert path.parent == blobdir
         assert path.name == f"manifest-{fe_hash12}-{i}.json"
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_manifest_paths_file_under_out_dir_rides_cleanup(tmp_path):
@@ -266,11 +271,11 @@ def test_plan_fanout_manifest_paths_file_under_out_dir_rides_cleanup(tmp_path):
     out_dir.mkdir()
     proposal_path = out_dir / "stage1.json"
     proposal_path.write_text(json.dumps(touched), encoding="utf-8")
-    out = drv.plan_fanout(str(tmp_path), str(proposal_path))
+    out = drv.plan_fanout(str(tmp_path), str(proposal_path), txn=txn_of(str(tmp_path)))
     assert len(out["manifest_paths"]) == 3
     for p in out["manifest_paths"]:
         assert Path(p).parent == out_dir
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_manifests_inherit_the_per_run_stage1_dir(tmp_path):
@@ -281,12 +286,12 @@ def test_plan_fanout_manifests_inherit_the_per_run_stage1_dir(tmp_path):
     blob = Path(out["stage1_blob_path"])
     blob.write_text(json.dumps({"touched": ["wiki/p0.md"]}), encoding="utf-8")
 
-    planned = drv.plan_fanout(str(tmp_path), str(blob))
+    planned = drv.plan_fanout(str(tmp_path), str(blob), txn=txn_of(str(tmp_path)))
     assert planned["manifest_paths"], "expected at least one manifest path"
     for p in planned["manifest_paths"]:
         assert Path(p).parent == blob.parent
         assert Path(p).parent.name.startswith(drv._STAGE1_DIR_PREFIX)
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
     shutil.rmtree(blob.parent, ignore_errors=True)
 
 
@@ -295,16 +300,16 @@ def test_plan_fanout_manifest_paths_empty_touched_aligned(tmp_path):
     src = tmp_path / "input.txt"
     src.write_text("x", encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b")
-    out = drv.plan_fanout(str(tmp_path), json.dumps([]))
+    out = drv.plan_fanout(str(tmp_path), json.dumps([]), txn=txn_of(str(tmp_path)))
     assert out["clusters"] == []
     assert out["manifest_paths"] == []
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_requires_sidecar(tmp_path):
     _init_wiki(tmp_path)
     with pytest.raises(drv.DriverError):
-        drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md"]))
+        drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md"]), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_over_max_count_hits_human_gate(tmp_path):
@@ -314,9 +319,9 @@ def test_plan_fanout_over_max_count_hits_human_gate(tmp_path):
     drv.begin(str(tmp_path), str(src), kind="fe_b")
     touched = [f"wiki/p{i}.md" for i in range(101)]
     with pytest.raises(drv.DriverError) as ei:
-        drv.plan_fanout(str(tmp_path), json.dumps(touched))
+        drv.plan_fanout(str(tmp_path), json.dumps(touched), txn=txn_of(str(tmp_path)))
     assert "budget overflow" in str(ei.value)
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_stage1_blob_path_absolute_under_out_dir(tmp_path):
@@ -330,7 +335,7 @@ def test_begin_stage1_blob_path_absolute_under_out_dir(tmp_path):
     assert blob.is_absolute()
     assert blob.parent == out_dir
     assert blob.name == "stage1-input.json"
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_stage1_blob_path_defaults_to_a_per_run_temp_dir(tmp_path):
@@ -344,7 +349,7 @@ def test_begin_stage1_blob_path_defaults_to_a_per_run_temp_dir(tmp_path):
     assert blob.parent.name.startswith(drv._STAGE1_DIR_PREFIX)
     assert blob.parent.parent == Path(tempfile.gettempdir())
     assert blob.parent.is_dir()
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
     shutil.rmtree(blob.parent, ignore_errors=True)
 
 
@@ -355,12 +360,12 @@ def test_begin_stage1_blob_dir_is_unique_per_run(tmp_path):
 
     first = drv.begin(str(tmp_path), str(src), kind="fe_b")
     blob1 = Path(first["stage1_blob_path"])
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
     src.write_text("second", encoding="utf-8")
     second = drv.begin(str(tmp_path), str(src), kind="fe_b")
     blob2 = Path(second["stage1_blob_path"])
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
     assert blob1.name == blob2.name
     assert blob1 != blob2
@@ -379,7 +384,7 @@ def test_begin_dedup_noop_creates_no_stage1_dir(tmp_path):
 
     first = drv.begin(str(tmp_path), str(src), kind="fe_b")
     assert first["dedup_noop"] is False
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="dup")
+    drv.finish(str(tmp_path), "success", expected_pages=[], title="dup", txn=txn_of(str(tmp_path)))
     shutil.rmtree(Path(first["stage1_blob_path"]).parent, ignore_errors=True)
 
     before = set(Path(tempfile.gettempdir()).glob(f"{drv._STAGE1_DIR_PREFIX}*"))
@@ -404,7 +409,7 @@ def test_begin_with_out_dir_creates_no_extra_stage1_dir(tmp_path):
 
     assert Path(out["stage1_blob_path"]).parent == out_dir
     assert after == before, "begin created a stage1 temp dir despite --out_dir"
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def _begin_fe_b_prime(tmp_path, monkeypatch, sid="sid-x"):
@@ -425,20 +430,20 @@ def test_plan_fanout_derived_origin_rejects_base_tier(tmp_path, monkeypatch):
     _init_wiki(tmp_path)
     _begin_fe_b_prime(tmp_path, monkeypatch)
     with pytest.raises(drv.DriverError, match="tier mismatch"):
-        drv.plan_fanout(str(tmp_path), json.dumps(["wiki/db-spec/foo.md"]))
+        drv.plan_fanout(str(tmp_path), json.dumps(["wiki/db-spec/foo.md"]), txn=txn_of(str(tmp_path)))
     sidecar = json.loads(
         (tmp_path / drv.SIDECAR_NAME).read_text(encoding="utf-8"))
     assert "planned_clusters" not in sidecar
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_plan_fanout_derived_origin_accepts_derived_tier(tmp_path, monkeypatch):
     _init_wiki(tmp_path)
     _begin_fe_b_prime(tmp_path, monkeypatch)
     touched = ["wiki/derived/db-spec/foo.md", "wiki/derived/db-spec/bar.md"]
-    out = drv.plan_fanout(str(tmp_path), json.dumps(touched))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(touched), txn=txn_of(str(tmp_path)))
     assert out["clusters"] == [touched]
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_binary_source_is_clean_driver_error(tmp_path):
@@ -475,7 +480,7 @@ def test_begin_jsonl_explicit_fe_b_bypasses_gate(tmp_path):
     out = drv.begin(str(tmp_path), str(src), kind="fe_b")
     assert out["origin"] == drv.ORIGIN_FE_B
     assert out["dedup_noop"] is False
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_jsonl_explicit_fe_b_prime_bypasses_gate(tmp_path, monkeypatch):
@@ -496,7 +501,7 @@ def test_begin_jsonl_explicit_fe_b_prime_bypasses_gate(tmp_path, monkeypatch):
 
     out = drv.begin(str(tmp_path), str(src), kind="fe_b_prime")
     assert out["origin"] == drv.ORIGIN_FE_B_PRIME
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_non_jsonl_auto_unaffected(tmp_path):
@@ -505,7 +510,7 @@ def test_begin_non_jsonl_auto_unaffected(tmp_path):
     src.write_text("plain text source", encoding="utf-8")
     out = drv.begin(str(tmp_path), str(src))
     assert out["origin"] == drv.ORIGIN_FE_B
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_consistency_violation_aborts_begin_before_locking(tmp_path):
@@ -531,10 +536,10 @@ def test_sidecar_schema_keys(tmp_path):
     assert set(state) == {
         "journal_dir", "origin", "doc_type",
         "max_count", "max_bytes", "apply_fanout_k", "fe_hash", "pid",
-        "lock_token", "pending_ledger_entries",
+        "lock_token", "started_at", "source", "pending_ledger_entries",
     }
     assert state["pending_ledger_entries"] == []
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_finish_refuses_on_lock_ownership_mismatch(tmp_path):
@@ -547,7 +552,7 @@ def test_finish_refuses_on_lock_ownership_mismatch(tmp_path):
         json.dumps({"pid": os.getpid(), "token": "FOREIGN"}), encoding="utf-8")
 
     with pytest.raises(drv.DriverError) as ei:
-        drv.finish(str(tmp_path), "success", expected_pages=[], title="x")
+        drv.finish(str(tmp_path), "success", expected_pages=[], title="x", txn=txn_of(str(tmp_path)))
     assert "ownership mismatch" in str(ei.value)
     assert (tmp_path / tx.LOCK_NAME).exists()
     assert (tmp_path / drv.SIDECAR_NAME).exists()
@@ -562,7 +567,7 @@ def test_abort_refuses_on_lock_ownership_mismatch(tmp_path):
         json.dumps({"pid": os.getpid(), "token": "FOREIGN"}), encoding="utf-8")
 
     with pytest.raises(drv.DriverError) as ei:
-        drv.abort(str(tmp_path))
+        drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
     assert "ownership mismatch" in str(ei.value)
     assert (tmp_path / tx.LOCK_NAME).exists()
     assert (tmp_path / drv.SIDECAR_NAME).exists()
@@ -633,7 +638,7 @@ def test_path_a_begin_finish_fe_pi_log_round_trip(tmp_path, monkeypatch):
     sidecar = json.loads((wiki_root / drv.SIDECAR_NAME).read_text(encoding="utf-8"))
     assert sidecar["origin"] == "fe_pi_log"
 
-    res = drv.finish(str(wiki_root), "success", expected_pages=[], title=sid)
+    res = drv.finish(str(wiki_root), "success", expected_pages=[], title=sid, txn=txn_of(str(wiki_root)))
     assert res == {"committed": True}
 
     log_text = (wiki_root / "log.md").read_text(encoding="utf-8")
@@ -729,7 +734,7 @@ def test_begin_ledger_diff_runs_inside_lock(tmp_path, monkeypatch):
         encoding="utf-8"))
     pending_hashes = [e["hash"] for e in sidecar["pending_ledger_entries"]]
     assert pending_hashes == [h2]
-    drv.finish(str(tmp_path), "fail")
+    drv.finish(str(tmp_path), "fail", txn=txn_of(str(tmp_path)))
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
     assert not (tmp_path / tx.LOCK_NAME).exists()
 
@@ -829,7 +834,7 @@ def test_begin_turns_channel_does_not_require_a_session_log(tmp_path, monkeypatc
             cc_log_project.ProjectionResult(markdown="# CC Session transcript\n"))
     out = drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime", turns=str(tf))
     assert out["origin"] == drv.ORIGIN_FE_B_PRIME
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_rejects_unknown_cutoff_value(tmp_path):
@@ -869,7 +874,7 @@ def test_begin_applies_cutoff_on_the_path_a_channel(tmp_path, monkeypatch):
                     cutoff=drv._CUTOFF_LAST_USER)
     assert [t["uuid"] for t in seen["turns"]] == ["u1", "a1"]
     assert out["cutoff_dropped"] == 1
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_reports_zero_cutoff_dropped_without_the_flag(tmp_path, monkeypatch):
@@ -884,7 +889,7 @@ def test_begin_reports_zero_cutoff_dropped_without_the_flag(tmp_path, monkeypatc
             cc_log_project.ProjectionResult(markdown="# CC Session transcript\n"))
     out = drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime")
     assert out["cutoff_dropped"] == 0
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def _write_turns(tmp_path, turns, sid="sid-a"):
@@ -907,7 +912,7 @@ def test_turns_hash_verify_accepts_a_pure_subset(tmp_path, monkeypatch):
 
     drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime", turns=str(tf))
     assert [t["uuid"] for t in seen["turns"]] == ["u1"]
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_turns_hash_verify_rejects_edited_text(tmp_path):
@@ -988,7 +993,7 @@ def test_turns_speaker_verify_accepts_every_projector_heading(
 
     drv.begin(str(tmp_path), "sid-a", kind="fe_b_prime", turns=str(tf))
     assert seen["speakers"] == [speaker]
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_turns_speaker_verify_leaves_pi_turns_without_a_speaker_alone(
@@ -1012,7 +1017,7 @@ def test_turns_speaker_verify_leaves_pi_turns_without_a_speaker_alone(
     drv.begin(str(tmp_path), "sid-a", kind="fe_pi_log", turns=str(tf))
     assert [t["uuid"] for t in seen["turns"]] == ["e1"], (
         "a pi turn carries no speaker, so the speaker check must not apply to it")
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_project_batch_cleanup_refuses_wrong_prefix():
@@ -1092,7 +1097,7 @@ def _apply_cluster(monkeypatch, root, origin, ordinal, manifest) -> int:
     import io
     from llmwiki import cli
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(manifest)))
-    return cli._ingest_apply([str(root), origin, str(ordinal)])
+    return cli._ingest_apply([str(root), origin, str(ordinal), f"--txn={txn_of(root)}"])
 
 
 def test_c2_cluster_drop_finish_rolls_back(tmp_path, monkeypatch):
@@ -1101,7 +1106,7 @@ def test_c2_cluster_drop_finish_rolls_back(tmp_path, monkeypatch):
     src.write_text("c2 cluster drop", encoding="utf-8")
 
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k="1")
-    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md", "wiki/b.md"]))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md", "wiki/b.md"]), txn=txn_of(str(tmp_path)))
     assert len(out["clusters"]) == 2
     sidecar = json.loads((tmp_path / drv.SIDECAR_NAME).read_text(encoding="utf-8"))
     assert sidecar["planned_clusters"] == [["wiki/a.md"], ["wiki/b.md"]]
@@ -1111,7 +1116,7 @@ def test_c2_cluster_drop_finish_rolls_back(tmp_path, monkeypatch):
     assert rc == 0
 
     with pytest.raises(drv.DriverError, match="never dispatched"):
-        drv.finish(str(tmp_path), "success")
+        drv.finish(str(tmp_path), "success", txn=txn_of(str(tmp_path)))
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
     assert not (tmp_path / tx.LOCK_NAME).exists()
     assert not (tmp_path / tx.JOURNAL_DIR).exists()
@@ -1124,7 +1129,7 @@ def test_c2_empty_manifest_cluster_is_not_false_positive(tmp_path, monkeypatch):
     src.write_text("c2 empty manifest", encoding="utf-8")
 
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k="1")
-    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md"]))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md"]), txn=txn_of(str(tmp_path)))
     assert len(out["clusters"]) == 1
 
     rc = _apply_cluster(monkeypatch, tmp_path, "fe_b", 0, [])
@@ -1136,7 +1141,7 @@ def test_c2_empty_manifest_cluster_is_not_false_positive(tmp_path, monkeypatch):
         "the dispatch check does not read it as a dropped cluster"
     )
 
-    res = drv.finish(str(tmp_path), "success")
+    res = drv.finish(str(tmp_path), "success", txn=txn_of(str(tmp_path)))
     assert res == {"committed": True}
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
 
@@ -1147,11 +1152,11 @@ def test_c2_explicit_expected_pages_backward_compat(tmp_path):
     src.write_text("c2 explicit expected", encoding="utf-8")
 
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k="1")
-    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md", "wiki/b.md"]))
+    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md", "wiki/b.md"]), txn=txn_of(str(tmp_path)))
     (tmp_path / "wiki").mkdir(exist_ok=True)
     (tmp_path / "wiki" / "page.md").write_text("# Page", encoding="utf-8")
 
-    res = drv.finish(str(tmp_path), "success", expected_pages=["wiki/page.md"])
+    res = drv.finish(str(tmp_path), "success", expected_pages=["wiki/page.md"], txn=txn_of(str(tmp_path)))
     assert res == {"committed": True}
 
 
@@ -1161,10 +1166,10 @@ def test_c2_single_cluster_unapplied_rolls_back(tmp_path):
     src.write_text("c2 single cluster drop", encoding="utf-8")
 
     drv.begin(str(tmp_path), str(src), kind="fe_b")
-    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md"]))
+    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md"]), txn=txn_of(str(tmp_path)))
     assert len(out["clusters"]) == 1
     with pytest.raises(drv.DriverError, match="never dispatched"):
-        drv.finish(str(tmp_path), "success")
+        drv.finish(str(tmp_path), "success", txn=txn_of(str(tmp_path)))
     assert not (tmp_path / drv.SIDECAR_NAME).exists()
     assert not (tmp_path / tx.LOCK_NAME).exists()
     assert not (tmp_path / tx.JOURNAL_DIR).exists()
@@ -1218,7 +1223,7 @@ def test_begin_keeps_only_the_last_n_exchanges_before_the_ledger_diff(
         assert out["exchanges_dropped"] == expected_dropped, (
             f"exchanges={exchanges}: the window starts at the user's own "
             "utterance, never at a subagent instruction or notice")
-        drv.abort(str(root))
+        drv.abort(str(root), txn=txn_of(str(root)))
 
 
 def test_begin_accepts_an_exchange_window_only_as_a_positive_count_on_a_projection_origin(
@@ -1231,7 +1236,7 @@ def test_begin_accepts_an_exchange_window_only_as_a_positive_count_on_a_projecti
 
     rc = drv.main(["begin", root, "sid-a", "--kind=fe_b_prime", "--exchanges=1"])
     assert rc == 0, "a positive count on a projection origin is accepted"
-    drv.abort(root)
+    drv.abort(root, txn=txn_of(root))
 
     rejected = [
         ["begin", root, str(doc), "--kind=fe_b", "--exchanges=1"],
@@ -1269,7 +1274,7 @@ def test_plan_fanout_previews_the_planned_pages_with_code_checked_existence(
         ],
     }, ensure_ascii=False), encoding="utf-8")
 
-    planned = drv.plan_fanout(str(tmp_path), str(blob))
+    planned = drv.plan_fanout(str(tmp_path), str(blob), txn=txn_of(str(tmp_path)))
     assert planned["preview"] == [
         {"rel_path": page_b, "exists": False, "title": "B", "summary": "sb"},
         {"rel_path": page_a, "exists": True, "title": "A", "summary": "sa"},
@@ -1280,11 +1285,12 @@ def test_plan_fanout_previews_the_planned_pages_with_code_checked_existence(
         "proposal's op")
 
     empty = drv.plan_fanout(str(tmp_path),
-                            json.dumps({"touched": [], "edits": []}))
+                            json.dumps({"touched": [], "edits": []}),
+                            txn=txn_of(str(tmp_path)))
     assert empty["preview"] == [], "an empty plan previews no page"
 
-    bare = drv.plan_fanout(str(tmp_path), json.dumps([page_a]))
+    bare = drv.plan_fanout(str(tmp_path), json.dumps([page_a]), txn=txn_of(str(tmp_path)))
     assert bare["preview"] == [
         {"rel_path": page_a, "exists": True, "title": "", "summary": ""},
     ], "a bare list of paths previews each page with an empty title and summary"
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))

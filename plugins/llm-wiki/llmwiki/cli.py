@@ -39,11 +39,12 @@ Verbs (bin/llmwiki, dep-free):
     promote      <root> <rel> -> promote.promote (move; AFTER human approval)
     lint         <root>       -> link_lint.{build_graph,lint} + wiki_index.check_integrity
     init         <root>       -> wiki_init.main (argv-CLI, subordinated)
-    ingest-apply <root> <origin>  -> write_tool.WriteSession (STDIN JSON manifest;
+    ingest-apply <root> <origin> --txn=<token> [<cluster_ordinal>]
+                              -> write_tool.WriteSession (STDIN JSON manifest;
                                  every origin: a dated line an existing page has
                                  and its replacement lacks is added at the end of
                                  the page; stderr `CARRIED history <page> <n> of <m>`)
-    apply-finish <root> <origin> [--manifest <path>]... [--title=<t>]
+    apply-finish <root> <origin> --txn=<token> [--manifest <path>]... [--title=<t>]
                               -> llmwiki.ingest.apply_finish (E3: apply every
                                  cluster manifest in ordinal order then central
                                  finish; rollback on any REJECTED / F2 mismatch;
@@ -615,18 +616,25 @@ def _ingest_apply(argv: list[str]) -> int:
     # write-path verb. STDIN JSON manifest [{rel_path, content}]; budget from
     # the .llmwiki.txn sidecar. transaction/regenerate/log are NOT touched here —
     # the orchestrator performs the D23 central commit (spec §verb 契約).
-    from pathlib import Path
-
-    from llmwiki.core import history
-    from llmwiki.ingest.page_frontmatter import (
-        PagePreparationRejected, prepare_page_manifest, resolve_page_axes,
-    )
     from llmwiki.write import transaction
-    from llmwiki.write.write_tool import WriteSession, WriteRejected
 
-    if len(argv) < 2:
-        print("usage: ingest-apply <root> <origin> [<cluster_ordinal>] "
-              "(manifest JSON on STDIN)", file=sys.stderr)
+    txn_token: "str | None" = None
+    rest: list[str] = []
+    skip_next = False
+    for idx, tok in enumerate(argv):
+        if skip_next:
+            skip_next = False
+        elif tok == "--txn":
+            txn_token = argv[idx + 1] if idx + 1 < len(argv) else None
+            skip_next = True
+        elif tok.startswith("--txn="):
+            txn_token = tok[len("--txn="):]
+        else:
+            rest.append(tok)
+    argv = rest
+    if len(argv) < 2 or not txn_token:
+        print("usage: ingest-apply <root> <origin> --txn=<token> "
+              "[<cluster_ordinal>] (manifest JSON on STDIN)", file=sys.stderr)
         return EX_USAGE
     root, fe_origin = argv[0], argv[1]
     # C2 (Option C): the OPTIONAL 3rd arg is the 0-based cluster ordinal that
@@ -642,6 +650,27 @@ def _ingest_apply(argv: list[str]) -> int:
             print(f"ingest-apply: cluster ordinal must be an integer, got "
                   f"{argv[2]!r}", file=sys.stderr)
             return EX_USAGE
+    # The mark goes up before the sidecar is read, so `abort` (which claims the
+    # sidecar, then looks for live marks) cannot roll the transaction back under
+    # this call. No journal dir -> no mark, and the check below refuses anyway.
+    mark = transaction.mark_active(root)
+    try:
+        return _ingest_apply_owned(root, fe_origin, cluster_ordinal, txn_token)
+    finally:
+        transaction.clear_active(mark)
+
+
+def _ingest_apply_owned(root: str, fe_origin: str,
+                        cluster_ordinal: "int | None", txn_token: str) -> int:
+    from pathlib import Path
+
+    from llmwiki.core import history
+    from llmwiki.ingest.page_frontmatter import (
+        PagePreparationRejected, prepare_page_manifest, resolve_page_axes,
+    )
+    from llmwiki.write import transaction
+    from llmwiki.write.write_tool import WriteSession, WriteRejected
+
     # F3: refuse to write unjournaled. ingest-apply writes page files under the
     # orchestrator's lock but does NOT open a transaction; the journal dir must
     # already exist (the driver `begin` created it). Without it, page writes would
@@ -655,11 +684,9 @@ def _ingest_apply(argv: list[str]) -> int:
         print("no .llmwiki.txn sidecar; run `begin` first", file=sys.stderr)
         return 2
     txn = json.loads(sidecar.read_text(encoding="utf-8"))
-    expected_token = txn.get("lock_token")
-    actual_token = transaction.read_lock_token(root)
-    if (expected_token is not None and actual_token is not None
-            and expected_token != actual_token):
-        print("lock ownership mismatch: refusing ingest-apply", file=sys.stderr)
+    if transaction.ownership_mismatch(root, txn.get("lock_token"), txn_token):
+        print("lock ownership mismatch: --txn is not the token of the open "
+              "transaction; refusing ingest-apply", file=sys.stderr)
         return 2
     # origin mapping (trust by location): projection origins carry UNTRUSTED
     # transcript content and may target ONLY wiki/derived/ — fe_b_prime (cc)

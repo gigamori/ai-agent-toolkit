@@ -121,14 +121,15 @@ wiki はプラグインの `templates/` から初期化される：
 
 **回復（recovery）。** ingest が中断（プロセスが途中で kill）されると `.llmwiki.lock` と `.llmwiki.txn.d/` のジャーナルディレクトリが残ることがある。扱いは 3 通りに分かれる：
 
-- **自動回収（生存確認あり）。** **単独の** stale lock — 死んだプロセスが残し、進行中トランザクションが無い（ジャーナルも sidecar も無い）もの — は次の ingest で自動回収される。記録された所有 pid の生存を確認し、疑わしきは held 扱いの fail-closed なので、稼働中の ingest は決して奪わない。生存確認があるのはここだけ。
+- **自動回収（生存確認あり）。** **単独の** stale lock — 死んだプロセスが残し、進行中トランザクションが無い（ジャーナルも sidecar も無い）もの — は次の ingest で自動回収される。記録された所有 pid の生存を確認し、疑わしきは held 扱いの fail-closed なので、稼働中の ingest は決して奪わない。
 - **自動では回収されないもの。** ジャーナルや sidecar を伴う lock（中断されたトランザクション）や、`begin` が報告する `stale-journal:` は、ingest スキルも消さない。止まって報告する。
-- **手動の `abort`（生存確認なし）。** operator が `abort` verb を実行すると、開いているトランザクションの持ち主にかかわらず、ingest 前の状態へロールバックし（ジャーナルを再生して orphan な `raw/` 生成物を除去し）lock を解放する。トランザクションの sidecar が書かれる前にクラッシュした場合でも回復する（sidecar だけでなくジャーナル / lock を手掛かりにする）。持ち主が動いているかは確かめない：拒否するのは、sidecar と lock の token が両方あって食い違う場合だけ。実行する前に、この wiki root に取り込み中の別のセッションが無いことを確かめること — 動いている ingest に実行すると、その ingest の変更が消え、次の手順は `no .llmwiki.txn sidecar` で失敗する。
+- **手動の `abort`（2 段の手順）。** operator が `abort` verb を実行すると、ingest 前の状態へロールバックし（ジャーナルを再生して orphan な `raw/` 生成物を除去し）lock を解放する。トランザクションの sidecar が書かれる前にクラッシュした場合でも回復する（sidecar だけでなくジャーナル / lock を手掛かりにする）。この場合は、そのプロセスが終わっていれば token は要らない。トランザクションに sidecar があるとき、token なしの `abort` は何も変えない：exit 2 で終わり、そのトランザクションの token・origin・source・開始時刻・最後に記録された段の時刻を出す。ロールバックするには、`--txn=<token>` を付けて `abort` をもう一度実行する。処理の印を残す verb（`plan-fanout`、`finish`、`apply-finish`、`ingest-apply`）がそのトランザクションを処理している間も、`abort` は exit 2 で拒否する（sidecar が無いときは lock の持ち主のプロセスが動いている間も）。`sweep-start` と `sweep-next` はそのような印を残さない。名指しされた pid が動いていない場合（pid の再利用など）は `--not-running=<pid>` を渡す。verb と verb の間にいる、あるいは答えを待っているセッションが戻ってくるかどうかは `abort` には分からない：`--txn` を渡すのは、戻ってこないというあなたの宣言であり、そのセッションに対して実行するとその ingest の変更が消え、その ingest の次の手順は `no .llmwiki.txn sidecar` で失敗する。名指しする前に、この wiki root に取り込み中の別のセッションが無いこと、そのトランザクションを開いたセッションが verb の間や答えの待ち状態にないことを確かめること。
 
-実行のしかた：
+実行のしかた（1 回目で token が出る。2 回目でそれを指定する）：
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root>
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root> --txn=<token>
 ```
 
 **終わっていない sweep。** sweep（`/wiki-ingest-docs`、`/wiki-ingest-sessions`）が終わらずに止まる（セッションが終わった、質問に答えないままだった、文脈が圧縮された）と、`llmwiki-sweep-*` ディレクトリが残り、項目が開いていればその項目の lock とジャーナルも残る。これは上の stale lock の場合とは別のものである。`sweep-next --sid=<セッション ID> --pending` は待っている action を示すので、セッションは続けられる。`sweep-next --sid=<セッション ID> --cancel` は sweep を終え、この sweep 自身が開いた取引（開いたときに記録した lock の token で見分ける）だけを巻き戻す。自分のものと示せない取引には触れず、残骸として報告し、その回復は上の `abort` が operator の手段のまま。同じ wiki root とセッション ID への新しい `sweep-start` は、古い sweep が終わっていない間は拒否される（exit 2）。
@@ -170,9 +171,11 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 **projection ページの metadata。** cc-log / pi-log の取引では、`apply-finish` と granular な `ingest-apply` の両方が、manifest に含まれる新規・更新ページすべての root に `provenance: derived`、`derived_origin: cc-log` / `pi-log`、`doc_type: transcript` を設定する。値の正は worker ではなく transaction sidecar。同じページを異なる origin が更新したときは最後の projection 取引の値になる。manifest ファイルは不変で、保存ページとの差はこの root の 3 行だけ。他の header 行と本文全量は Windows の改行も含め UTF-8 bytes をそのまま保持し、3 行を含む最終 candidate について、足りない日付行を足し戻してから byte budget を検査する。raw・台帳・未更新ページ・FE-B のページは正規化も backfill もしない。`file` verb（2 段の回答保存）は、自分の root の 3 行 — `provenance: derived`、`derived_origin: conversation`、`doc_type: default` — を付けてページを書く。本文が既に header で始まるときは、この 3 キーを置き換え、他の行は残す。
 
-ページの検査は header 境界と root の軸を対象とし、他キーの YAML 値は解析しない。他キーの flow・quote・anchor・入れ子・複数行の値は不透明なまま保持する。非対応の header 構造や scalar でない root の軸は `page_frontmatter`、sidecar origin の欠落・不正、CLI origin との不一致、projection doc_type が transcript 以外なら `transaction_metadata`（FE-B と空 manifest でも origin を照合）となる。受理する形は `templates/wiki/README.md` を参照。compound は全 candidate を最初のページ書込前に準備し、REJECT 時は取引全体を rollback してから exit 1 / `rolled_back: true` を返す。granular は exit 1、その呼出の書込・receipt はなく、rollback 済みとは報告しない。先行する書込を戻すには orchestrator が `finish fail` で閉じる必要がある。成功 JSON は不変。
+ページの検査は header 境界と root の軸を対象とし、他キーの YAML 値は解析しない。他キーの flow・quote・anchor・入れ子・複数行の値は不透明なまま保持する。非対応の header 構造や scalar でない root の軸は `page_frontmatter`、sidecar origin の欠落・不正、CLI origin との不一致、projection doc_type が transcript 以外なら `transaction_metadata`（FE-B と空 manifest でも origin を照合）となる。受理する形は `templates/wiki/README.md` を参照。compound は全 candidate を最初のページ書込前に準備し、REJECT 時は取引全体を rollback してから exit 1 / `rolled_back: true` を返す。granular は exit 1、その呼出の書込・receipt はなく、rollback 済みとは報告しない。先行する書込を戻すには orchestrator が `finish fail --txn=<token>` で閉じる必要がある。成功 JSON は不変。
 
 `begin` は `.jsonl` ソースに対し fail-closed：`--kind` が省略または `auto` で、ソースパスが `.jsonl` で終わる場合、`begin` はそれを（lock も書込も一切行わず）ingest 拒否する — session log を暗黙に plain text 扱いしない。このゲートは docs 掃引自身を守る：テキスト系 allowlist は `.jsonl` を含んだままなので `/wiki-ingest-docs ./docs/` はツリー内のセッションログを列挙しうる。拒否されたファイルはサマリで `failed` と数えられ実行は続行する。よって `/wiki-ingest-docs` は `--kind` を一切渡さない（明示 `--kind=fe_b` は `auto` と同じ origin に解決されるため、機能上の利得はゼロでゲート無効化の効果しかない）。`/wiki-file` と `/wiki-ingest-sessions` は固定の `--kind=fe_b_prime` を渡す。本物の `.jsonl` DATA ファイルを ingest したい operator は、直接 CLI 呼び出しで `--kind=fe_b` を手で渡す。
+
+`begin` は取引の token を `txn` として出力する（dedup no-op では `null`。取引は開かない）。スキルを介さず verb を直接呼ぶときは、以後の `plan-fanout`・`apply-finish`・`ingest-apply`・`finish` の呼び出しすべてに `--txn=<token>` として渡す。付けないと verb は `EX_USAGE=64` で終わり、別の取引の token を付けると exit 2 の `lock ownership mismatch` で終わる。どちらも何も変わらない。自分の `begin` が `.llmwiki.lock already held` で失敗した呼び出し側は token を持たないので、他のセッションの ingest を進めることも、閉じることも、ロールバックすることもできない。
 
 ### この会話を filing — `/wiki-file [--last=<N> | --whole-session] [--refile] [--root <path>] [絞り込みの自由文]`
 

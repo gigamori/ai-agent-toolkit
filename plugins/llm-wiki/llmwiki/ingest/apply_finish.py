@@ -25,7 +25,10 @@ module top), so there is no load-time cycle. `cli.py` likewise imports it
 branch-locally.
 
 Contract (spec E3 / F1):
-  synopsis: `apply-finish <root> <origin> [--manifest <path>]... [--title=<t>]`
+  synopsis: `apply-finish <root> <origin> --txn=<token> [--manifest <path>]... [--title=<t>]`
+  - `--txn` is the token `begin` returned for the open transaction; a missing or empty
+    one is a usage error (64), one that is not the sidecar's `lock_token` is refused
+    (rc 2, `lock ownership mismatch`) before anything is written.
   - `--manifest` order == cluster ordinal; each `<path>` is a JSON file holding a
     manifest `[{rel_path, content}, ...]` (same shape `ingest-apply` reads on STDIN).
     Zero `--manifest` holds only when the plan is empty (`plan-fanout` gave zero
@@ -126,7 +129,7 @@ def _load_manifest(path: str) -> list:
 
 
 def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
-                 *, title: "str | None" = None) -> dict:
+                 *, txn: str, title: "str | None" = None) -> dict:
     """Apply every manifest in ordinal order, then finish(success) (spec E3).
 
     Returns the success contract dict on success, and after the commit prints one
@@ -136,34 +139,26 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
     setup error (no sidecar / no open transaction / foreign lock) WITHOUT touching
     the transaction.
     """
+    ingest_driver.require_txn(txn, "apply-finish")
     root = Path(wiki_root)
+    with ingest_driver.active_verb(root):
+        return _apply_finish_owned(root, fe_origin, manifest_paths, txn, title)
 
+
+def _apply_finish_owned(root: Path, fe_origin: str, manifest_paths: "list[str]",
+                        txn: str, title: "str | None") -> dict:
     # Pre-flight 1: the transaction must exist and be ours. `begin` wrote the
-    # sidecar; `plan-fanout` added planned_clusters.
-    state = ingest_driver._read_sidecar(root)
-    if state is None:
-        raise ingest_driver.DriverError(
-            "no .llmwiki.txn sidecar; run `begin` first")
+    # sidecar; `plan-fanout` added planned_clusters. `txn` must be the token
+    # `begin` returned: a caller that merely finds a sidecar and a lock on disk is
+    # not the owner.
+    state = ingest_driver.check_ownership(
+        root, ingest_driver._read_sidecar(root), txn, "apply-finish")
     # F3: refuse to write unjournaled — the journal dir must already exist (the
     # driver `begin` created it). Same fail-closed guard as `ingest-apply`.
     if not (root / transaction.JOURNAL_DIR).is_dir():
         raise ingest_driver.DriverError(
             "REFUSED no-journal: apply-finish requires an open transaction "
             "(run `begin` first)")
-    # DEC-R1=D ownership check BEFORE any write (mirrors `finish`): if the on-disk
-    # lock belongs to a DIFFERENT ingest, refuse WITHOUT rolling back or writing
-    # into its transaction (a foreign txn must be recovered via `abort`). Checked
-    # here — not only at the closing finish — so a foreign lock never lets us
-    # write page files into someone else's transaction first.
-    expected_token = state.get("lock_token")
-    actual_token = transaction.read_lock_token(root)
-    if (expected_token is not None and actual_token is not None
-            and expected_token != actual_token):
-        raise ingest_driver.DriverError(
-            "lock ownership mismatch: .llmwiki.lock is held by a different "
-            "ingest; refusing apply-finish (recover the owning transaction via "
-            "`abort`)")
-
     planned = state.get("planned_clusters")
     if planned is None:
         raise ingest_driver.DriverError(
@@ -172,14 +167,14 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
     try:
         axes = resolve_page_axes(state, fe_origin)
     except PagePreparationRejected as exc:
-        ingest_driver.finish(str(root), "fail")
+        ingest_driver.finish(str(root), "fail", txn=txn)
         raise ApplyFinishRejected(exc.gate, exc.reason) from exc
 
     # F2 (i): manifest count must equal the planned cluster count. A mismatch is
     # a fail (rollback) BEFORE applying — the order-as-ordinal contract cannot
     # hold if the counts differ.
     if len(manifest_paths) != len(planned):
-        ingest_driver.finish(str(root), "fail")
+        ingest_driver.finish(str(root), "fail", txn=txn)
         raise ApplyFinishRejected(
             "manifest_count",
             f"--manifest count {len(manifest_paths)} != planned clusters "
@@ -194,13 +189,13 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
         try:
             entries = _load_manifest(mpath)
         except ingest_driver.DriverError as exc:
-            ingest_driver.finish(str(root), "fail")
+            ingest_driver.finish(str(root), "fail", txn=txn)
             raise ApplyFinishRejected("manifest", f"manifest[{ordinal}] {exc}")
         manifest_rels = {e["rel_path"].replace("\\", "/") for e in entries}
         planned_rels = {p.replace("\\", "/") for p in planned[ordinal]}
         extra = manifest_rels - planned_rels
         if extra:
-            ingest_driver.finish(str(root), "fail")
+            ingest_driver.finish(str(root), "fail", txn=txn)
             raise ApplyFinishRejected(
                 "cluster_pageset",
                 f"manifest[{ordinal}] rel_path(s) not in planned cluster "
@@ -211,7 +206,7 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
         manifests = [prepare_page_manifest(entries, axes, ordinal=ordinal)
                      for ordinal, entries in enumerate(manifests)]
     except PagePreparationRejected as exc:
-        ingest_driver.finish(str(root), "fail")
+        ingest_driver.finish(str(root), "fail", txn=txn)
         raise ApplyFinishRejected(exc.gate, exc.reason) from exc
 
     # F2 (iii): a line that starts with a date, in a page this apply overwrites, and
@@ -262,14 +257,14 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
         # partial-write semantics (F1): manifest[0..i-1] writes were journaled by
         # their WriteSession.commit, so finish(fail) -> transaction.rollback
         # replays the shared journal and removes them (and begin's raw) too.
-        ingest_driver.finish(str(root), "fail")
+        ingest_driver.finish(str(root), "fail", txn=txn)
         raise ApplyFinishRejected(exc.gate, exc.reason) from exc
 
     # All manifests applied -> internal finish SUCCESS: central join (cluster
     # receipts now cover every planned ordinal) + index regenerate + log append +
     # ledger append + commit, all inside the single transaction (D23). `--title`
     # threads through to the log title exactly as the granular `finish --title`.
-    ingest_driver.finish(str(root), "success", title=title)
+    ingest_driver.finish(str(root), "success", txn=txn, title=title)
     for note in carried_notes:
         print(note, file=sys.stderr)
     return {"clusters": clusters_written, "committed": True}
@@ -278,7 +273,7 @@ def apply_finish(wiki_root: str, fe_origin: str, manifest_paths: "list[str]",
 def run_apply_finish_cli(argv: "list[str]") -> int:
     """CLI adapter shared by `ingest_driver.main` and `cli.py` (verb budget).
 
-    Parses `<root> <origin> [--manifest <path>]... [--title=<t>]` (both `--flag val`
+    Parses `<root> <origin> --txn=<token> [--manifest <path>]... [--title=<t>]` (both `--flag val`
     and `--flag=val` forms; `--manifest` repeats, order preserved = ordinal),
     calls `apply_finish`, and renders the E3/F1 stdout/stderr contract. Returns
     the process exit code. stdio is already reconfigured to UTF-8 by each caller's
@@ -287,6 +282,7 @@ def run_apply_finish_cli(argv: "list[str]") -> int:
     positional: list[str] = []
     manifests: list[str] = []
     title: "str | None" = None
+    txn: "str | None" = None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -301,6 +297,14 @@ def run_apply_finish_cli(argv: "list[str]") -> int:
             manifests.append(a[len("--manifest="):])
             i += 1
             continue
+        if a == "--txn":
+            txn = argv[i + 1] if i + 1 < len(argv) else None
+            i += 2
+            continue
+        if a.startswith("--txn="):
+            txn = a[len("--txn="):]
+            i += 1
+            continue
         if a == "--title":
             title = argv[i + 1] if i + 1 < len(argv) else None
             i += 2
@@ -312,14 +316,14 @@ def run_apply_finish_cli(argv: "list[str]") -> int:
         positional.append(a)
         i += 1
 
-    if len(positional) < 2:
-        print("usage: apply-finish <root> <origin> [--manifest <path>]... "
-              "[--title=<t>]", file=sys.stderr)
+    if len(positional) < 2 or not txn:
+        print("usage: apply-finish <root> <origin> --txn=<token> "
+              "[--manifest <path>]... [--title=<t>]", file=sys.stderr)
         return EX_USAGE
 
     root, fe_origin = positional[0], positional[1]
     try:
-        result = apply_finish(root, fe_origin, manifests, title=title)
+        result = apply_finish(root, fe_origin, manifests, txn=txn, title=title)
     except ApplyFinishRejected as e:
         # Failure contract (F1): stderr REJECTED line + stdout rolled_back + rc!=0.
         print(f"REJECTED {e.gate} {e.reason}", file=sys.stderr)

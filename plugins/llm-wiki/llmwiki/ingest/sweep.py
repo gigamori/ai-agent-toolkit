@@ -343,9 +343,12 @@ class _Sweep:
         self._close_item()
         self._check_residue_after_close()
 
+    def _txn(self) -> "str | None":
+        return (self.st.get("open_txn") or {}).get("lock_token")
+
     def _finish_fail(self) -> None:
         try:
-            drv.finish(self.root, "fail")
+            drv.finish(self.root, "fail", txn=self._txn())
         except (drv.DriverUsageError, drv.DriverOpError):
             raise
         except (drv.DriverError, transaction.LockHeld) as exc:
@@ -401,8 +404,7 @@ class _Sweep:
             self._close_item()
             self._check_residue_after_close()
             return
-        sidecar = drv._read_sidecar(Path(self.root)) or {}
-        st["open_txn"] = {"item": item, "lock_token": sidecar.get("lock_token")}
+        st["open_txn"] = {"item": item, "lock_token": out.get("txn")}
         st["cur"] = {
             "raw_rel_path": out["raw_rel_path"],
             "stage1_blob_path": out["stage1_blob_path"],
@@ -484,7 +486,8 @@ class _Sweep:
             return
         cur = self.st["cur"]
         try:
-            plan = drv.plan_fanout(self.root, cur["stage1_blob_path"])
+            plan = drv.plan_fanout(self.root, cur["stage1_blob_path"],
+                                   txn=self._txn())
         except drv.DriverUsageError as exc:
             self._fail_item(f"plan-fanout: {exc}", finish_fail=True)
             return
@@ -613,7 +616,7 @@ class _Sweep:
         try:
             with contextlib.redirect_stderr(buf):
                 result = apply_finish_mod.apply_finish(
-                    self.root, cur["origin"], manifests)
+                    self.root, cur["origin"], manifests, txn=self._txn())
         except apply_finish_mod.ApplyFinishRejected as exc:
             self._fail_item(f"REJECTED {exc.gate} {exc.reason}",
                             finish_fail=False)
@@ -754,7 +757,7 @@ class _Sweep:
             if sidecar is not None and open_txn.get("lock_token") \
                     and sidecar.get("lock_token") == open_txn["lock_token"]:
                 try:
-                    drv.finish(self.root, "fail")
+                    drv.finish(self.root, "fail", txn=open_txn["lock_token"])
                     self.report.append(
                         f"rolled back the open transaction of {open_txn['item']}")
                 except (drv.DriverError, transaction.LockHeld) as exc:

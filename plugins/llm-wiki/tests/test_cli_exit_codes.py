@@ -82,7 +82,7 @@ def test_declare_not_a_wiki_is_sentinel_rc2(tmp_path):
 
 def test_ingest_apply_no_journal_is_sentinel_rc2(tmp_path):
     root = _make_wiki(tmp_path)
-    rc, _, err = _run(["ingest-apply", root, "fe_b"], stdin="[]")
+    rc, _, err = _run(["ingest-apply", root, "fe_b", "--txn=x"], stdin="[]")
     assert rc == 2 and "REFUSED no-journal" in err
 
 

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import cc_log_project
 from llmwiki.write import transaction as tx
@@ -67,7 +68,7 @@ def test_path_b_loop_failure_continue_independent_transactions(tmp_path, monkeyp
             assert not (tmp_path / drv.SIDECAR_NAME).exists()
             assert not (tmp_path / tx.JOURNAL_DIR).exists()
             continue
-        res = drv.finish(str(tmp_path), "success", expected_pages=[], title=sid)
+        res = drv.finish(str(tmp_path), "success", expected_pages=[], title=sid, txn=txn_of(str(tmp_path)))
         assert res == {"committed": True}
         succeeded.append(sid)
 
@@ -100,7 +101,7 @@ def test_path_b_loop_accumulates_ledger_skipped(tmp_path, monkeypatch):
         out = drv.begin(str(tmp_path), sid, kind="fe_b_prime")
         total_skipped += out["ledger_skipped"]
         if not out["auto_closed"]:
-            drv.finish(str(tmp_path), "success", expected_pages=[], title=sid)
+            drv.finish(str(tmp_path), "success", expected_pages=[], title=sid, txn=txn_of(str(tmp_path)))
 
     assert total_skipped == 12, (
         "the loop sums ledger_skipped across sids, including the sids that "
@@ -144,7 +145,7 @@ def test_project_batch_then_begin_turns_no_rescan(tmp_path, monkeypatch):
         assert blob.name == f"stage1-{sid}.json"
         raw = (tmp_path / out["raw_rel_path"]).read_text(encoding="utf-8")
         assert f"hello from {sid}" in raw
-        drv.finish(str(tmp_path), "success", expected_pages=[], title=sid)
+        drv.finish(str(tmp_path), "success", expected_pages=[], title=sid, txn=txn_of(str(tmp_path)))
 
     assert not Path(batch["out_dir"]).is_relative_to(tmp_path)
 
@@ -197,7 +198,7 @@ def test_workspace_resolved_sids_run_the_same_per_sid_loop(tmp_path, monkeypatch
     succeeded = []
     for sid in plan["sids"]:
         drv.begin(str(tmp_path), sid, kind="fe_b_prime")
-        res = drv.finish(str(tmp_path), "success", expected_pages=[], title=sid)
+        res = drv.finish(str(tmp_path), "success", expected_pages=[], title=sid, txn=txn_of(str(tmp_path)))
         assert res == {"committed": True}
         succeeded.append(sid)
 
@@ -256,6 +257,6 @@ def test_project_batch_fe_pi_log_stamps_origin_then_begin_turns_consumes_it(
         assert "redacted_body" not in out
         raw = (wiki_root / out["raw_rel_path"]).read_text(encoding="utf-8")
         assert f"hello from {sid}" in raw
-        drv.finish(str(wiki_root), "success", expected_pages=[], title=sid)
+        drv.finish(str(wiki_root), "success", expected_pages=[], title=sid, txn=txn_of(str(wiki_root)))
 
     assert not Path(batch["out_dir"]).is_relative_to(wiki_root)

@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki import cli
 from llmwiki.core import content_hash as ch
 from llmwiki.core import wiki_index
@@ -110,7 +111,7 @@ def test_finish_fail_removes_the_freshly_created_log(tmp_path):
                     external="https://example.com/gone")
     assert srl.source_ref_log_path(tmp_path).is_file()
 
-    assert drv.finish(str(tmp_path), "fail") == {"rolled_back": True}
+    assert drv.finish(str(tmp_path), "fail", txn=txn_of(str(tmp_path))) == {"rolled_back": True}
 
     assert not (tmp_path / out["raw_rel_path"]).exists()
     assert srl.read_entries(tmp_path) == []
@@ -123,13 +124,13 @@ def test_rollback_restores_the_prior_log_content(tmp_path):
 
     first = drv.begin(str(tmp_path), _src(tmp_path, "one.txt", "kept"),
                       kind="fe_b", external="https://example.com/one")
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="one")
+    drv.finish(str(tmp_path), "success", expected_pages=[], title="one", txn=txn_of(str(tmp_path)))
     assert len(srl.read_entries(tmp_path)) == 1
 
     drv.begin(str(tmp_path), _src(tmp_path, "two.txt", "discarded"),
               kind="fe_b", external="https://example.com/two")
     assert len(srl.read_entries(tmp_path)) == 2
-    drv.finish(str(tmp_path), "fail")
+    drv.finish(str(tmp_path), "fail", txn=txn_of(str(tmp_path)))
 
     entries = srl.read_entries(tmp_path)
     assert len(entries) == 1
@@ -142,7 +143,7 @@ def test_abort_removes_the_record_with_the_orphan_raw(tmp_path):
     out = drv.begin(str(tmp_path), _src(tmp_path, "input.txt", "crashed"),
                     kind="fe_b")
 
-    assert drv.abort(str(tmp_path))["aborted"] is True
+    assert drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))["aborted"] is True
 
     assert not (tmp_path / out["raw_rel_path"]).exists()
     assert srl.read_entries(tmp_path) == []
@@ -153,7 +154,7 @@ def test_dedup_noop_appends_nothing(tmp_path):
     body = "same content twice"
     drv.begin(str(tmp_path), _src(tmp_path, "one.txt", body), kind="fe_b",
               external="https://example.com/first")
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="one")
+    drv.finish(str(tmp_path), "success", expected_pages=[], title="one", txn=txn_of(str(tmp_path)))
     assert len(srl.read_entries(tmp_path)) == 1
 
     out = drv.begin(str(tmp_path), _src(tmp_path, "two.txt", body), kind="fe_b",

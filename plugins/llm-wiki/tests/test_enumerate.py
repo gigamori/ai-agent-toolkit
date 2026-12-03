@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.init import wiki_init
 from llmwiki.ingest import ingest_driver as drv
 
@@ -262,7 +263,7 @@ def test_enumerated_paths_feed_begin_from_the_same_cwd(tmp_path, monkeypatch):
 
     out = drv.enumerate_files(str(root), "./docs/")
     began = drv.begin(str(root), out["files"][0])
-    drv.finish(str(root), "fail")
+    drv.finish(str(root), "fail", txn=txn_of(str(root)))
 
     assert began["raw_rel_path"], "begin must accept an enumerated path verbatim"
 

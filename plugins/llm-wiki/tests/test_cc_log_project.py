@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import cc_log_project as proj
 from llmwiki.ingest import ledger
 
@@ -727,13 +728,13 @@ def test_path_a_and_path_b_write_the_same_headings(tmp_path, monkeypatch):
 
     out_a = drv.begin(str(wiki_a), sid, kind="fe_b_prime")
     raw_a = (wiki_a / out_a["raw_rel_path"]).read_text(encoding="utf-8")
-    drv.abort(str(wiki_a))
+    drv.abort(str(wiki_a), txn=txn_of(str(wiki_a)))
 
     batch = drv.project_batch(str(wiki_b), [sid])
     out_b = drv.begin(str(wiki_b), sid, kind="fe_b_prime",
                       turns=batch["turns"][sid], out_dir=batch["out_dir"])
     raw_b = (wiki_b / out_b["raw_rel_path"]).read_text(encoding="utf-8")
-    drv.abort(str(wiki_b))
+    drv.abort(str(wiki_b), txn=txn_of(str(wiki_b)))
 
     headings_a = _headings_by_uuid(raw_a)
     assert set(headings_a.values()) == set(proj.SPEAKERS), (

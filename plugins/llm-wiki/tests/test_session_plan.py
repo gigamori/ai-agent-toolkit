@@ -3,6 +3,7 @@ import re
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 
 
@@ -672,7 +673,7 @@ def test_session_plan_does_not_apply_the_begin_override(
             {}, {"write_mode": planned["write_mode"]})
         assert drv.config_resolver.write_mode_skips_confirmation(resolved) == (configured == "implicit")
     finally:
-        drv.finish(str(root), "fail")
+        drv.finish(str(root), "fail", txn=txn_of(str(root)))
 
 
 def test_session_plan_value_does_not_reserve_the_begin_configuration(tmp_path, monkeypatch):
@@ -690,4 +691,4 @@ def test_session_plan_value_does_not_reserve_the_begin_configuration(tmp_path, m
         assert "[wiki] write_mode = explicit (wiki)" in begun["declaration"]
         assert planned["write_mode"] == "implicit", "a read-time value is not a reservation"
     finally:
-        drv.finish(str(root), "fail")
+        drv.finish(str(root), "fail", txn=txn_of(str(root)))

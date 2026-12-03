@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import apply_finish as af
 
@@ -170,7 +171,7 @@ def test_begin_no_marker_is_sentinel_rc2(tmp_path):
 
 def test_finish_no_sidecar_is_sentinel_rc2(tmp_path):
     _init_wiki(tmp_path)
-    assert drv.main(["finish", str(tmp_path), "fail"]) == 2
+    assert drv.main(["finish", str(tmp_path), "fail", "--txn=none"]) == 2
 
 
 def test_abort_ownership_mismatch_is_sentinel_rc2(tmp_path):
@@ -178,9 +179,10 @@ def test_abort_ownership_mismatch_is_sentinel_rc2(tmp_path):
     src = tmp_path.parent / "src3.txt"
     src.write_text("owned by A", encoding="utf-8")
     drv.main(["begin", str(tmp_path), str(src), "--kind=fe_b"])
+    token = txn_of(tmp_path)
     (tmp_path / drv.transaction.LOCK_NAME).write_text(
         json.dumps({"pid": 999999, "token": "FOREIGN"}), encoding="utf-8")
-    rc = drv.main(["abort", str(tmp_path)])
+    rc = drv.main(["abort", str(tmp_path), f"--txn={token}"])
     assert rc == 2
     assert rc != drv.EX_USAGE
 
@@ -207,7 +209,7 @@ def test_begin_jsonl_explicit_fe_b_is_not_sentinel(tmp_path):
     src.write_text('{"turns": []}\n', encoding="utf-8")
     rc = drv.main(["begin", str(tmp_path), str(src), "--kind=fe_b"])
     assert rc == 0
-    drv.main(["abort", str(tmp_path)])
+    drv.main(["abort", str(tmp_path), f"--txn={txn_of(tmp_path)}"])
 
 
 def test_begin_non_utf8_source_is_operational_rc3(tmp_path):

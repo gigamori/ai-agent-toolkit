@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from txn_support import txn_of
 from llmwiki.core import catalog
 from llmwiki.ingest import cc_log_project
 from llmwiki.ingest import ingest_driver as drv
@@ -135,7 +136,7 @@ def test_begin_catalog_lists_every_page_of_the_layer_the_origin_writes(
     )
     assert not any(rel in expected for rel, _, _ in other)
 
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
     _page(tmp_path, "wiki/fresh-own.md" if tier == "source" else "wiki/derived/fresh-own.md",
           "# Fresh own\n\nAdded after the first begin.\n")
     _page(tmp_path, "wiki/derived/fresh-other.md" if tier == "source" else "wiki/fresh-other.md",
@@ -147,7 +148,7 @@ def test_begin_catalog_lists_every_page_of_the_layer_the_origin_writes(
     assert own_fresh in rels, "a page added to the writable layer must appear"
     assert other_fresh not in rels, "a page added to the other layer must not appear"
     assert rels == sorted(rels)
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 @pytest.mark.parametrize("origin", [drv.ORIGIN_FE_B, drv.ORIGIN_FE_B_PRIME])
@@ -163,7 +164,7 @@ def test_begin_catalog_of_a_layer_with_no_pages_has_no_bullets(tmp_path, begin, 
     assert text.startswith("# Existing pages in ")
     assert f"\nEach path is relative to the wiki root {tmp_path}.\n" in text, (
         "a catalog with no pages still names the wiki root")
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_catalog_entries_read_title_and_summary_from_the_page(tmp_path):
@@ -233,7 +234,7 @@ def test_begin_catalog_line_of_a_page_without_a_heading_carries_its_first_paragr
     out = begin(drv.ORIGIN_FE_B)
 
     assert _bullets(out["catalog_path"]) == ["- wiki/bare.md: bare — Answer text with no heading."]
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_catalog_entries_skip_a_directory_named_like_a_page(tmp_path):
@@ -271,7 +272,7 @@ def test_begin_catalog_lands_beside_the_blob_under_out_dir(tmp_path, begin):
         "- wiki/r.md: r — no heading here",
     ]
     assert after == before, "begin created a stage1 temp dir despite --out_dir"
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_creates_an_out_dir_that_does_not_exist_yet(tmp_path, begin):
@@ -282,7 +283,7 @@ def test_begin_creates_an_out_dir_that_does_not_exist_yet(tmp_path, begin):
 
     assert Path(out["catalog_path"]) == out_dir / "catalog-input.md"
     assert Path(out["catalog_path"]).is_file()
-    drv.abort(str(tmp_path))
+    drv.abort(str(tmp_path), txn=txn_of(str(tmp_path)))
 
 
 def test_begin_dedup_noop_names_a_catalog_path_and_writes_no_file(tmp_path, begin):
@@ -291,7 +292,7 @@ def test_begin_dedup_noop_names_a_catalog_path_and_writes_no_file(tmp_path, begi
     first = begin(drv.ORIGIN_FE_B, body="identical body")
     assert first["dedup_noop"] is False
     assert Path(first["catalog_path"]).is_file()
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="dup")
+    drv.finish(str(tmp_path), "success", expected_pages=[], title="dup", txn=txn_of(str(tmp_path)))
 
     before = set(Path(tempfile.gettempdir()).glob("catalog-*.md"))
     stage_before = _stage1_dirs()

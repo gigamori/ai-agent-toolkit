@@ -21,7 +21,10 @@ No git is invoked anywhere (the engine deliberately never touches git — a wiki
 is not guaranteed to be its own repo, so `git -C <wiki-root>` could misfire into an
 enclosing parent repo; versioning is purely the user's concern). Crash recovery:
 the journal dir + `.llmwiki.txn` sidecar persist, so the driver `abort` verb replays
-the journal to restore the pre-transaction state (idempotent).
+the journal to restore the pre-transaction state (idempotent). `abort` refuses while
+a process is working on the transaction: a verb that handles an open transaction
+leaves `active-<pid>` in the journal dir for as long as it runs, and a transaction
+with no sidecar is being worked on by the pid recorded in its lock.
 
 Concurrency across fanout Stage-2 apply workers is safe: each PROCESS writes its OWN
 segment file `journal-<pid>.jsonl` (no shared-file append contention) and clusters
@@ -31,6 +34,10 @@ separate process, so the default segment = pid is unique per writer automaticall
 I/O contract:
     acquire_lock(wiki_root) -> LockHandle          # raises LockHeld if held
     release_lock(handle)
+    release_lock_if_token(wiki_root, token)        # unlink only that acquisition's lock
+    ownership_mismatch(wiki_root, sidecar_token, txn) -> bool
+    mark_active(wiki_root) -> Path | None / clear_active(path)
+    live_pids(wiki_root, *, include_lock_pid, skip) -> list[int]
     checkpoint(wiki_root) -> Checkpoint            # creates the journal dir
     journal_before_write(wiki_root, rel_paths)     # WAL: record pre-images
     journal_before_move(wiki_root, src_rel, dst_rel)
@@ -58,6 +65,8 @@ from pathlib import Path
 LOCK_NAME = ".llmwiki.lock"
 JOURNAL_DIR = ".llmwiki.txn.d"
 _BACKUP_SUBDIR = "backup"
+ACTIVE_PREFIX = "active-"
+CLAIMED_SIDECAR = "claimed-sidecar"
 # The ingest-driver's on-disk transaction sidecar. Defined here (not imported
 # from the higher `ingest` layer) so the F3 residue-shape reclaim guard
 # (DEC-R1=B) can tell an in-flight/crashed transaction (journal or sidecar
@@ -165,11 +174,34 @@ def _read_lock(path: Path) -> "dict | None":
 def read_lock_token(wiki_root: "str | Path") -> "str | None":
     """Public: the ownership token recorded in the lock file, or None (DEC-R1=D).
 
-    `finish` / `abort` compare this against the sidecar's `lock_token` to refuse
-    operating on a transaction they do not own.
+    `ownership_mismatch` compares this against the sidecar's `lock_token` so a verb
+    refuses to operate on a transaction whose lock was replaced.
     """
     info = _read_lock(Path(wiki_root) / LOCK_NAME)
     return info.get("token") if info else None
+
+
+def read_lock_pid(wiki_root: "str | Path") -> "int | None":
+    """The pid recorded in the lock file, or None when absent or unreadable."""
+    info = _read_lock(Path(wiki_root) / LOCK_NAME)
+    try:
+        return int(info["pid"]) if info and info.get("pid") is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def ownership_mismatch(wiki_root: "str | Path", sidecar_token: "str | None",
+                       txn: "str | None") -> bool:
+    """True when the caller does not own the transaction behind the sidecar.
+
+    The caller owns it only if the `txn` token `begin` returned equals the
+    sidecar's `lock_token`, and the on-disk lock (when it still exists) carries
+    that same token. A missing or empty `txn` never matches.
+    """
+    if not txn or sidecar_token is None or txn != sidecar_token:
+        return True
+    actual = read_lock_token(wiki_root)
+    return actual is not None and actual != sidecar_token
 
 
 def _reclaim_if_stale(path: Path) -> bool:
@@ -252,6 +284,81 @@ def release_lock(handle: LockHandle) -> None:
         handle.path.unlink()
     except FileNotFoundError:
         pass
+
+
+def release_lock_if_token(wiki_root: "str | Path", token: "str | None") -> bool:
+    """Unlink the lock only when it still carries `token`; True iff it was removed.
+
+    A lock that vanished, or that another acquisition replaced, is left alone.
+    An unreadable lock counts as token None.
+    """
+    path = Path(wiki_root) / LOCK_NAME
+    info = _read_lock(path)
+    if not path.exists() or (info.get("token") if info else None) != token:
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+_MARKS_HELD: set = set()
+
+
+def mark_active(wiki_root: "str | Path") -> "Path | None":
+    """Record that THIS process is working on the open transaction.
+
+    Creates `<journal dir>/active-<pid>` and returns its path, or None when there
+    is no journal dir (nothing to protect) or this process already holds a mark
+    (a nested verb: the outer one clears it). Pair with `clear_active` in a
+    `finally`.
+    """
+    jr = _journal_root(wiki_root)
+    if not jr.is_dir():
+        return None
+    path = jr / f"{ACTIVE_PREFIX}{os.getpid()}"
+    if path in _MARKS_HELD:
+        return None
+    try:
+        path.write_text("", encoding="utf-8")
+    except OSError:
+        return None
+    _MARKS_HELD.add(path)
+    return path
+
+
+def clear_active(path: "Path | None") -> None:
+    if path is None:
+        return
+    _MARKS_HELD.discard(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def live_pids(wiki_root: "str | Path", *, include_lock_pid: bool,
+              skip: "frozenset[int] | set[int]" = frozenset()) -> "list[int]":
+    """Pids that may be working on the transaction right now, sorted.
+
+    Every `active-<pid>` mark whose pid `_pid_alive` reports alive, plus the lock's
+    pid when `include_lock_pid` (a transaction with no sidecar is worked on by the
+    process that holds the lock). Pids in `skip` are never reported. FAIL CLOSED
+    through `_pid_alive`; an unreadable lock yields no pid.
+    """
+    pids: set = set()
+    jr = _journal_root(wiki_root)
+    if jr.is_dir():
+        for p in jr.glob(f"{ACTIVE_PREFIX}*"):
+            suffix = p.name[len(ACTIVE_PREFIX):]
+            if suffix.isdigit():
+                pids.add(int(suffix))
+    if include_lock_pid:
+        lock_pid = read_lock_pid(wiki_root)
+        if lock_pid is not None:
+            pids.add(lock_pid)
+    return sorted(p for p in pids if p not in skip and _pid_alive(p))
 
 
 # --------------------------------------------------------------------------- #
