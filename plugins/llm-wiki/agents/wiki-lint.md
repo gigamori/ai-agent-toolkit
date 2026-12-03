@@ -50,7 +50,7 @@ array, wrapped between two `---CANDIDATES---` marker lines:
 ```
 
 If you isolate zero candidates, still emit the block with `[]`. The orchestrator
-pipes this array to the `floor-check` verb on STDIN; the verb prints
+passes this array to the `floor-check` verb; the verb prints
 `FLOOR-VIOLATION <gate> :: <span>` for every non-admissible span, and those results
 are appended to your report by the orchestrator.
 

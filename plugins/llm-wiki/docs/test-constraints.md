@@ -148,6 +148,19 @@ rather than from the comment that carried it.
   (821 files, 2.9 GB) took 6.3 s. Measured 2026-12-03/04 on one Windows machine; the
   unnarrowed time was never measured to completion, and a corpus of another size is
   unmeasured.
+- In one `claude -p` run of `/llm-wiki:wiki-lint` (a skill whose frontmatter lists
+  `allowed-tools: Bash(uv run *), Agent, Read, Write`), a Bash call of the form
+  `uv run --script <plugin>/bin/llmwiki floor-check --new-candidates-file` was rejected
+  (`permission_denied`, reason type `other`, text "This command requires approval"). It was
+  the first call of the turn that began after the background subagent's
+  `task_notification`. In the same run the `resolve-root` call (retried after its first
+  attempt, which carried a model-added `; echo "rc=$?"` and was denied for that part) and the
+  `lint` call, both before the Agent call, were accepted with the same prefix. Observed
+  2026-12-04 on 2.1.326 (sonnet, default permission mode, permissions not skipped) in one
+  session, by reading the `permission_denied` and `permission_decision` events of its
+  stream-json log. What caused the rejection, whether any other `uv run *` call is also
+  rejected in that position, whether it recurs in a second run, and how an interactive
+  session or another model or version behaves are all unmeasured.
 
 ## Harness — Pi
 

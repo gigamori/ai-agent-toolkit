@@ -72,21 +72,32 @@ marker lines).
 
 Extract the JSON array between the `---CANDIDATES---` marker lines of the
 subagent's response. If the block is absent or the array is `[]`, skip this step.
-Otherwise save the array to a temporary file (outside the wiki root) and feed it
-to the verb on STDIN:
+Otherwise get a file path for it from the verb:
 
 ```bash
-uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki floor-check < "$CANDIDATES_FILE"
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki floor-check --new-candidates-file
+```
+
+It prints one absolute path, outside the wiki root; below, `$CANDIDATES_FILE` stands
+for that path. Write the array to it with the Write tool, using the path exactly as
+printed — never a path you build yourself — then run:
+
+```bash
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki floor-check --candidates-file "$CANDIDATES_FILE"
 ```
 
 The verb runs the deterministic `transcript_floor.check_decision_claim` per
 candidate and prints `FLOOR-VIOLATION <gate> :: <span>` for every non-admissible
-span (empty output = no violations).
+span (exit 0 with empty output = no violations). It deletes the file once it has read
+it, so a retry starts again from `--new-candidates-file`. A non-zero exit means the
+check did not run; it is not "no violations".
 
 ## Step 4 — Relay the report
 
 Relay the subagent's "next questions" report to the user verbatim, appending any
 `FLOOR-VIOLATION` lines from Step 3 under a `Floor-check violations:` heading. If
+floor-check exited non-zero, put `floor-check failed: <its stderr line>` under that
+heading instead. If
 the report or the floor-check flags missing cross-refs, orphans, integrity drift,
 or transcript decision-floor violations, surface those at
 the top.

@@ -49,7 +49,14 @@ Verbs (bin/llmwiki, dep-free):
                                  cluster manifest in ordinal order then central
                                  finish; rollback on any REJECTED / F2 mismatch;
                                  no --manifest only when the plan is empty)
-    floor-check               -> transcript_floor.check_decision_claim (STDIN JSON)
+    floor-check [--new-candidates-file | --candidates-file P]
+                              -> transcript_floor.check_decision_claim (STDIN JSON
+                                 by default; --new-candidates-file prints a fresh
+                                 temp path for the candidates JSON; --candidates-file
+                                 reads and then deletes a path that verb issued; a P
+                                 not of the issued shape is refused with 64 before
+                                 any read or delete; stderr `NO-CANDIDATES-FILE
+                                 <reason>` rc 2 when the issued file cannot be read)
     reindex      <root>       -> qmd_search.ensure_collection/update (.qmd/ only; S5)
     reads        <root> --sid S [--last N]
                               -> ingest.cc_reads (read-only; per human exchange of the
@@ -747,19 +754,114 @@ def _apply_finish(argv: list[str]) -> int:
     return run_apply_finish_cli(argv)
 
 
+FLOOR_TEMP_PREFIX = "llmwiki-floor-"
+FLOOR_CANDIDATES_NAME = "candidates.json"
+FLOOR_STALE_SECONDS = 24 * 3600
+
+
+def _floor_prune_stale() -> None:
+    # Best-effort: an issued-but-never-used directory is removed on the next
+    # issue once it is older than FLOOR_STALE_SECONDS. Nothing here may stop the
+    # issue itself.
+    import shutil
+    import tempfile
+    import time
+    from pathlib import Path
+
+    try:
+        entries = list(Path(tempfile.gettempdir()).iterdir())
+    except OSError:
+        return
+    cutoff = time.time() - FLOOR_STALE_SECONDS
+    for entry in entries:
+        try:
+            if (entry.name.startswith(FLOOR_TEMP_PREFIX) and entry.is_dir()
+                    and not entry.is_symlink() and entry.stat().st_mtime < cutoff):
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _floor_issue_path() -> int:
+    import tempfile
+    from pathlib import Path
+
+    _floor_prune_stale()
+    directory = Path(tempfile.mkdtemp(prefix=FLOOR_TEMP_PREFIX))
+    print(str(directory.resolve() / FLOOR_CANDIDATES_NAME))
+    return 0
+
+
+def _floor_issued_shape(raw: str):
+    # Only a path this verb issued is accepted: <system temp>/llmwiki-floor-*/
+    # candidates.json, compared after resolution. Anything else is refused
+    # before it is read, so the later delete can only touch our own directory.
+    import os
+    import tempfile
+    from pathlib import Path
+
+    path = Path(raw).resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
+    ok = (path.name == FLOOR_CANDIDATES_NAME
+          and path.parent.name.startswith(FLOOR_TEMP_PREFIX)
+          and os.path.normcase(str(path.parent.parent)) == os.path.normcase(str(temp)))
+    return path if ok else None
+
+
 def _floor_check(argv: list[str]) -> int:
     # ingest-layer (transcript_floor) but dep-free; imported INSIDE the branch.
     from llmwiki.ingest import transcript_floor as tf
 
-    raw = sys.stdin.read()
+    usage = ("usage: floor-check [--new-candidates-file | --candidates-file <path>] "
+             "(candidates JSON on STDIN when no argument is given; "
+             "--candidates-file takes only a path printed by --new-candidates-file, "
+             "named <temp>/" + FLOOR_TEMP_PREFIX + "*/" + FLOOR_CANDIDATES_NAME + ")")
+    # Every argv mistake is a USAGE error, never a fall-through to STDIN: an
+    # empty STDIN would read as "no candidates" and report a clean check.
+    if argv == ["--new-candidates-file"]:
+        return _floor_issue_path()
+    candidates_path = None
+    if argv == ["--candidates-file"] or argv == ["--candidates-file="]:
+        print(f"floor-check: --candidates-file needs a path\n{usage}", file=sys.stderr)
+        return EX_USAGE
+    if len(argv) == 2 and argv[0] == "--candidates-file" and argv[1]:
+        candidates_path = argv[1]
+    elif len(argv) == 1 and argv[0].startswith("--candidates-file="):
+        candidates_path = argv[0][len("--candidates-file="):]
+    elif argv:
+        print(usage, file=sys.stderr)
+        return EX_USAGE
+
+    if candidates_path is None:
+        raw = sys.stdin.read()
+        source = "stdin"
+    else:
+        issued = _floor_issued_shape(candidates_path)
+        if issued is None:
+            print(f"floor-check: refused path (not one --new-candidates-file issued): "
+                  f"{candidates_path}\n{usage}", file=sys.stderr)
+            return EX_USAGE
+        import shutil
+        source = "candidates"
+        try:
+            raw = issued.read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"NO-CANDIDATES-FILE {e}", file=sys.stderr)
+            return 2
+        except UnicodeDecodeError as e:
+            print(f"floor-check: malformed candidates JSON: {e}", file=sys.stderr)
+            return EX_USAGE
+        finally:
+            shutil.rmtree(issued.parent, ignore_errors=True)
     try:
         candidates = json.loads(raw)   # [{span, speaker}]
     except json.JSONDecodeError as e:
-        # P10 clean-error: malformed stdin JSON is a protocol/contract
-        # violation (the caller's STDIN framing is broken), not normal data
+        # P10 clean-error: malformed candidates JSON (from STDIN or from the
+        # issued candidates file) is a protocol/contract violation (the
+        # caller's input framing is broken), not normal data
         # -> EX_USAGE, not the rc2 sentinel (mirrors the argv/protocol-drift
         # classification used elsewhere in this file).
-        print(f"floor-check: malformed stdin JSON: {e}", file=sys.stderr)
+        print(f"floor-check: malformed {source} JSON: {e}", file=sys.stderr)
         return EX_USAGE
     for entry in candidates:
         span = entry["span"]

@@ -1000,3 +1000,51 @@ def test_skill_commands_pass_claude_codes_brace_with_quote_check():
     assert blocks and not flagged, (
         "no command block may put a quote between an unquoted { and its }, "
         f"or Claude Code refuses to run it; flagged: {flagged}")
+
+
+def _lint_floor_step():
+    _, body = _load_skill_md("wiki-lint")
+    m = re.search(r"^## Step 3 .*?(?=^## Step 4 )", body, re.DOTALL | re.MULTILINE)
+    assert m, "wiki-lint SKILL.md has no Step 3 section"
+    return m.group(0)
+
+
+def test_wiki_lint_step3_takes_the_temp_path_from_the_verb():
+    commands = [block for skill, block in _bash_blocks() if skill == "wiki-lint"]
+    assert any("floor-check --new-candidates-file" in c for c in commands), (
+        "wiki-lint must get the candidates path from `floor-check --new-candidates-file`")
+    assert any('floor-check --candidates-file "$CANDIDATES_FILE"' in c for c in commands), (
+        "wiki-lint must pass the issued path with `floor-check --candidates-file \"$CANDIDATES_FILE\"`")
+    step = _flat(_lint_floor_step())
+    assert "exactly as printed" in step, (
+        "Step 3 must tell the model to use the printed path as printed")
+    assert "never a path you build yourself" in step, (
+        "Step 3 must forbid building the temp path")
+    assert "not \"no violations\"" in step, (
+        "Step 3 must say a non-zero exit is not 'no violations'")
+
+
+def test_wiki_lint_step4_reports_a_failed_floor_check():
+    _, body = _load_skill_md("wiki-lint")
+    m = re.search(r"^## Step 4 .*", body, re.DOTALL | re.MULTILINE)
+    assert m, "wiki-lint SKILL.md has no Step 4 section"
+    assert "floor-check failed:" in _flat(m.group(0)), (
+        "Step 4 must carry the 'floor-check failed:' line for a non-zero exit")
+
+
+def test_no_skill_command_feeds_a_variable_file_to_stdin():
+    blocks = _bash_blocks()
+    assert blocks, "no skill block was read, so the scan would be vacuous"
+    redirected = [(skill, line.strip()) for skill, block in blocks
+                  for line in block.split("\n") if '< "$' in line]
+    assert not redirected, (
+        f"a skill command must not read a model-chosen path from STDIN: {redirected}")
+
+
+def test_wiki_lint_agent_no_longer_says_the_array_is_piped_on_stdin():
+    path = os.path.join(_PKG_ROOT, "agents", "wiki-lint.md")
+    with open(path, encoding="utf-8") as f:
+        text = _flat(f.read())
+    assert "floor-check" in text, "control: the agent file still names the verb"
+    assert "on STDIN" not in text, (
+        "the orchestrator passes the array through a file the verb issued")
