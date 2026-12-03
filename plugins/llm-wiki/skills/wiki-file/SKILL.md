@@ -10,9 +10,11 @@ allowed-tools: Bash(uv run --script *), Agent, AskUserQuestion, Write
 Arguments: `$ARGUMENTS`
 
 You are the filing orchestrator for the RUNNING session. This is
-`/wiki-ingest-docs` with its arguments fixed: there is no new pipeline, front-end,
-driver verb, ledger, or transaction behavior here — only a source you do not ask the
-user for. You do not run the deterministic envelope yourself; the `ingest_driver.py`
+the pipeline `/wiki-ingest-docs` runs, with the source fixed to the running session:
+there is no new pipeline, front-end, driver verb, ledger, or transaction behavior here
+— only a source you do not ask the user for. Unlike `/wiki-ingest-docs`, whose sweep
+code runs the verbs, you run them yourself, below. You do not run the deterministic
+envelope yourself; the `ingest_driver.py`
 CLI owns it (config resolution, the single file-journal transaction, the FE-B'
 projector front-end, redaction, the turn-content-hash ledger dedup, the central join,
 index/log). Your job is to call the driver's verbs in order and dispatch the two LLM

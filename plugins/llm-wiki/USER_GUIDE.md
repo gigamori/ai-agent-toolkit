@@ -646,7 +646,7 @@ session ended, a question went unanswered or the context was compacted, ask Clau
 it with `--cancel` instead: it rolls back only the import that sweep itself opened and removes its
 temporary folder. Starting the same import again while one is unfinished is refused (exit 2) and
 names both options. If the lock is still held afterwards, the transaction was not this sweep's
-own: handle it with `abort` as above, after checking nothing else is importing.
+own: handle it with `abort` as above, after checking that no other session is importing and none is waiting for your answer.
 
 **Items fail with "no reply saved … (the capture hook did not save a reply)".**
 In those two commands a small plugin hook (`wiki_sweep_capture.py`, run after every `Agent` call)
