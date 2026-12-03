@@ -126,6 +126,28 @@ rather than from the comment that carried it.
   2.1.326: the mask (`function Ft`), the pattern and both texts read from the strings of
   the installed `claude.exe`, and one live `-p` run of a skill whose first command was
   denied with that reason. Interactive sessions were not observed.
+- In `claude -p` an Agent-tool call whose `run_in_background` is unset is launched
+  asynchronously: the PostToolUse `tool_response` has `status` `async_launched` and no
+  reply text. With `run_in_background` false it has `status` `completed` and the reply in
+  `content[].text`; `tool_input.prompt` and the reply were byte-identical to what was sent
+  and expected. When the subagent used a tool first, `content` also carries a
+  `<tools-used-before-summary>…</tools-used-before-summary>` block ahead of the reply, with
+  `harnessNoteCount` / `harnessTailCount` fields; what those counts mean is inferred from
+  two probes only. `agent_id` was absent on a main-thread input; whether a subagent's own
+  call carries it was not observed. Observed 2026-12-03 on 2.1.326 with `claude -p` (haiku),
+  an isolated project whose settings registered a PostToolUse hook that saved its stdin.
+- In `claude -p` a subagent's `Read` of a file outside the project directory (the system
+  temp dir, where a sweep keeps its files) was denied until `--allowedTools Read` was
+  given; the items of the run failed, and a rerun with the flag showed no permission
+  denials. Observed 2026-12-03 on 2.1.326 over two `claude -p` runs of `/wiki-ingest-docs`
+  on two files.
+- The Bash tool stops a call at 600 seconds. One call that scanned the whole session-log
+  corpus of one machine (13,521 `*.jsonl` files, 7.8 GB, 879 project directories, counted
+  2026-12-04) did not finish within it and was killed; the same call narrowed to the project
+  directories of two planned sessions took 2.3 s, and one session in the largest directory
+  (821 files, 2.9 GB) took 6.3 s. Measured 2026-12-03/04 on one Windows machine; the
+  unnarrowed time was never measured to completion, and a corpus of another size is
+  unmeasured.
 
 ## Harness — Pi
 

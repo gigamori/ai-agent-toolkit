@@ -625,6 +625,25 @@ interrupted import. Prefer a capable model for imports; to clear a stuck one, us
 the same from another session — the lock is held and nothing has been written yet — so
 check that no session is waiting for you before you run `abort`: it discards that import.
 
+**A folder, glob or session-set import stopped before it finished.**
+`/wiki-ingest-docs` and `/wiki-ingest-sessions` run the whole loop in code (`sweep-start`, then
+`sweep-next` after each step) and keep its place in a temporary `llmwiki-sweep-*` folder. If the
+session ended, a question went unanswered or the context was compacted, ask Claude to carry on:
+`sweep-next --sid=<this session's id> --pending` shows the step that is waiting. To give up, run
+it with `--cancel` instead: it rolls back only the import that sweep itself opened and removes its
+temporary folder. Starting the same import again while one is unfinished is refused (exit 2) and
+names both options. If the lock is still held afterwards, the transaction was not this sweep's
+own: handle it with `abort` as above, after checking nothing else is importing.
+
+**Items fail with "no reply saved … (the capture hook did not save a reply)".**
+In those two commands a small plugin hook (`wiki_sweep_capture.py`, run after every `Agent` call)
+saves each Stage reply for the code; Claude does not copy it. If the hook is switched off, or
+Claude changed the prompt it was given or ran the step in the background, the reply is not
+saved, the item is reported failed with the reason, and it is rolled back (nothing is written).
+Re-run the import with the hook enabled. In `claude -p`, also allow the subagents to read
+temporary files (for example `--allowedTools Read`); without that, Claude Code 2.1.326 denied the
+read and the items failed.
+
 **Ingesting a `.jsonl` file was refused.**
 `/wiki-ingest-docs` refuses every `.jsonl` file; in a folder or glob it counts that file
 as failed and goes on with the rest. A session log taken in as a plain document would land

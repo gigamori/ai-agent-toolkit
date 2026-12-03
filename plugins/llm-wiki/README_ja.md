@@ -29,11 +29,11 @@ claude --plugin-dir ./plugins/llm-wiki
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki <verb> ...        # dep-free: resolve-root scan-pages search file declare promote-check promote lint init marker-detect ingest-apply floor-check reindex reads
-uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest ... # duckdb:   ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup}
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest ... # duckdb:   ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup|sweep-start|sweep-next}
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-view view --serve # markdown: ローカル HTML ビューア
 ```
 
-commands / skills / agents はこれらの entrypoint を呼ぶだけの薄い shim。3 つの hook（`UserPromptSubmit`、`PreToolUse`、`PostToolUse`）は entrypoint を起動せず `llmwiki.core` を直接 import する。dep-free な読取経路（`bin/llmwiki`）は `duckdb` も `markdown` も巻き込まない。プラグインのロードに別途 `init` ステップは不要。3 つの hook はすべてプラグインを有効化した時点で起動する。
+commands / skills / agents はこれらの entrypoint を呼ぶだけの薄い shim。3 つの hook（`UserPromptSubmit`、`PreToolUse`、`Write|Edit` の `PostToolUse`）は entrypoint を起動せず `llmwiki.core` を直接 import し、4 つ目の sweep capture hook（`Agent|Task` の `PostToolUse`。「sweep の動き方」参照）は標準ライブラリだけを使う。dep-free な読取経路（`bin/llmwiki`）は `duckdb` も `markdown` も巻き込まない。プラグインのロードに別途 `init` ステップは不要。4 つの hook はすべてプラグインを有効化した時点で起動する。
 
 ## wiki の初期化
 
@@ -89,11 +89,11 @@ wiki はプラグインの `templates/` から初期化される：
    /wiki-ingest-docs ./docs/                     # ディレクトリ：./docs/**/* として展開し、テキスト系 allowlist に限定
    ```
 
-   ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）のみ拾い、非テキスト（例：画像）はスキップする。バッチでは 1 ファイルの失敗は**そのファイルだけ**ロールバックして続行し、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する（ページのプレビューであなたがファイルを飛ばした、または sweep を止めたときは、当てはまる項だけを並べた 1 行 `skipped by you: <n> / stopped at: <file> / not started: <u>` が続く。飛ばした・止めたファイルは failed に数えない）。0 件マッチはエラー。ロックが保持されている（`.llmwiki.lock already held`）、`stale-journal:` が報告された、後続の手順が `no .llmwiki.txn sidecar` / `REFUSED no-journal` / `lock ownership mismatch` を報告した、という場合はファイル単位の失敗ではない：スキルは実行全体を止めて報告する（下の「回復（recovery）」参照）。
+   ディレクトリの場合はテキスト系 allowlist（`.md` / `.markdown` / `.txt` / `.text` / `.json` / `.jsonl`）のみ拾い、非テキスト（例：画像）はスキップする。バッチでは 1 ファイルの失敗は**そのファイルだけ**ロールバックして続行し、末尾に `N total / M succeeded / K failed / S dedup-skipped` のサマリを報告する（ページのプレビューであなたがファイルを飛ばした、または sweep を止めたときは、当てはまる項だけを並べた 1 行 `skipped by you: <n> / stopped at: <file> / not started: <u>` が続く。飛ばした・止めたファイルは failed に数えない）。0 件マッチはエラー。ロックが保持されている（`.llmwiki.lock already held`）、`stale-journal:` が報告された、後続の手順が `no .llmwiki.txn sidecar` / `REFUSED no-journal` / `lock ownership mismatch` を報告した、という場合はファイル単位の失敗ではない：sweep はそこで action `stopped` を返して止まり、スキルがそれを報告する（下の「回復（recovery）」参照）。
 
    相対の glob / ディレクトリは現在の作業ディレクトリ（単一ファイルの引数と同じ基準）を基準に展開し、絶対パスも指定できる。除外するのは wiki 内部のパスと `.git/` だけ：llm-wiki の状態ファイル・フォルダ（`.qmd/` を含む）と `.git/` は任意の深さで、`raw/`・`wiki/`・`SCHEMA.md`・`log.md`・`index.md` は wiki root の直下だけを除外する。それ以外の場所にある同名のフォルダやファイルは列挙される。リポジトリの root から `**` を使うと `.venv/` や `node_modules/` のような vendored ツリーも列挙される。既定の `write_mode=explicit` では、ロックも書き込みも行われる前に、バッチ先頭の問いで基準ディレクトリとファイルの一覧が示される。
 
-   何かが書き込まれる前に、解決値の一行宣言（`[wiki] write_mode = explicit (default)` …）が出る。既定の `write_mode=explicit` では、提案されたページを書く前に見られる：Stage 1 の後・Stage 2 の前に、提案された各ページ（パス、新規か既存ページの上書きか、題、要旨）が一覧され、`Yes, write these pages` と承認するまで何も書かれない。1 ファイルの実行が訊くのはこの 1 回だけ。glob / ディレクトリの実行は、まず入力集合について 1 回訊く（`Yes, show each file's pages before writing` / `Yes, write without showing pages` / `No, cancel`）。1 つ目を選ぶと、ファイルごとに `Yes, write these pages` / `Skip this file` / `Stop the sweep` を訊き、それ以外の答えは sweep を止める。このファイルごとの問いは、そのファイルのトランザクションが開いている間に出るので、答えるまでロックは保持され、答えないまま放置するとロックが残って operator の復旧が要る（下の「回復（recovery）」参照）。`write_mode=implicit` は何も訊かず、報告に書き込んだページの一覧が付く。訊く手段のない実行（`claude -p`）は、`write_mode=implicit` を指定しない限りロックの前に止まり、訊く手段があって答えが返らない実行は巻き戻される。ingest 全体は（ファイル単位の）単一のファイルジャーナル・トランザクションなので、失敗や、ページのプレビューでの却下・スキップ・停止の際は、そのファイルが ingest 前の状態にロールバックする（入力集合の問いでの却下はロックの前なので、巻き戻すものがない）。
+   何かが書き込まれる前に、解決値の一行宣言（`[wiki] write_mode = explicit (default)` …）が出る。既定の `write_mode=explicit` では、提案されたページを書く前に見られる：Stage 1 の後・Stage 2 の前に、提案された各ページ（パス、新規か既存ページの上書きか、題、要旨）が一覧され、`Yes, write these pages` と承認するまで何も書かれない。1 ファイルの実行が訊くのはこの 1 回だけ。glob / ディレクトリの実行は、まず入力集合について 1 回訊く（`Yes, show each file's pages before writing` / `Yes, write without showing pages` / `No, cancel`）。1 つ目を選ぶと、ファイルごとに `Yes, write these pages` / `Skip this file` / `Stop the sweep` を訊き、それ以外の答えは sweep を止める。このファイルごとの問いは、そのファイルのトランザクションが開いている間に出るので、答えるまでロックは保持され、答えないまま放置するとロックが残って operator の復旧が要る（下の「回復（recovery）」参照）。`write_mode=implicit` は何も訊かず、報告に書き込んだページの一覧が付く。訊く手段のない実行（`claude -p`）は、`write_mode=implicit` を指定しない限りロックの前に止まり、訊く手段があって答えが返らない実行は巻き戻される。`claude -p` では、Stage の subagent が sweep の temp ファイルを `Read` できるよう許可も要る（例：`--allowedTools Read`）。Claude Code 2.1.326 では、これが無いとプロジェクト dir の外の `Read` が拒否されて項目が失敗した（観測。`docs/test-constraints.md` 参照）。ingest 全体は（ファイル単位の）単一のファイルジャーナル・トランザクションなので、失敗や、ページのプレビューでの却下・スキップ・停止の際は、そのファイルが ingest 前の状態にロールバックする（入力集合の問いでの却下はロックの前なので、巻き戻すものがない）。
 
 3. **質問する。** 自然言語で尋ねるだけ — 例：*「retry backoff について何を決めたっけ？」*。Claude は hook が注入する `search` コマンドで wiki を引き（ページ本文を検索し、一致した行を返す）、返ったページを `wiki/` と `wiki/derived/` の両方から読み、各 claim をページパスで citation する（パスが source / derived tier を示す）。wiki への Grep は拒否される（「Read-path guard」参照）。これは read-only。
 
@@ -131,6 +131,8 @@ wiki はプラグインの `templates/` から初期化される：
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root>
 ```
 
+**終わっていない sweep。** sweep（`/wiki-ingest-docs`、`/wiki-ingest-sessions`）が終わらずに止まる（セッションが終わった、質問に答えないままだった、文脈が圧縮された）と、`llmwiki-sweep-*` ディレクトリが残り、項目が開いていればその項目の lock とジャーナルも残る。これは上の stale lock の場合とは別のものである。`sweep-next --sid=<セッション ID> --pending` は待っている action を示すので、セッションは続けられる。`sweep-next --sid=<セッション ID> --cancel` は sweep を終え、この sweep 自身が開いた取引（開いたときに記録した lock の token で見分ける）だけを巻き戻す。自分のものと示せない取引には触れず、残骸として報告し、その回復は上の `abort` が operator の手段のまま。同じ wiki root とセッション ID への新しい `sweep-start` は、古い sweep が終わっていない間は拒否される（exit 2）。
+
 ## 操作
 
 操作は active wiki を multi-scope（prompt>pj>workspace>cwd>child）で解決するため、wiki へ `cd` せずに動作する。特定の wiki を明示指定するには `--root <path>` を渡す。
@@ -157,10 +159,14 @@ hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wik
 
 現時点では 2 つの制限がある。**dedup no-op**（wiki が既に保持する内容の再 ingest）では台帳に追記しない。そして**既存 wiki の migration は不要**：raw 本文・content-hash 規則・raw のファイル名規則はいずれも変更していないため、台帳にレコードの無い raw は単に locator 未記録であり、台帳が存在しなかった時点と等価である。この状態を後から **backfill することはできない** — `raw/` の redaction 済みコピーから元 URL は復元できないため。
 
-3 つとも多段 orchestration（`begin` → Stage 1 subagent → Stage 2 subagent → `apply-finish`）なので、**能力の高いモデル**で実行すること：軽量/最小モデルは Stage 2 apply dispatch を取りこぼしたり 最後の `apply-finish` を省いたりしがちで、トランザクションが **open** のまま残る（`.llmwiki.lock` / `.llmwiki.txn` が残存しページ未生成 — スキルは止まって報告し、他の ingest が動いていないことを確かめたうえで operator が `abort` verb で解消する。上記「回復（recovery）」節参照）。
+3 つとも多段 orchestration（`begin` → Stage 1 subagent → Stage 2 subagent → `apply-finish`）なので、**能力の高いモデル**で実行すること：軽量/最小モデルは Stage 2 apply dispatch を取りこぼしたり 最後の `apply-finish` を省いたりしがちで、トランザクションが **open** のまま残る。`/wiki-ingest-sessions` と `/wiki-ingest-docs` では、sweep のコード（「sweep の動き方」参照）が `begin`・`plan-fanout`・`apply-finish`・`finish` を自分で実行するので、モデルがこれらの手順を選んだり省いたりすることはもうない。ただし各 subagent をプロンプトを変えずに起動し、`sweep-next` を呼び直す必要は残り、軽いモデルでの挙動は測っていない。`/wiki-file` は従来どおりモデルが手順を回す。open のまま残ったトランザクションは（`.llmwiki.lock` / `.llmwiki.txn` が残存しページ未生成 — スキルは止まって報告し、他の ingest が動いていないことを確かめたうえで operator が `abort` verb で解消する。上記「回復（recovery）」節参照）。
 
 - **Stage 1（extract）** — `wiki-ingest-extract` subagent が redaction 済み・untrusted の raw ソースを**構造的に書込ツールなし**で読み、提案編集のみを出力する。`begin` が書いた既存ページの一覧（`catalog_path`）も読み、ソースが記事のある主題に何かを足すときは、新しいページではなくそのページの更新を提案する（「記事、日付つきの行、更新」参照）。
-- **Stage 2（apply）** — `wiki-ingest-apply` subagent が**構造的に書込ツールなし**でページ更新を執筆し（自分の cluster の各ページについて、まず wiki root の下のそのパスに既にあるページを Read し — wiki root は orchestrator が渡す —、既存のページは Stage 1 の `op` が何であれ、その更新として書く）、page manifest として返す。orchestrator がそれらの manifest を allowlist write ツール（`llmwiki/write/write_tool.py`）に複合 `apply-finish` verb 経由で通す。同ツールは書込先を `wiki/`・`wiki/derived/` に限定し、`SCHEMA.md` / `.llmwiki` / `raw/` / 絶対パス / traversal を拒否し、置き換えるページの日付で始まる行を更新が落としていれば、その行をページの末尾に足し戻し（「記事、日付つきの行、更新」を参照）、budget でゲートする。touch ページが `apply_fanout_k` を超えると Stage 2 は per-cluster の apply worker に fan-out する。その後 `apply-finish` が各 cluster の manifest を適用し、index / log / commit を join 後に中央集約する。提案された touch ページ集合の総数はまず `max_count` でゲートされる：これを超える ingest は fan-out せず human gate へエスカレートするため、per-worker の書込 budget が cluster 数だけ暗黙に乗算されることはない。fan-out 時、各 cluster の worker はコード算出の絶対 manifest パス（`plan-fanout` が返す `manifest_paths`）も受け取るため、temp ファイルパスを自分で再構成する必要がない。
+- **Stage 2（apply）** — `wiki-ingest-apply` subagent が**構造的に書込ツールなし**でページ更新を執筆し（自分の cluster の各ページについて、まず wiki root の下のそのパスに既にあるページを Read し — wiki root は orchestrator が渡す —、既存のページは Stage 1 の `op` が何であれ、その更新として書く）、page manifest として返す。orchestrator（2 つの sweep スキルでは `sweep-next` のコード）がそれらの manifest を allowlist write ツール（`llmwiki/write/write_tool.py`）に複合 `apply-finish` verb 経由で通す。同ツールは書込先を `wiki/`・`wiki/derived/` に限定し、`SCHEMA.md` / `.llmwiki` / `raw/` / 絶対パス / traversal を拒否し、置き換えるページの日付で始まる行を更新が落としていれば、その行をページの末尾に足し戻し（「記事、日付つきの行、更新」を参照）、budget でゲートする。touch ページが `apply_fanout_k` を超えると Stage 2 は per-cluster の apply worker に fan-out する。その後 `apply-finish` が各 cluster の manifest を適用し、index / log / commit を join 後に中央集約する。提案された touch ページ集合の総数はまず `max_count` でゲートされる：これを超える ingest は fan-out せず human gate へエスカレートするため、per-worker の書込 budget が cluster 数だけ暗黙に乗算されることはない。fan-out 時、各 cluster の worker はコード算出の絶対 manifest パス（`plan-fanout` が返す `manifest_paths`）も受け取るため、temp ファイルパスを自分で再構成する必要がない。
+
+**sweep の動き方（`/wiki-ingest-docs`（単一ファイルも glob も）と `/wiki-ingest-sessions`）。** ループはコードが持つ：`sweep-start` が項目の集合（ファイル、または順序づけたセッション）と `write_mode` と最初の action を決め、`sweep-next` が項目ごとに既存の verb（`begin`・`plan-fanout`・`apply-finish`・`finish`）を同じ process の中で合成して、項目 1 つ＝取引 1 つ、一度に 1 項目で進め、位置・カウンタ・要約を system temp 直下の 1 つの `llmwiki-sweep-*` ディレクトリの中の状態ファイルに持つ（sweep の temp ファイルはすべてその中にあり、sweep が終わると消える。放置された dir は 24 時間の prune の対象）。どちらの verb も 1 つの JSON を出し、`action` は `dispatch`（示された subagent を、与えられた `subagent_type` と `prompt` のとおり、フォアグラウンドで起動する）、`ask`（示された質問をする。答えは選んだ選択肢の記号を `--answer=<記号>` で返す）、`done` または `stopped`（要約を含む `report` を表示する）のどれか。モデルは subagent を起動し、質問をし、`report` の行を表示して、`sweep-next` を呼び直す。何も数えず、失敗時の経路も選ばない。終了コードは既存の対応のまま：0 = action を返した、2 = 状態の通知（残骸や wiki root でないことによる `stopped`、終わっていない sweep がある、進行中の sweep が無い）、3 = 運用上の失敗、64 = 使い方の誤り。`sweep-next --pending` は待っている action を出し直し、状態は変えない（文脈の圧縮の後に使う）。`sweep-next --cancel` は sweep を終え、この sweep 自身が開いた取引がまだ開いていれば巻き戻し、ディレクトリを消す。終わっていない sweep がある wiki root とセッションに `sweep-start` をすると exit 2 になり、この 2 つを案内する。個別の verb と `/wiki-file` は変わらない。
+
+**sweep での Stage の返答。** plugin の `PostToolUse` hook `hooks/wiki_sweep_capture.py`（matcher `Agent|Task`、`|| true` で登録、標準ライブラリのみ）が、Stage の subagent の返答を、`sweep-next` がその起動のために登録したパスへ保存するので、親のモデルが返答や manifest を手で写すことはない。`sweep-next` は Stage のプロンプトの最後に `llmwiki-capture: <登録ファイルのパス>` の行を置く。hook はその行が無い呼び出しを無視し、登録が system temp 直下の `llmwiki-sweep-*` ディレクトリの直下にある `reg-<n>.json` で、呼び出しが主スレッドのもの（`agent_id` が無い）で、セッション ID・`subagent_type`・プロンプトの SHA-256 が登録と一致し、subagent がフォアグラウンドで動き（`status` が `completed`）、出力がまだ無いときだけ、一度だけ排他的に書く。満たさないときは登録の隣に理由のファイルを書くだけで、項目はその理由つきで失敗として報告されロールバックされる（hook を無効にしていると理由は `the capture hook did not save a reply` になる）。hook が書くのは登録された出力と理由のファイルのパスだけで、wiki root の下には決して書かず、plugin を有効にしたセッションの `Agent`/`Task` 呼び出しごとに動くが、`llmwiki-capture:` の行が無い呼び出しにはすぐ戻る。
 
 **projection ページの metadata。** cc-log / pi-log の取引では、`apply-finish` と granular な `ingest-apply` の両方が、manifest に含まれる新規・更新ページすべての root に `provenance: derived`、`derived_origin: cc-log` / `pi-log`、`doc_type: transcript` を設定する。値の正は worker ではなく transaction sidecar。同じページを異なる origin が更新したときは最後の projection 取引の値になる。manifest ファイルは不変で、保存ページとの差はこの root の 3 行だけ。他の header 行と本文全量は Windows の改行も含め UTF-8 bytes をそのまま保持し、3 行を含む最終 candidate について、足りない日付行を足し戻してから byte budget を検査する。raw・台帳・未更新ページ・FE-B のページは正規化も backfill もしない。`file` verb（2 段の回答保存）は、自分の root の 3 行 — `provenance: derived`、`derived_origin: conversation`、`doc_type: default` — を付けてページを書く。本文が既に header で始まるときは、この 3 キーを置き換え、他の行は残す。
 
@@ -198,7 +204,7 @@ Path B は**解決されたセッション集合の全 cc-log セッション**�
 
 **Refile。** `--refile` は、集合の各セッションについて、そのセッションが ledger で既に持っているターンを Stage 1 に見せ直す（仕組みは `/wiki-file` の項のとおり：各 `begin` が無視するのは、最初の所有者がそのセッションである ledger の行だけで、先のセッションが持つ共有 prefix は今までどおり落とされ `ledger_skipped` に数えられる）。スコープ全体に Stage 1 と Stage 2 の費用がかかるので、lock する前に 1 回だけ確認する（`Yes, show them again` / `No, cancel`）。`write_mode`、`--focus`、`--no-focus` のどれにも依存せず、問いはセッションの数と、投影したターンの数（`project-batch` が `turns_total` で報告する。ledger 差分の前に数える）を示す。`write_mode=explicit` では、この問いが batch 先頭の確認も兼ねる。答えられない実行は何も書かずに止まる。サマリには `refiled turns: <n>` の行が加わり、raw が既に存在するセッションは、見せ直すターンがあれば dedup no-op とは報告されず、その raw の上で取引が全工程を回る。
 
-`--pj <name>` スコープ（および no-args の `pj`/`prompt` 解決）は **taskflow が登録したセッションのみ**（`_projects/_state/*.json` の `project == <name>`）を対象にし、CC ディレクトリ全体ではない：`_state` ファイルの無いセッションは `--pj` 集合に入らない。`--workspace`（および workspace-scoped wiki での no-args）はこれを project 制限なしの全登録セッションに拡げる — あくまで taskflow が登録した範囲であり、CC ディレクトリ全体ではない。standalone/legacy リポジトリの全 CC セッションを対象にするには、cwd-scoped wiki で両フラグを省く（ドライバが CC ディレクトリを ground truth として解決する）。CC セッションログ corpus 全体（`~/.claude/projects`、および `$CLAUDE_CONFIG_DIR` 設定時はその `projects/` も）をセッションごとに再スキャンする（N セッション → N スキャン）のを避けるため、read-only の `project-batch` verb がループ前に全セッションの turn を **1 回**のスキャンで抽出する（per-session の turn ファイルを temp dir に書き、ループが cleanup する）。各 `begin` は `--turns` で抽出済み turn を受け取り、安価な per-session の dedup + ledger 差分のみを実行するので、ledger の read-after-write が逐次に保たれる。
+`--pj <name>` スコープ（および no-args の `pj`/`prompt` 解決）は **taskflow が登録したセッションのみ**（`_projects/_state/*.json` の `project == <name>`）を対象にし、CC ディレクトリ全体ではない：`_state` ファイルの無いセッションは `--pj` 集合に入らない。`--workspace`（および workspace-scoped wiki での no-args）はこれを project 制限なしの全登録セッションに拡げる — あくまで taskflow が登録した範囲であり、CC ディレクトリ全体ではない。standalone/legacy リポジトリの全 CC セッションを対象にするには、cwd-scoped wiki で両フラグを省く（ドライバが CC ディレクトリを ground truth として解決する）。CC セッションログ corpus 全体（`~/.claude/projects`、および `$CLAUDE_CONFIG_DIR` 設定時はその `projects/` も）をセッションごとに再スキャンする（N セッション → N スキャン）のを避けるため、read-only の `project-batch` verb がループ前に全セッションの turn を **1 回**のスキャンで抽出する（per-session の turn ファイルを temp dir に書き、ループが cleanup する）。各 `begin` は `--turns` で抽出済み turn を受け取り、安価な per-session の dedup + ledger 差分のみを実行するので、ledger の read-after-write が逐次に保たれる。`sweep-start` はこれを自分の 1 回の呼び出しの中で行い、2 つのスキャン（session id の順序づけと projection）を、`~/.claude/projects` のすべてのログではなく、計画したセッションの最上位の `<sid>.jsonl` を持つ project ディレクトリだけに**絞る**：ある環境では corpus 全体のスキャン（13,521 ファイル、7.8 GB）が Bash 1 回の 600 秒の制限を超え、絞った呼び出しは 2 セッションで 2.3 秒、最大のディレクトリの 1 セッションで 6.3 秒だった（2026-12-04 計測）。絞り込みが読むのは計画したセッション自身のファイルがあるディレクトリだけなので、計画したセッションの記録が、計画したセッション自身のファイルを 1 つも持たないディレクトリにしか無い場合は読まれず、自身のファイルがもう無いセッションは turn が空になる。単独の `session-plan` と `project-batch` の verb は corpus 全体のスキャンのまま。
 
 ### Query — `search` verb と `wiki-query` skill
 
@@ -344,10 +350,11 @@ ingest のジャーナル checkpoint は毎回取得する（D14）：`write_mod
 plugins/llm-wiki/
   .claude-plugin/plugin.json   # manifest: name / description / version / author.name
   hooks/
-    hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py; PreToolUse (Grep|Bash|PowerShell) -> wiki_read_guard.py; PostToolUse (Write|Edit) -> wiki_note_offer.py
+    hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py; PreToolUse (Grep|Bash|PowerShell) -> wiki_read_guard.py; PostToolUse (Write|Edit) -> wiki_note_offer.py; PostToolUse (Agent|Task) -> wiki_sweep_capture.py
     wiki_marker_inject.py      # active wiki を解決 -> "wiki-active" ＋ "active wiki:" 行 ＋ search コマンドを注入。dormant 時は silent
     wiki_read_guard.py         # wiki の中身への Grep / grep / rg / findstr / Select-String を拒否し search コマンドを示す。fail-open
     wiki_note_offer.py         # specs/ か investigations/ に project note が保存された後（pj scope、主スレッド、ノートごとにセッションで 1 回）に /wiki-file の 1 行の提案を促す。fail-silent
+    wiki_sweep_capture.py      # sweep の Stage subagent が返った後、その返答を sweep-next が登録したパスへ保存する（標準ライブラリのみ。fail-open）
   agents/
     wiki-ingest-extract.md     # Stage1 extract（tools: Read。書込ツールなし）
     wiki-ingest-apply.md       # Stage2 apply（page manifest を執筆・書込ツールなし）
@@ -373,6 +380,7 @@ plugins/llm-wiki/
       write_tool.py transaction.py promote.py
     ingest/                    # duckdb
       ingest_driver.py frontends.py redaction.py transcript_floor.py
+      sweep.py                   # sweep-start / sweep-next：sweep の状態ファイル、項目のループ、カウンタ、質問、要約
       cc_log_project.py ledger.py cc_views.sql   # fork 対応 cc-log projector ＋ turn-hash dedup ledger ＋ vendored SQL views
       cc_reads.py                # 標準ライブラリのみ（duckdb 不要）：CC セッションログに記録された wiki の検索とページの Read を往復ごとに出す（reads verb）
     read/                      # dep-free な読取経路（qmd は外部 CLI の shell-out で、Python 依存ではない）
@@ -382,7 +390,7 @@ plugins/llm-wiki/
     init/   wiki_init.py       # wiki 初期化
   bin/                         # CLI entrypoint（PEP 723 で依存宣言・uv run）
     llmwiki                    # dep-free: resolve-root scan-pages search file declare promote-check promote lint init marker-detect ingest-apply floor-check reindex reads
-    llmwiki-ingest             # duckdb:   ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup}
+    llmwiki-ingest             # duckdb:   ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup|sweep-start|sweep-next}
     llmwiki-view               # markdown: view --serve
   pyproject.toml               # version / requires-python / extras(doc)。runtime は install しない
   templates/                   # 新しい wiki インスタンスの初期化元
