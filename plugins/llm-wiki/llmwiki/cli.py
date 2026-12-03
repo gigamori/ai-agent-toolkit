@@ -50,6 +50,11 @@ Verbs (bin/llmwiki, dep-free):
                                  no --manifest only when the plan is empty)
     floor-check               -> transcript_floor.check_decision_claim (STDIN JSON)
     reindex      <root>       -> qmd_search.ensure_collection/update (.qmd/ only; S5)
+    reads        <root> --sid S [--last N]
+                              -> ingest.cc_reads (read-only; per human exchange of the
+                                 CC session S, the wiki `search` calls and wiki page
+                                 Reads recorded in its log; stderr `NO-SESSION-LOG <S>`
+                                 rc 2 when no log holds S)
 
 The `search` verb (task-B) dispatches index|qmd INTERNALLY (DEC-3 B-lite): the
 skill calls one `search --q` entrypoint and this verb chooses `read.query`
@@ -813,6 +818,54 @@ def _reindex(argv: list[str]) -> int:
     return 0
 
 
+def _reads(argv: list[str]) -> int:
+    # read-only verb: imports the stdlib-only CC-log reader (ingest.cc_reads) in
+    # this branch; never write/ and never duckdb (the closure test pins it).
+    from llmwiki.core import marker
+    from llmwiki.ingest import cc_reads
+
+    usage = "usage: reads <root> --sid <session_id> [--last <N>]"
+    root: "str | None" = None
+    sid: "str | None" = None
+    last: "int | None" = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--sid" or a == "--last":
+            value = argv[i + 1] if i + 1 < len(argv) else None
+            i += 2
+        elif a.startswith(("--sid=", "--last=")):
+            a, _, value = a.partition("=")
+            i += 1
+        elif a.startswith("--") or root is not None:
+            print(usage, file=sys.stderr)
+            return EX_USAGE
+        else:
+            root = a
+            i += 1
+            continue
+        if a == "--sid":
+            sid = value
+        else:
+            if value is None or not value.isascii() or not value.isdigit() or int(value) < 1:
+                print(usage + " (--last must be a positive integer)", file=sys.stderr)
+                return EX_USAGE
+            last = int(value)
+    if not root or not sid:
+        print(usage, file=sys.stderr)
+        return EX_USAGE
+    if marker.detect(root) is None:
+        print("NOT-A-WIKI", file=sys.stderr)
+        return 2
+    try:
+        report = cc_reads.analyze(root, sid, last)
+    except cc_reads.NoSessionLog:
+        print(f"NO-SESSION-LOG {sid}", file=sys.stderr)
+        return 2
+    print(cc_reads.render(report))
+    return 0
+
+
 # verb -> handler. Each handler does its own branch-local imports (D-2).
 _VERBS = {
     "resolve-root": _resolve_root,
@@ -829,13 +882,14 @@ _VERBS = {
     "apply-finish": _apply_finish,
     "floor-check": _floor_check,
     "reindex": _reindex,
+    "reads": _reads,
     "toggle": _toggle,
 }
 
 _USAGE = (
     "usage: llmwiki <resolve-root|scan-pages|search|marker-detect|file|declare|"
     "promote-check|promote|lint|init|ingest-apply|apply-finish|floor-check|"
-    "reindex|toggle> ..."
+    "reindex|reads|toggle> ..."
 )
 
 

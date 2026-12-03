@@ -277,6 +277,30 @@ Claude is not allowed to search your wiki with grep: a Grep, or a `grep` / `rg` 
 wiki's own search instead. If you want to grep the wiki yourself, do it in your own
 terminal.
 
+### Check what Claude read — `/wiki-reads`
+
+`[wiki:on]` at the start of a reply only tells you that the wiki is switched on for this session; it does not mean Claude read a page. To see what it actually looked at:
+
+```
+/wiki-reads
+```
+
+Claude Code keeps a log of every step of a session, including each wiki search and each page Claude opened. `/wiki-reads` reads that log and lists, for each message you sent, the searches and the pages read:
+
+```
+session <session id>  wiki <path>
+exchange 1  2026-12-03T04:26:12.345Z  "what did we decide about retry backoff?"
+  search  --q "retry backoff"  -> 2 pages: wiki/derived/retry.md, wiki/http.md
+  read    wiki/derived/retry.md
+exchange 2  2026-12-03T04:30:01.002Z  "thanks"
+  (no wiki reference)
+summary: 1 of 2 exchanges referenced the wiki (search 1, pages read 1)
+```
+
+The list is made by code from the log, not from Claude's own account, and Claude shows it unchanged. A search counts as a reference even when no page was opened afterwards; a page counts when Claude opened it with Read and the read worked. Reads that failed, reads of files such as `index.md` or anything under `raw/`, and work done by the plugin's own agents are shown with a note but not counted. A subagent's work is shown under the message that started it, marked `[subagent <type>]`.
+
+Options: `--last=<N>` shows only the last N messages, `--sid <id>` looks at another session instead of the current one, and `--root <path>` names the wiki. It only works for Claude Code sessions, and only while Claude Code still keeps the session's log.
+
 ### File this conversation — `/wiki-file`
 
 Nothing is saved unless you ask. To keep an answer **exactly as you read it**, use two
@@ -513,7 +537,7 @@ just a quick shell question, no wiki needed  wiki:off
 
 While off, Claude leads its reply with `[wiki:off]` and leaves the wiki untouched. Turn
 it back on with `wiki:on`; on turns the reply leads with `[wiki:on]` (mirroring
-taskflow's `[pj:…]`). The switch is **per session and sticky within it** — it stays how
+taskflow's `[pj:…]`) — it only says that the wiki is on for this session, not that a page was read; `/wiki-reads` (§4) shows what was read. The switch is **per session and sticky within it** — it stays how
 you last set it until you flip it — and a **new session always starts on**. The off
 state is remembered **per wiki**: if you switch projects mid-session (`pj:<other>`), the
 newly-resolved wiki appears on, and switching back restores your earlier off. (There is

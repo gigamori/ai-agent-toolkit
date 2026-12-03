@@ -1131,6 +1131,19 @@ def test_wiki_ingest_docs_asks_a_glob_run_its_head_question_and_counts_no_skip_a
         f"the user skips is not counted as failed; unmet: {unmet}")
 
 
+def test_wiki_reads_is_user_only_and_reads_the_running_session():
+    frontmatter, body = _load_skill_md("wiki-reads")
+    assert _name(frontmatter, "wiki-reads") == "wiki-reads"
+    assert "disable-model-invocation: true" in frontmatter, (
+        "/wiki-reads is a user-only command: the model must not start it on its own")
+    assert "allowed-tools: Bash(uv run *)" in frontmatter, (
+        "/wiki-reads needs the shell for the verb and nothing else")
+    assert "${CLAUDE_SESSION_ID}" in body, (
+        "/wiki-reads must take the running session id from the skill-template substitution")
+    assert "bin/llmwiki reads \"$WIKI_ROOT\" --sid" in body, (
+        "/wiki-reads must run the code-owned reads verb on the resolved wiki root")
+
+
 @pytest.mark.parametrize("skill_dir", _WRITE_SKILLS)
 def test_write_skills_pass_the_wiki_root_to_the_stage2_worker(skill_dir):
     _, body = _load_skill_md(skill_dir)

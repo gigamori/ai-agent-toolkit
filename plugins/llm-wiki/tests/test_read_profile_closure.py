@@ -26,7 +26,8 @@ def _verb_closure(argv, stdin=""):
             # Closure is captured even if the verb errors after importing
             # (e.g. NO-WIKI exit). The import has already happened by then.
             pass
-        mods = sorted(m for m in sys.modules if m.startswith("llmwiki."))
+        mods = sorted(m for m in sys.modules
+                      if m.startswith("llmwiki.") or m == "duckdb")
         sys.stderr.write("\\n__MODS__=" + json.dumps(mods) + "\\n")
         """
     )
@@ -77,4 +78,14 @@ def test_promote_check_closure_excludes_ingest_but_uses_write(tmp_path):
     )
     assert not _has_ingest(mods), (
         f"promote-check must not pull in ingest/: {sorted(mods)}"
+    )
+
+
+def test_reads_closure_is_stdlib_core_and_the_log_reader_only(tmp_path):
+    mods = _verb_closure(["reads", str(tmp_path), "--sid", "x"])
+    assert not _has_write(mods), f"reads must not pull in write/: {sorted(mods)}"
+    assert "duckdb" not in mods, "reads must stay free of duckdb"
+    ingest = {m for m in mods if m == "llmwiki.ingest" or m.startswith("llmwiki.ingest.")}
+    assert ingest == {"llmwiki.ingest", "llmwiki.ingest.cc_paths", "llmwiki.ingest.cc_reads"}, (
+        f"reads may import only the package body, cc_paths and cc_reads from ingest/: {sorted(ingest)}"
     )

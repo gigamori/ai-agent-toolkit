@@ -806,6 +806,55 @@ def _analyze(text: str, shell: str, cwd0, depth: int):
     return None
 
 
+def _llmwiki_call(words: list, ci: int):
+    if _ends_with_llmwiki(words[ci]):
+        at = ci
+    elif _base(words[ci]) == "uv":
+        at = next((i for i in range(ci + 1, len(words))
+                   if _ends_with_llmwiki(words[i])), None)
+        if at is None:
+            return None
+    else:
+        return None
+    entry = words[at].replace("\\", "/").lower().rsplit("/", 1)[-1]
+    after = words[at + 1:]
+    return entry, (after[0] if after else ""), after[1:]
+
+
+def _collect_llmwiki(text: str, shell: str, depth: int, out: list) -> None:
+    if depth > _MAX_DEPTH:
+        return
+    for cmd in _tokenize(text, shell):
+        for kind, inner in cmd.nested:
+            _collect_llmwiki(inner, kind, depth + 1, out)
+        words = cmd.words
+        ci = _command_start(words)
+        if ci >= len(words):
+            continue
+        for kind, inner in _nested_from_words(_base(words[ci]), words[ci + 1:]):
+            _collect_llmwiki(inner, kind, depth + 1, out)
+        found = _llmwiki_call(words, ci)
+        if found is not None:
+            out.append(found)
+
+
+def llmwiki_invocations(tool_name: str, command: str) -> list:
+    """The llmwiki invocations in a Bash / PowerShell command, as (entry, verb, args).
+
+    `entry` is the file name of the bin entrypoint (`llmwiki`, `llmwiki-ingest`,
+    `llmwiki-view`), `verb` the word right after it ("" when there is none), `args`
+    the words after the verb. Commands inside `$()`, backticks and `bash -c` strings
+    are included. Raises ValueError on a command the tokenizer cannot parse.
+    """
+    if tool_name not in ("Bash", "PowerShell") or not isinstance(command, str):
+        return []
+    if "llmwiki" not in command.lower():
+        return []
+    out: list = []
+    _collect_llmwiki(command, _BASH if tool_name == "Bash" else _PS, 0, out)
+    return out
+
+
 def check(tool_name: str, tool_input: dict, cwd: str) -> "Denial | None":
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     if tool_name == "Grep":

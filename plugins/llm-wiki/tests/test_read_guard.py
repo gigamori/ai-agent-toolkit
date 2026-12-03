@@ -464,3 +464,43 @@ def test_guard_never_queries_the_filesystem_at_a_unc_path_or_a_bare_drive_root(
     assert roots == [], (
         f"{case_id}: a bare drive root is not a path operand, so it must never be "
         f"looked up: {roots}")
+
+
+_INVOCATION_CASES = [
+    ("plain-uv-run", "Bash", 'uv run --script "/p/bin/llmwiki" search "/r" --q "a b"',
+     [("llmwiki", "search", ["/r", "--q", "a b"])]),
+    ("direct-entry", "Bash", "cd /x && /p/bin/llmwiki lint /r | head",
+     [("llmwiki", "lint", ["/r"])]),
+    ("ingest-entry-in-substitution", "Bash",
+     'echo "$(uv run --script /p/bin/llmwiki-ingest begin x)"',
+     [("llmwiki-ingest", "begin", ["x"])]),
+    ("shell-c-string", "Bash", "bash -c 'uv run --script /p/bin/llmwiki search /r --q x'",
+     [("llmwiki", "search", ["/r", "--q", "x"])]),
+    ("two-in-a-row", "Bash",
+     "/p/bin/llmwiki search /r --q a; /p/bin/llmwiki-view view /r",
+     [("llmwiki", "search", ["/r", "--q", "a"]), ("llmwiki-view", "view", ["/r"])]),
+    ("no-verb", "Bash", "uv run --script /p/bin/llmwiki", [("llmwiki", "", [])]),
+    ("mention-only", "Bash", "echo llmwiki search; grep llmwiki notes.txt", []),
+    ("powershell", "PowerShell",
+     r'& uv run --script "C:\p\bin\llmwiki" search "C:\r" --q x',
+     [("llmwiki", "search", [r"C:\r", "--q", "x"])]),
+    ("other-tool", "Read", "uv run --script /p/bin/llmwiki search /r", []),
+]
+
+
+@pytest.mark.parametrize("case", _INVOCATION_CASES, ids=[c[0] for c in _INVOCATION_CASES])
+def test_llmwiki_invocations_returns_entry_verb_and_args(case):
+    case_id, tool, command, expected = case
+    found = _guard().llmwiki_invocations(tool, command)
+    assert found == expected, f"{case_id}: entry, verb and arguments of each llmwiki call"
+
+
+def test_llmwiki_invocations_raises_on_an_unparsable_command():
+    with pytest.raises(ValueError):
+        _guard().llmwiki_invocations("Bash", 'uv run --script "/p/bin/llmwiki search')
+
+
+def test_llmwiki_invocation_is_not_a_search_for_the_guard(tree):
+    command = f'uv run --script "{tree.plugin.as_posix()}/bin/llmwiki" search "{tree.root.as_posix()}" --q x'
+    assert _check("Bash", {"command": command}, tree.ws) is None, (
+        "adding the invocation reader leaves the guard's verdict on a search verb call unchanged")

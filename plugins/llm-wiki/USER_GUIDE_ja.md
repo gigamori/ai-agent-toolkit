@@ -254,6 +254,30 @@ Claude は wiki を grep で検索できません。wiki を狙った Grep、ま
 `Select-String` のコマンドは拒否され、Claude は wiki 自身の検索を使うよう促されます。wiki を自分で
 grep したいときは、自分の端末で実行してください。
 
+### Claude が何を読んだかを確かめる — `/wiki-reads`
+
+返答の冒頭の `[wiki:on]` は、このセッションで wiki が on であることを示すだけで、Claude がページを読んだことは示しません。実際に何を見たかを確かめるには：
+
+```
+/wiki-reads
+```
+
+Claude Code はセッションの各ステップを、wiki の検索や Claude が開いたページも含めてログに残しています。`/wiki-reads` はそのログを読み、あなたが送ったメッセージごとに、検索と読んだページを一覧にします：
+
+```
+session <session id>  wiki <path>
+exchange 1  2026-12-03T04:26:12.345Z  "retry backoff について何を決めた？"
+  search  --q "retry backoff"  -> 2 pages: wiki/derived/retry.md, wiki/http.md
+  read    wiki/derived/retry.md
+exchange 2  2026-12-03T04:30:01.002Z  "ありがとう"
+  (no wiki reference)
+summary: 1 of 2 exchanges referenced the wiki (search 1, pages read 1)
+```
+
+一覧はログからコードが作るもので、Claude 自身の申告ではなく、Claude はそれをそのまま見せます。検索は、そのあとページを開かなくても参照として数えます。ページは、Claude が Read で開き、その読み取りが成功したときに数えます。失敗した Read、`index.md` や `raw/` の下のファイルの Read、plugin 自身の agent の作業は、注記つきで表示しますが数えません。サブエージェントの作業は、それを始めたメッセージの下に `[subagent <type>]` つきで出ます。
+
+オプション：`--last=<N>` は最後の N 件のメッセージだけを表示し、`--sid <id>` は今のセッションの代わりに別のセッションを見て、`--root <path>` は wiki を指します。Claude Code のセッションだけが対象で、Claude Code がそのセッションのログを残している間だけ使えます。
+
 ### この会話を filing する — `/wiki-file`
 
 頼まないかぎり何も保存されません。回答を**読んだとおりに**残すには、2 段の手順を使います：
@@ -459,7 +483,7 @@ wiki が解決されている限り、**既定は on** です。現在のセッ�
 ```
 
 off の間、Claude は返答の冒頭に `[wiki:off]` を出し、wiki には一切触れません。`wiki:on`
-で戻せます。on のターンでは冒頭に `[wiki:on]` が出ます（taskflow の `[pj:…]` と同様）。
+で戻せます。on のターンでは冒頭に `[wiki:on]` が出ます（taskflow の `[pj:…]` と同様）。`[wiki:on]` は、このセッションで wiki が on であることを示すだけで、ページを読んだことは示しません。何を読んだかは `/wiki-reads`（§4）で確かめます。
 切替は**セッション単位で、その中では sticky**（次に切り替えるまで保持）で、**新しい
 セッションは常に on** で始まります。off 状態は **wiki ごと**に記憶されます：セッション
 途中でプロジェクトを切り替える（`pj:<other>`）と、新たに解決された wiki は on で現れ、

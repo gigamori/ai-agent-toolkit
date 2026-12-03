@@ -28,7 +28,7 @@ claude --plugin-dir ./plugins/llm-wiki
 The plugin's deterministic engine is a path-imported Python package (`llmwiki/`, no install) driven through three CLI entrypoints under `bin/`, launched with `uv run` (each declares its own deps via PEP 723):
 
 ```bash
-uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki <verb> ...        # dep-free: resolve-root scan-pages search file declare promote-check promote lint init marker-detect ingest-apply floor-check reindex
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki <verb> ...        # dep-free: resolve-root scan-pages search file declare promote-check promote lint init marker-detect ingest-apply floor-check reindex reads
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest ... # duckdb:   ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup}
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-view view --serve # markdown: local HTML viewer
 ```
@@ -69,7 +69,7 @@ Operations resolve the active wiki by **existence**, top-down: **prompt `--root`
 
 A typical session:
 
-1. **Enter the wiki.** Resolution is automatic (see *Resolving the active wiki* above) — `cd` into a wiki root, or rely on the pj/workspace scope, or pass `--root <path>`. The scope hook injects `wiki-active`, the `active wiki:` line and a `[wiki:on]` leading-line directive (mirroring taskflow's `[pj:…]`) for that turn; in every scope it also states that filing is the user's choice (`/wiki-file` is user-run only, so a turn that settles something worth keeping can end with a one-line mention of it); when the wiki resolved through the **pj** scope it adds a `[wiki<->taskflow]` split guide (the wiki's articles are written for someone who has not followed the work; what stops being true as the work moves on stays in the project's tasks; an article is filed only when the user chooses to), which defines no role for the project's notes. In the pj scope a separate `PostToolUse` hook also follows a save of a note under the project's `project-notes/specs/` or `project-notes/investigations/` with a one-line `/wiki-file` offer (see *Offer after a project note is saved*). When nothing resolves, nothing is injected (the *Read-path guard* below does not depend on resolution).
+1. **Enter the wiki.** Resolution is automatic (see *Resolving the active wiki* above) — `cd` into a wiki root, or rely on the pj/workspace scope, or pass `--root <path>`. The scope hook injects `wiki-active`, the `active wiki:` line and a `[wiki:on]` leading-line directive (mirroring taskflow's `[pj:…]`) for that turn (`[wiki:on]` means the wiki is on in this session — the toggle state, the counterpart of `[wiki:off]` — and does not show that a page was read; `/wiki-reads` does, see *Check what a session read*); in every scope it also states that filing is the user's choice (`/wiki-file` is user-run only, so a turn that settles something worth keeping can end with a one-line mention of it); when the wiki resolved through the **pj** scope it adds a `[wiki<->taskflow]` split guide (the wiki's articles are written for someone who has not followed the work; what stops being true as the work moves on stays in the project's tasks; an article is filed only when the user chooses to), which defines no role for the project's notes. In the pj scope a separate `PostToolUse` hook also follows a save of a note under the project's `project-notes/specs/` or `project-notes/investigations/` with a one-line `/wiki-file` offer (see *Offer after a project note is saved*). When nothing resolves, nothing is injected (the *Read-path guard* below does not depend on resolution).
 
    **Toggle it per session — `wiki:on` / `wiki:off`.** The wiki is on by default whenever one resolves. Include `wiki:off` anywhere in a prompt to silence it for the current session: the hook suppresses the `wiki-active` / filing injection and emits only a minimal `[wiki:off]` notice (Claude leads its reply with `[wiki:off]` and leaves the wiki untouched). `wiki:on` restores it. The state is a per-session marker under the resolved wiki root (`.llmwiki.toggle.d/<session_id>.off`, existence = off), so it is **sticky within a session** and a **new session starts on**. The plugin has no permanent-off setting: the `activation_scope` key in `SCHEMA.md` is INERT and does not switch the hook off. When no wiki resolves, `wiki:on|off` is ignored (nothing is emitted — same shape as an unassigned pj).
 
@@ -139,7 +139,7 @@ All CLI entrypoints pin their stdio to UTF-8 at startup (stdin strict — corrup
 
 ### Scope detection
 
-Activation is implemented as a `UserPromptSubmit` hook (`hooks/wiki_marker_inject.py`) that does not read the `activation_scope` or `read_grounding` keys of `SCHEMA.md` (both are INERT): each turn it resolves the active wiki multi-scope (prompt>pj>workspace>cwd>child, via `wiki_root_resolver`), passing the turn's `session_id` so the pj scope reads this session's own state file only — with no fall back to a mtime-latest scan of another session's state (see *Resolving the active wiki*). When one resolves, it injects a `wiki-active` context (including the resolved root + scope, so the wiki is visible even when the CWD is not it — e.g. in the VSCode extension), the `[wiki:on]` leading-line directive, a sentence stating that filing is the user's choice and — pj scope only — the wiki↔taskflow split guide. When no wiki resolves in any scope it exits silently and injects nothing — outside a wiki, this hook adds nothing to the prompt. The injected context carries the exact `search` command for the resolved wiki, which is how query is reached; the write-bearing operations are explicit commands and do not depend on the hook. A second hook, a `PreToolUse` guard, denies Grep and Bash / PowerShell text searches over wiki content (see *Read-path guard*). It does not depend on a wiki resolving: it runs before every Grep, Bash and PowerShell call in every session of an enabled plugin, and stays silent unless the call searches the content of a wiki marked with `.llmwiki`.
+Activation is implemented as a `UserPromptSubmit` hook (`hooks/wiki_marker_inject.py`) that does not read the `activation_scope` or `read_grounding` keys of `SCHEMA.md` (both are INERT): each turn it resolves the active wiki multi-scope (prompt>pj>workspace>cwd>child, via `wiki_root_resolver`), passing the turn's `session_id` so the pj scope reads this session's own state file only — with no fall back to a mtime-latest scan of another session's state (see *Resolving the active wiki*). When one resolves, it injects a `wiki-active` context (including the resolved root + scope, so the wiki is visible even when the CWD is not it — e.g. in the VSCode extension), the `[wiki:on]` leading-line directive (the toggle state: the wiki is on in this session; it is not a record that a page was read — see *Check what a session read — `/wiki-reads`*), a sentence stating that filing is the user's choice and — pj scope only — the wiki↔taskflow split guide. When no wiki resolves in any scope it exits silently and injects nothing — outside a wiki, this hook adds nothing to the prompt. The injected context carries the exact `search` command for the resolved wiki, which is how query is reached; the write-bearing operations are explicit commands and do not depend on the hook. A second hook, a `PreToolUse` guard, denies Grep and Bash / PowerShell text searches over wiki content (see *Read-path guard*). It does not depend on a wiki resolving: it runs before every Grep, Bash and PowerShell call in every session of an enabled plugin, and stays silent unless the call searches the content of a wiki marked with `.llmwiki`.
 
 The hook also honors the `wiki:on|off` toggle: a `wiki:on`/`wiki:off` marker in the prompt sets a per-session flag (kept as `.llmwiki.toggle.d/<session_id>.off`, existence = off, under the resolved wiki root, alongside `.llmwiki.lock` / `.cc-turn-ledger.jsonl`; managed by `llmwiki/core/wiki_toggle.py`, best-effort with mtime pruning of abandoned sessions). While off, the whole `wiki-active` / filing block is suppressed and only a minimal `[wiki:off]` notice is injected. The toggle is honored only when a wiki resolves (nothing is emitted otherwise); it is session-sticky and defaults on (a new session starts on). The toggle dir is force-excluded from ingest (`.llmwiki.toggle.d` in the self-ingestion guard), like `.llmwiki.txn.d`; the offer state dir `.llmwiki.offer.d` (below) is excluded the same way.
 
@@ -218,6 +218,28 @@ What it does not stop: the Read and Glob tools, a search that starts above the w
 A wiki is meant to live in a directory of its own (see *Initializing a wiki*). If the root of the project you work in is also a wiki root — which that note advises against — a recursive search from that root, and a Grep without `path`, count as searches of the wiki and are denied; the denial then tells Claude to start the search in the directory that holds the files it wants (for example `src/`). Moving the wiki to its own directory avoids this.
 
 There is no switch that lets Claude search a wiki with grep. To grep a wiki yourself, run grep in your own terminal.
+
+### Check what a session read — `/wiki-reads`
+
+`[wiki:on]` says that the wiki is on in the session; it does not say that a page was read. What was read is in the session's own log, which Claude Code writes, and the read-only verb `llmwiki reads <root> --sid <session_id> [--last <N>]` lists it: for each exchange you started, the wiki `search` calls and the wiki pages Read. **`/wiki-reads [--last=<N>] [--sid <id>] [--root <path>]`** runs it for the running session (user-run only) and copies the output as it is: `--last=<N>` lists only the last N exchanges, `--sid <id>` reads another session, `--root <path>` names the wiki. The report is made by code from the log, not from Claude's own account.
+
+```
+session <sid>  wiki <root>
+exchange 1  2026-12-03T04:26:12.345Z  "pj:llm-wiki 進めろ"
+  search  "$WIKI_ROOT"  --q "retry backoff 上限"  -> 2 pages: wiki/derived/retry.md, wiki/http.md
+  read    wiki/derived/retry.md
+  read    wiki/http.md  [subagent general-purpose]
+  read    index.md  (not a page)
+exchange 2  2026-12-03T04:30:01.002Z  "ありがとう"
+  (no wiki reference)
+summary: 1 of 2 exchanges referenced the wiki (search 1, pages read 2)
+```
+
+- **What counts.** A `search` call (Bash or PowerShell) whose result is not an error, unless its root operand is the absolute path of another wiki (the wiki's own root is left out of the line; a variable or a relative path is shown as written). A Read, whose result is not an error, of a page of this wiki: a `.md` file under `wiki/` other than `README.md`. Subagents' calls count and carry `[subagent <type>]`.
+- **Listed, not counted.** A Read that failed (`(error)`); a Read of another protected file — `index.md`, `log.md`, anything under `raw/` or `.qmd/`, a file under `wiki/` that is not a page (`(not a page)`); any call of this plugin's own agents (`[llm-wiki:<agent>]`).
+- **Not shown.** Glob, calls the read-path guard refused, other shell commands even when they open a wiki file (`cat`, `type`), other `llmwiki` verbs, MCP tools, browsing in `/wiki-view`, and Reads of `SCHEMA.md`.
+- **Exchanges.** Counted as `/wiki-file --last` counts them: a message you typed. Subagent result notices, messages from other sessions, slash-command wrappers and compaction summaries do not start one, and the calls after them stay with the exchange before. A subagent's calls go to the exchange of their own prompt id; calls that cannot be placed are listed apart (`exchange not determined`), and calls recorded before your first message under `before the first exchange`.
+- **Limits.** Claude Code logs only: a Pi session id answers `NO-SESSION-LOG <id>` (exit 2). It works while Claude Code keeps the log. Paths are compared as written in the log, without opening any file, and a wiki nested inside another wiki root is not told apart. Exit codes: 2 with `NOT-A-WIKI` or `NO-SESSION-LOG <id>`, 64 for a usage error.
 
 ### Search backend (optional external) — qmd
 
@@ -345,6 +367,7 @@ plugins/llm-wiki/
     wiki-lint/SKILL.md            # /wiki-lint (read-only lint dispatch)
     wiki-promote/SKILL.md         # /wiki-promote (derived -> source)
     wiki-query/SKILL.md           # query skill (how to look up with search and read its results)
+    wiki-reads/SKILL.md           # /wiki-reads (user-run: which wiki searches and pages a session read, per exchange; code-made report)
     wiki-reindex/SKILL.md         # /wiki-reindex (rebuild the optional qmd search index; .qmd/ only)
     wiki-view/SKILL.md            # /wiki-view (start the local HTML page viewer)
     wiki-view-stop/SKILL.md       # /wiki-view-stop (stop the viewer; frees port 17330 cross-platform)
@@ -352,19 +375,20 @@ plugins/llm-wiki/
     __init__.py                # version + public re-exports
     cli.py                     # verb dispatch (branch-local lazy imports enforce the read-only profile)
     core/                      # single-authority, dep-free
-      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py note_offer.py read_guard.py catalog.py history.py   # wiki_toggle: per-session wiki:on|off state; note_offer: judges the /wiki-file offer after a project note is saved and keeps its per-session state; read_guard: judges Grep / Bash / PowerShell searches over wiki content; catalog: the list of existing pages that begin writes for Stage 1; history: adds back the dated lines an update leaves out
+      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py note_offer.py read_guard.py catalog.py history.py   # wiki_toggle: per-session wiki:on|off state; note_offer: judges the /wiki-file offer after a project note is saved and keeps its per-session state; read_guard: judges Grep / Bash / PowerShell searches over wiki content and lists the llmwiki calls in a command (for reads); catalog: the list of existing pages that begin writes for Stage 1; history: adds back the dated lines an update leaves out
     write/                     # allowlist write gates + promote
       write_tool.py transaction.py promote.py
     ingest/                    # duckdb
       ingest_driver.py frontends.py redaction.py transcript_floor.py
       cc_log_project.py ledger.py cc_views.sql   # fork-aware cc-log projector + turn-hash dedup ledger + vendored SQL views
+      cc_reads.py                # stdlib only (no duckdb): per exchange, the wiki searches and page Reads recorded in a CC session log (the reads verb)
     read/                      # dep-free read paths (qmd is an external CLI shell-out, not a Python dep)
       query.py qmd_search.py
     lint/   link_lint.py       # graph/index lint
     view/   generate_wiki_view.py  # local HTML viewer (markdown)
     init/   wiki_init.py       # wiki initializer
   bin/                         # CLI entrypoints (PEP 723 dep decls; uv run)
-    llmwiki                    # dep-free: resolve-root scan-pages search file declare promote-check promote lint init marker-detect ingest-apply floor-check reindex
+    llmwiki                    # dep-free: resolve-root scan-pages search file declare promote-check promote lint init marker-detect ingest-apply floor-check reindex reads
     llmwiki-ingest             # duckdb:   ingest {begin|plan-fanout|finish|apply-finish|abort|enumerate|session-plan|project-batch|project-batch-cleanup}
     llmwiki-view               # markdown: view --serve
   pyproject.toml               # version / requires-python / extras(doc); runtime is not installed
