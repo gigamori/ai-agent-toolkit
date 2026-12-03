@@ -179,8 +179,8 @@ Each axis resolves independently (code):
    (not whether the journal is finalized). `write_mode=implicit` is announced
    loudly at session start (explicit notice that confirmation is skipped).
    Two confirmations do not depend on `write_mode`: `/wiki-file --whole-session` always
-   shows its page preview before Stage2, and a wiki-query filing whose content had to be
-   produced (Trigger (2)) is shown for approval before it is written.
+   asks for approval before any page is written, and a wiki-query filing whose content had
+   to be produced (Trigger (2)) is shown for approval before it is written.
 
 > wiki-local config is read by the plugin's own script parsing this frontmatter —
 > it does not depend on the CC settings mechanism.

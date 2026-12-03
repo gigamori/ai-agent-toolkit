@@ -721,7 +721,7 @@ def test_schema_names_both_confirmations_that_write_mode_does_not_switch():
         *((f"the item says {needle!r}", needle in paragraph)
           for needle in ("Two confirmations do not depend on",
                          "/wiki-file --whole-session",
-                         "always shows its page preview before Stage2",
+                         "always asks for approval before any page is written",
                          "Trigger (2)")),
     )
     assert not unmet, (
