@@ -618,7 +618,7 @@ import's changes, and that import then fails with `no .llmwiki.txn sidecar`. Wit
 import active, it is safe to run even if the import was interrupted very early.
 
 **An import stalled — a lock remains but no pages were written.**
-`/wiki-ingest` (and `/wiki-ingest-sessions`) runs as a multi-step orchestration. On a very
+`/wiki-ingest-docs` (and `/wiki-ingest-sessions`) runs as a multi-step orchestration. On a very
 small/fast model it can drop a step partway — leaving the transaction open, just like an
 interrupted import. Prefer a capable model for imports; to clear a stuck one, use the same
 `abort` shown above. An import that is waiting for your answer to the page question looks
@@ -626,11 +626,13 @@ the same from another session — the lock is held and nothing has been written 
 check that no session is waiting for you before you run `abort`: it discards that import.
 
 **Ingesting a `.jsonl` file was refused.**
-A `.jsonl` file is refused by default unless it's recognized as a Claude Code or pi
-session log — llm-wiki won't silently treat an unrecognized `.jsonl` as plain text (a
-session log accidentally imported as generic text would corrupt the transcript trust
-boundary). If the file really is a plain-text `.jsonl` data file (not a session log),
-say so — the ingest retries treating it as plain text instead of guessing.
+`/wiki-ingest-docs` refuses every `.jsonl` file; in a folder or glob it counts that file
+as failed and goes on with the rest. A session log taken in as a plain document would land
+a conversation in the wiki as an established source, so the command never treats a
+`.jsonl` file as plain text, even when you ask it to. To keep a conversation, use
+`/wiki-file` (the one you are in) or `/wiki-ingest-sessions`. A genuine `.jsonl` data
+file (not a session log) can be ingested only through the CLI by hand, passing
+`--kind=fe_b` to `begin` (README, *Ingest a document*).
 
 **`/wiki-file` stopped with "cc session file not found."**
 `/wiki-file` files the conversation you are in right now, and it does that by reading that
