@@ -88,9 +88,13 @@ I/O contract:
       agree on the F5 hash; speaker_check = ledger.compute_hash(speaker, hash)).
       No tool fields (D5): the projection is text-only.
 
-    project_from_turns(wiki_root, sid, turns, *, ledger) -> ProjectionResult
+    project_from_turns(wiki_root, sid, turns, *, ledger, refile_sid=None)
+        -> ProjectionResult
       Consumes the extracted turns (does NOT open DuckDB): within-sid exact dedup
       -> ledger diff -> markdown. This is the per-sid step run inside begin.
+      With ``refile_sid`` the ledger rows that session owns are not treated as
+      seen (``begin --refile``): those turns are rendered again and counted in
+      ``refiled``, and are not novel entries.
 
     project_owned(wiki_root, sid, *, ledger) -> ProjectionResult   # Path A
       = project_from_turns(wiki_root, sid, extract_turns_batch([sid])[sid], ...)
@@ -736,14 +740,20 @@ class ProjectionResult:
                      dedup collapse, which is a different signal. The driver
                      surfaces it on begin's stdout JSON so a Path B incremental
                      re-run is not silently a no-op (RS-d).
+    refiled        : count of turns the ledger already held under THIS sid that a
+                     refile projection showed again (0 unless ``refile_sid`` is
+                     given). Those turns are in ``markdown`` but not in
+                     ``novel_entries``.
     """
     markdown: str
     novel_entries: list = field(default_factory=list)
     ledger_skipped: int = 0
+    refiled: int = 0
 
 
 def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
-                        *, ledger) -> ProjectionResult:
+                        *, ledger, refile_sid: "str | None" = None
+                        ) -> ProjectionResult:
     """Project already-extracted turns to novel-turn markdown (R1 — cheap half).
 
     Does NOT open DuckDB. Consumes the JSON-safe turn dicts from
@@ -758,11 +768,22 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
         sid: the session_id these turns belong to (recorded on novel entries).
         turns: the extracted turn dicts (each carries its F5 hash).
         ledger: the llmwiki.ingest.ledger module (seen-set single source of truth).
+        refile_sid: when given (``begin --refile``), the ledger rows whose
+            ``first_sid`` equals it are NOT treated as seen: those turns are
+            rendered again and counted in ``refiled``, but never added to
+            ``novel_entries`` (the ledger already holds them). Rows owned by
+            any other session still drop the turn and count in
+            ``ledger_skipped``. None (the default) is the plain ledger diff.
 
     Returns:
-        ProjectionResult(markdown, novel_entries, ledger_skipped).
+        ProjectionResult(markdown, novel_entries, ledger_skipped, refiled).
     """
-    seen = ledger.read_seen_hashes(wiki_root)
+    held = ledger.read_ledger(wiki_root) if refile_sid is not None else None
+    if held is None:
+        seen = ledger.read_seen_hashes(wiki_root)
+    else:
+        seen = {h for h, e in held.items() if e.first_sid != refile_sid}
+    refiled = 0
 
     header = ["# CC Session transcript", ""]
     body: list[str] = []
@@ -797,6 +818,9 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
             continue
         n += 1
         body.append(_render_turn_md(turn, n, sid=sid))
+        if held is not None and h in held:
+            refiled += 1
+            continue
         novel_entries.append({
             "hash": h,
             "first_sid": sid,
@@ -811,7 +835,7 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
     else:
         markdown = "\n".join(header + body)
     return ProjectionResult(markdown=markdown, novel_entries=novel_entries,
-                            ledger_skipped=ledger_skipped)
+                            ledger_skipped=ledger_skipped, refiled=refiled)
 
 
 def _require_session_file(sid: str) -> Path:

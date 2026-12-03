@@ -48,10 +48,14 @@ I/O contract:
       the F5 hash. A sid with no matching session file maps to [] (does
       NOT raise).
 
-    project_from_turns(wiki_root, sid, turns, *, ledger) -> ProjectionResult
+    project_from_turns(wiki_root, sid, turns, *, ledger, refile_sid=None)
+        -> ProjectionResult
       Consumes already-extracted turns (does NOT touch DuckDB): within-sid
       exact dedup -> ledger diff -> markdown. Raises ProjectionError if a
-      non-empty-text turn is missing its ``hash`` key (fail-closed).
+      non-empty-text turn is missing its ``hash`` key (fail-closed). With
+      ``refile_sid`` the ledger rows that session owns are not treated as
+      seen (``begin --refile``): those turns are rendered again and counted in
+      ``refiled``, and are not novel entries.
 
     Both extraction entry points blank llm-wiki command-invocation turns
     (D7-pi, ``_blank_command_invocations``) before assigning hashes: pi
@@ -123,6 +127,7 @@ class ProjectionResult:
     markdown: str
     novel_entries: list = field(default_factory=list)
     ledger_skipped: int = 0
+    refiled: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -473,7 +478,8 @@ def _render_turn_md(turn: dict, n: int) -> str:
 
 
 def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
-                        *, ledger) -> ProjectionResult:
+                        *, ledger, refile_sid: "str | None" = None
+                        ) -> ProjectionResult:
     """Project already-extracted pi turns to novel-turn markdown (R1 cheap half).
 
     Consumes turn dicts already carrying their F5 hash (from
@@ -489,9 +495,15 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
             ``{id, parentId, role, ts, text, hash}``.
         ledger: the llmwiki.ingest.ledger module (seen-set single source of
             truth).
+        refile_sid: when given (``begin --refile``), the ledger rows whose
+            ``first_sid`` equals it are NOT treated as seen: those turns are
+            rendered again and counted in ``refiled``, but never added to
+            ``novel_entries`` (the ledger already holds them). Rows owned by
+            any other session still drop the turn and count in
+            ``ledger_skipped``. None (the default) is the plain ledger diff.
 
     Returns:
-        ProjectionResult(markdown, novel_entries, ledger_skipped).
+        ProjectionResult(markdown, novel_entries, ledger_skipped, refiled).
 
     Raises:
         ProjectionError if a turn that reaches the hash lookup (i.e. has
@@ -499,13 +511,18 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
         deliberately differs from cc_log_project.project_from_turns, which
         KeyErrors on the same condition — cc_log_project.py:563).
     """
-    seen = ledger.read_seen_hashes(wiki_root)
+    held = ledger.read_ledger(wiki_root) if refile_sid is not None else None
+    if held is None:
+        seen = ledger.read_seen_hashes(wiki_root)
+    else:
+        seen = {h for h, e in held.items() if e.first_sid != refile_sid}
     local_seen: set[str] = set()
 
     header = ["# Pi Session transcript", ""]
     body: list[str] = []
     novel_entries: list[dict] = []
     ledger_skipped = 0
+    refiled = 0
     n = 0
 
     for turn in turns:
@@ -527,6 +544,9 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
             continue
         n += 1
         body.append(_render_turn_md(turn, n))
+        if held is not None and h in held:
+            refiled += 1
+            continue
         novel_entries.append({
             "hash": h,
             "first_sid": sid,
@@ -545,6 +565,7 @@ def project_from_turns(wiki_root: "str | Path", sid: str, turns: "list[dict]",
         markdown=markdown,
         novel_entries=novel_entries,
         ledger_skipped=ledger_skipped,
+        refiled=refiled,
     )
 
 

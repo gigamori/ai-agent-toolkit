@@ -1,6 +1,6 @@
 ---
 name: wiki-ingest-sessions
-description: Ingest EVERY cc-log session of the active wiki's resolved scope (Path B) into the wiki via the same 2-stage extract→apply core as /wiki-ingest-docs. Resolves the session-id SET with the driver's read-only `session-plan` verb (ts-ascending; the set follows `--workspace` / `--pj <name>` / the resolved wiki scope), then ingests each session in its OWN independent transaction (one sid = one begin→finish, `--kind=fe_b_prime`). Explicit write-bearing skill (hook-independent). Usage `/wiki-ingest-sessions [--workspace | --pj <name>] [--root <path>] [--focus "<subject or kind>" | --no-focus] [doc_type=...] [write_mode=...] [apply_fanout_k=...]`.
+description: Ingest EVERY cc-log session of the active wiki's resolved scope (Path B) into the wiki via the same 2-stage extract→apply core as /wiki-ingest-docs. Resolves the session-id SET with the driver's read-only `session-plan` verb (ts-ascending; the set follows `--workspace` / `--pj <name>` / the resolved wiki scope), then ingests each session in its OWN independent transaction (one sid = one begin→finish, `--kind=fe_b_prime`). With `--refile` each session's own turns that the ledger already holds are shown to Stage1 again, after one confirmation. Explicit write-bearing skill (hook-independent). Usage `/wiki-ingest-sessions [--workspace | --pj <name>] [--root <path>] [--focus "<subject or kind>" | --no-focus] [--refile] [doc_type=...] [write_mode=...] [apply_fanout_k=...]`.
 disable-model-invocation: true
 allowed-tools: Bash(uv run --script *), Agent, AskUserQuestion, Write
 ---
@@ -87,9 +87,15 @@ thread transaction state by hand, STOP and report
 
 The turn ledger makes Path B idempotent and incremental: a turn already owned by a
 prior ingest (Path A or a previous Path B run) is dropped at projection time by the
-projector's ledger diff, so a re-run files only the novel turns. Because that dedup is
+projector's ledger diff, so a re-run files only the novel turns. The ledger records that a
+turn was shown to Stage1 once, not that a page came out of it. Because that dedup is
 silent per-turn, this skill must surface the ledger-skipped turn count in the
-summary (see Step 3) so an incremental re-run is never a silent no-op.
+summary (see Step 3) so an incremental re-run is never a silent no-op. `--refile` is the
+way to show Stage1 again the turns a session already owns in the ledger: each `begin`
+ignores only the ledger rows whose first owner is that very session, so a turn another
+session owns is still skipped and counted in `ledger_skipped`, and a shared prefix is not
+shown once per session. A refile costs Stage1 and Stage2 runs for every turn it shows
+again, which is why it is confirmed once before anything is locked (Step 3).
 
 ## Step 0 — Parse arguments (deterministic, do not guess)
 
@@ -108,9 +114,14 @@ Parse `$ARGUMENTS` into:
   axis — strip it out first, before the axis parse.
 - `--focus "<subject or kind>"` (or `--focus=<text>`) — optional naming of the save target:
   a subject (e.g. `retry と backoff`) or a kind (e.g. `決定と仕様だけ`). It reaches Stage1 as
-  CONTEXT only (Step 5); it does not change which turns are processed or recorded as filed.
+  CONTEXT only (Step 5); it does not change which turns are processed or recorded as filed
+  (only `--refile` changes which turns are shown to Stage1).
 - `--no-focus` — the user's explicit instruction to go ahead without naming a target. When
   both `--focus` and `--no-focus` are given, `--focus` wins. Neither is an axis.
+- `--refile` — optional bare flag (no value; not an axis). Set `REFILE=1` when present,
+  otherwise leave `REFILE` unset. It is passed to every `begin` in the loop (Step 4) and
+  triggers the single refile confirmation of Step 3 whatever `write_mode`, `--focus` and
+  `--no-focus` say.
 - axis overrides (`doc_type=...`, `write_mode=...`, `apply_fanout_k=...`) — they apply
   identically to every session in the loop. **`external=` is NOT an axis of this skill.**
   A citation permalink is a property of a 3rd-party document (FE-B); Path B is pinned to
@@ -266,12 +277,13 @@ written), and which subject or kind to keep is the user's conscious choice; this
 does not depend on `write_mode`. Use this warning (`<N>` is `len(sids)`):
 
 ```
-No save target named. All <N> sessions will be distilled without a focus: any approved decision or verified finding in them may be filed. Every turn of a processed session is recorded as filed whatever the focus, so running again later with another focus finds nothing new in that session. To limit what is filed, run again with --focus "<subject or kind>"; to go ahead without a target, choose "Proceed without a target".
+No save target named. All <N> sessions will be distilled without a focus: any approved decision or verified finding in them may be filed. Every turn of a processed session is recorded as filed whatever the focus, so running again later with another focus finds nothing new in that session unless you add --refile, which shows those turns to Stage1 again. To limit what is filed, run again with --focus "<subject or kind>"; to go ahead without a target, choose "Proceed without a target".
 ```
 
 - **`--focus` given:** show no warning. Print `focus: <text>` and the third sentence of the
   warning: "Every turn of a processed session is recorded as filed whatever the focus, so
-  running again later with another focus finds nothing new in that session." When `write_mode`
+  running again later with another focus finds nothing new in that session unless you add
+  --refile, which shows those turns to Stage1 again." When `write_mode`
   resolved to `explicit`, the batch-head question below carries `focus` and that sentence.
 - **`--no-focus` given:** print the first three sentences of the warning and go on without
   asking (the batch-head question below still follows `write_mode`).
@@ -287,10 +299,33 @@ No save target named. All <N> sessions will be distilled without a focus: any ap
   after the Step 2b temp dir is removed with `project-batch-cleanup`.
 
 A non-interactive run that cannot answer the question locks nothing and writes nothing: stop
-and report that it needs `--focus "<subject or kind>"` or `--no-focus`.
+and report that it needs `--focus "<subject or kind>"` or `--no-focus`. When `--refile` was
+given, the warning's clause "unless you add --refile" is already met; print the warning
+unchanged.
+
+**With `--refile`, take the refile confirmation next — once, before any lock, whatever
+`write_mode` is and whether `--focus`, `--no-focus` or neither was given.** A refile shows
+Stage1 again the turns each session already owns in the ledger, so it costs Stage1 and
+Stage2 runs for the whole scope, not only for what is new. Ask one multiple-choice question
+with the choices `Yes, show them again` and `No, cancel`, and say in it: the turns of the
+sessions in the scope that are already filed are shown to Stage1 again; the number of
+sessions (`len(sids)`); the number of projected turns (`turns_total` from Step 2b's
+`project-batch` output — the turns before the ledger diff, of which a turn another session
+owns is still skipped); and that the run costs one Stage1 and one Stage2 run per session
+that has anything to show. If your environment gives you no tool for asking multiple-choice
+questions, ask in the chat: print the question and the choices, then end your turn. Proceed
+only on `Yes, show them again`, or a free-text answer that plainly approves. Anything else
+cancels (`No, cancel`, an answer that does not plainly approve, an answer that adds
+conditions, the question closed without an answer, or the question tool failing); on a cancel
+stop after the Step 2b temp dir is removed with `project-batch-cleanup`. A non-interactive
+run that cannot answer locks nothing and writes nothing: stop and report that `--refile`
+needs an interactive session. When `write_mode` resolved to `explicit` and no earlier
+question has served as the batch-head confirmation, this question is also the batch-head
+confirmation: show the resolved `scope`, the `pattern` and, when `--focus` was given, the
+`focus` text with it, and do not ask the batch-head question again.
 
 **Before the first `begin`, take the batch-head confirmation (D5)** — unless the "Neither
-given" question above already served as it. When `write_mode`
+given" question or the refile confirmation above already served as it. When `write_mode`
 resolved to `explicit`, this sweep must not ask once per sid — a workspace-scope run can
 resolve dozens, and N prompts would make the gate unusable. Ask ONCE here — one
 multiple-choice question with the choices `Yes, run the sweep` and `No, cancel` — showing
@@ -341,19 +376,26 @@ shared prefix file exactly once (ledger idempotent, first-ingested-owns) and wha
 partial failure: a session that fails never appended to the ledger, so the next session's
 `begin` still sees that shared prefix as novel and files it (F3 — no prefix loss).
 
-Maintain five counters across the loop: `total` (= len(sids)), `succeeded`, `failed`,
-`dedup_skipped`, and `ledger_skipped_turns` (sum of the `ledger_skipped` value from each
-`begin`'s JSON — Step 4).
+Maintain six counters across the loop: `total` (= len(sids)), `succeeded`, `failed`,
+`dedup_skipped`, `ledger_skipped_turns` (sum of the `ledger_skipped` value from each
+`begin`'s JSON — Step 4) and `refiled_turns` (sum of the `refiled` value from each
+`begin`'s JSON; always 0 without `--refile`).
 
 - A sid whose `begin` reports `dedup_noop: true` (it also returns `auto_closed: true`)
   → the driver already closed that sid's transaction (rolled back + released the lock);
   report the no-op only, do not call `finish` (there is no sidecar to finish). Count it as
   `dedup_skipped` and continue to the next sid (Step 4's dedup branch).
   (Still add that `begin`'s `ledger_skipped` to `ledger_skipped_turns` — an all-owned
-  session is exactly the incremental case F6 must not hide.)
+  session is exactly the incremental case F6 must not hide.) Under `--refile` a `begin`
+  reports `dedup_noop: true` only when it shows no turn again (`refiled` 0, every held
+  turn belongs to another session): when the projected raw already exists and a turn is
+  shown again it keeps the transaction open on that raw (`reused_raw: true`) and the sid
+  runs the whole cycle.
+
 - A sid that completes Steps 4–8 with a committed `apply-finish` → count `succeeded`. A
   commit of 0 pages (Stage1 proposed none) counts as `succeeded` too; no new counter. Its
-  status line says `0 pages (turns recorded as filed)`.
+  status line says `0 pages (turns recorded as filed)`; a plain run does not offer those
+  turns again, a `--refile` run does.
 - **Failure-continue:** if any step for a sid fails, roll back just that sid —
   never abort the other sessions — count it as `failed`, and continue the loop. A
   transaction-residue signal (see the section "Transaction-residue rule — stop and
@@ -377,6 +419,7 @@ look silent, RS-d):
 
 > `resolved sessions: <len(sids)> (scope: <scope>)`
 > `ledger-skipped turns: <ledger_skipped_turns>`
+> `refiled turns: <refiled_turns>` (only when `--refile` was given)
 > `focus: <text>` or `focus: none`
 
 This full summary is mandatory even if every session failed, and even if
@@ -428,6 +471,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
   --kind=fe_b_prime \
   --turns="$TURNS_PATH" \
   --out_dir="$OUT_DIR" \
+  ${REFILE:+--refile} \
   ${DOC_TYPE:+--doc_type="$DOC_TYPE"} \
   ${WRITE_MODE:+--write_mode="$WRITE_MODE"} \
   ${APPLY_FANOUT_K:+--apply_fanout_k="$APPLY_FANOUT_K"}
@@ -453,9 +497,12 @@ it verbatim and never reconstruct a temp path yourself), `catalog_path` (the abs
 of the list of the pages that already exist and that Stage1 can update; `begin` writes it
 next to the Stage1 blob, and Step 5 passes it to Stage1), `origin` (always `fe_b_prime`
 here), `doc_type` (`transcript`), `max_count`,
-`max_bytes`, `apply_fanout_k`, `dedup_noop`, `redaction_flags`, and `ledger_skipped` (the count of
+`max_bytes`, `apply_fanout_k`, `dedup_noop`, `redaction_flags`, `ledger_skipped` (the count of
 turns this session dropped because a prior ingest already owns them — add it to the loop's
-`ledger_skipped_turns` counter, Step 3 / F6).
+`ledger_skipped_turns` counter, Step 3 / F6), `refiled` (under `--refile`, the count of
+turns this session already had in the ledger that are shown to Stage1 again — add it to the
+loop's `refiled_turns` counter) and `reused_raw` (`true` when the transaction was opened on
+a raw that already existed).
 
 Then:
 
@@ -474,7 +521,10 @@ Then:
   the redaction-flag surfacing and the `CARRIED history` lines of Step 8, keep each sid's
   progress to a single concise status line (e.g. `sid <k>/<N> <sid>: <outcome>`) — do not
   emit a verbose multi-line report per sid; the full accounting is the end-of-loop summary.
-- **If `dedup_noop` is `true`:** report "already ingested (content-hash dedup no-op)".
+- **If `reused_raw` is `true`** (only under `--refile`): the transaction is open on the raw
+  of an earlier ingest; run Steps 5–8 as for any sid and make the sid's status line say
+  `refiled <refiled> turns on the existing raw`.
+- **If `dedup_noop` is `true`** (under `--refile` only when the session shows no turn again): report "already ingested (content-hash dedup no-op)".
   `begin` also returned `auto_closed: true` — it already rolled back and released the
   lock itself, so do not call `finish` (no sidecar was written; a `finish` would error).
   Count the sid as `dedup_skipped`, and continue to the next sid. Do not dispatch the
@@ -650,7 +700,8 @@ pass `expected_pages`: `apply-finish` proves every planned cluster ran from
 - **Success** (exit 0) → stdout `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`
   (the journal was discarded, and the session's novel turns are now owned in the ledger).
   Count `succeeded`; report the one status line (pages written). With an empty plan the
-  stdout is `{"clusters":[],"committed":true}`; report `0 pages (turns recorded as filed)`.
+  stdout is `{"clusters":[],"committed":true}`; report `0 pages (turns recorded as filed)` (a
+  plain run does not offer those turns again, a `--refile` run does).
   If stderr has `CARRIED history <page> <n> of <m>` lines, add them to the report: the
   update left out <n> of that page's <m> dated lines and the engine put them back under
   `## Earlier dated lines`. When <n> equals <m>, say that the update kept none of that

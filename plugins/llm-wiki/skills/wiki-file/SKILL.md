@@ -1,6 +1,6 @@
 ---
 name: wiki-file
-description: File the latest exchange of the conversation you are having right now into the active wiki — by default the last 1 exchange, `--last=<N>` for the last N, or `--whole-session` for every turn not filed yet, whose proposed pages are shown for your approval before anything is written. What gets written is articles about the subjects the conversation dealt with (approved decisions, checked findings and dated events; what is left to do or still open is not written). Runs the same 2-stage extract→apply core as /wiki-ingest-docs. Fixes the source to the RUNNING session id, `--kind=fe_b_prime`, and `--cutoff=last-user` (the invocation itself is an instruction, not payload); free text after the command NARROWS what is recorded (with `--whole-session`, also which turns are filed). For a 3rd-party document use `/wiki-ingest-docs`; for OTHER sessions' logs use `/wiki-ingest-sessions`. Explicit write-bearing skill (hook-independent). Usage `/wiki-file [--last=<N> | --whole-session] [--root <path>] [narrowing text]`.
+description: File the latest exchange of the conversation you are having right now into the active wiki — by default the last 1 exchange, `--last=<N>` for the last N, or `--whole-session` for every turn not filed yet, whose proposed pages are shown for your approval before anything is written; `--refile` shows Stage1 again the turns of this session that an earlier run already recorded as filed. What gets written is articles about the subjects the conversation dealt with (approved decisions, checked findings and dated events; what is left to do or still open is not written). Runs the same 2-stage extract→apply core as /wiki-ingest-docs. Fixes the source to the RUNNING session id, `--kind=fe_b_prime`, and `--cutoff=last-user` (the invocation itself is an instruction, not payload); free text after the command NARROWS what is recorded (with `--whole-session`, also which turns are filed). For a 3rd-party document use `/wiki-ingest-docs`; for OTHER sessions' logs use `/wiki-ingest-sessions`. Explicit write-bearing skill (hook-independent). Usage `/wiki-file [--last=<N> | --whole-session] [--refile] [--root <path>] [narrowing text]`.
 disable-model-invocation: true
 allowed-tools: Bash(uv run --script *), Agent, AskUserQuestion, Write
 ---
@@ -31,10 +31,14 @@ Three things are FIXED and are never taken from `$ARGUMENTS`:
 | `--cutoff` | `last-user` | your own invocation turn is an INSTRUCTION about the wiki, not conversation content (D6) |
 
 `$ARGUMENTS` is never a path, and the three values above are never taken from it. It may
-carry `--last=<N>`, `--whole-session` and `--root <path>`; what remains after removing
-them is the narrowing text (Step 0). Filing is incremental by construction: the
+carry `--last=<N>`, `--whole-session`, `--refile` and `--root <path>`; what remains after
+removing them is the narrowing text (Step 0). Filing is incremental by construction: the
 turn ledger drops every turn a prior run already owns, so re-running this command
-files only what is new.
+files only what is new. The ledger records that a turn was shown to Stage1 once, not that a
+page came out of it. `--refile` is how the user shows this session's own turns to Stage1
+again when an earlier run recorded them as filed and nothing, or too little, was written:
+it is passed to `begin` as it is, and it re-presents only the turns this session owns in the
+ledger, never a turn another session owns.
 
 ## THE ONE UN-DROPPABLE INVARIANT (read first, never bypass)
 
@@ -112,11 +116,14 @@ STOP. Before acting, show the user the resolved root and scope (e.g.
 
 ## Step 0a — Range and narrowing: which of the two flows this run takes
 
-After stripping `--root`, take the range flag from `$ARGUMENTS`:
+After stripping `--root`, take `--refile` (a bare flag with no value; set `REFILE=1` when it
+is present, otherwise leave `REFILE` unset) and then the range flag from `$ARGUMENTS`.
+`--refile` combines with every range flag and with FLOW B. The range flag is one of:
 
 - no range flag → `EXCHANGES=1`: the default is the last 1 exchange;
 - `--last=<N>` (N a positive integer) → `EXCHANGES=<N>`;
-- `--whole-session` → `EXCHANGES` stays empty and every turn not filed yet is in range.
+- `--whole-session` → `EXCHANGES` stays empty and every turn not filed yet is in range (with
+  `--refile`, every turn of this session is in range, the ones already filed included).
 
 If both `--last=<N>` and `--whole-session` are given, stop before `begin` and report that
 they exclude each other. An exchange starts at a human utterance in this conversation and
@@ -190,12 +197,14 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
   --kind=fe_b_prime \
   --cutoff=last-user \
   ${EXCHANGES:+--exchanges="$EXCHANGES"} \
+  ${REFILE:+--refile} \
   ${TURNS_PATH:+--turns="$TURNS_PATH"} \
   ${WRITE_MODE:+--write_mode="$WRITE_MODE"} \
   ${APPLY_FANOUT_K:+--apply_fanout_k="$APPLY_FANOUT_K"}
 ```
 
-`--turns` is present in FLOW B only. `--exchanges` is present unless `--whole-session` was
+`--turns` is present in FLOW B only. `--refile` is present only when the user passed it.
+`--exchanges` is present unless `--whole-session` was
 given: `begin` keeps only the last `EXCHANGES` exchanges, counted after the cutoff and
 before the ledger diff. `--cutoff=last-user` is passed in BOTH flows: it
 drops the last user-role turn and everything after it — chosen by ROLE and ORDER only,
@@ -212,24 +221,32 @@ From the printed JSON capture: `declaration`, `raw_rel_path`, `stage1_blob_path`
 `catalog_path` (the absolute path of the list of the pages that already exist and that
 Stage1 can update; `begin` writes it next to the Stage1 blob),
 `origin` (always `fe_b_prime` here), `doc_type` (always `transcript`), `max_count`,
-`max_bytes`, `apply_fanout_k`, `dedup_noop`, `ledger_skipped`, `redaction_flags`.
+`max_bytes`, `apply_fanout_k`, `dedup_noop`, `ledger_skipped`, `refiled`, `reused_raw`, `redaction_flags`.
 
 Then:
 
 - State the range in one line. By default and with `--last`: `Scope: the last <N> exchange(s) —
   pass --whole-session to file the whole session.` With `--whole-session`: `Scope: the whole
-  session (turns not filed yet).`
+  session (turns not filed yet).` With `--refile` add: `Refile: the turns of this session that are
+  already filed are shown to Stage1 again.`
 - Echo every `declaration` line verbatim (D5 — the resolved-value announcement precedes
   all stages). If `write_mode` resolved to `implicit`, announce loudly that per-apply
   confirmation is skipped.
 - **Surface `redaction_flags`** so the human gate sees what the FE redacted.
 - **Surface `ledger_skipped`** — the number of turns already owned by a prior filing.
   On a re-run this is how the user sees the run was incremental rather than a no-op.
+- **With `--refile`, surface `refiled`** — the number of turns this session already had in the
+  ledger that Stage1 will see again (`ledger_skipped` then counts only turns another session
+  owns). If `reused_raw` is `true`, say that the raw of an earlier filing is this run's input
+  again and that nothing new was written to `raw/`.
 - Do NOT narrate the `cutoff_dropped` count. The cut is expected, not an event: this
   command always stops before its own invocation turn, and that is already stated in
   the skill's description above. A per-run number is not actionable — its value tracks
   how much harness narration happened, not anything the user did.
-- **If `dedup_noop` is `true`:** nothing new to file since the last run. Report that and
+- **If `dedup_noop` is `true`** (under `--refile` only when no turn of this session was shown
+  again, `refiled` 0; otherwise a refile keeps the transaction open on the existing raw):
+  nothing new to file since the last run; when `--refile` was not given, mention that
+  `--refile` shows the turns of this session to Stage1 again. Report that and
   STOP — `begin` returned `auto_closed: true`, having already rolled back and released
   the lock itself, so do NOT call `finish` (there is no sidecar) and do NOT dispatch the
   stages.
@@ -312,8 +329,8 @@ skipped and Step 5 stays as it is.
 Show one line per element of `preview`: whether the page is NEW or overwrites an existing
 page (`exists`), its `rel_path`, its title and its summary; show `(none)` for an empty
 title or summary. If `preview` is empty, say instead that no page was proposed: if the
-user approves, the turns of this session in range are recorded as filed and are not offered
-to `/wiki-file` again; if the user cancels, nothing is recorded.
+user approves, the turns of this session in range are recorded as filed and a plain
+`/wiki-file` does not offer them again (`--refile` does); if the user cancels, nothing is recorded.
 
 Ask one question with the choices `Yes, write these pages` and `No, cancel`. If your
 environment gives you a tool for asking the user multiple-choice questions, ask with that
@@ -374,7 +391,7 @@ visible before it lands.
 
 When `clusters` is `[]` there are no manifests, so show no page list. Ask the same question
 and say that no page will be written and that the turns of this range will be recorded as
-filed and not offered again. Add this sentence: "If what you want filed was approved or
+filed and a plain run does not offer them again (`--refile` does). Add this sentence: "If what you want filed was approved or
 described in an earlier exchange, cancel and run /wiki-file --last=<N> with N reaching that
 exchange." Approved → Step 6 with no manifest. Cancelled → Step 6's `finish fail` path.
 
@@ -394,9 +411,9 @@ answer, or the question tool failing.
 
 **When `write_mode` resolved to `implicit`**, skip the question — you already announced at
 Step 1 that per-apply confirmation is skipped — and go straight to Step 6. If `clusters`
-is `[]`, add this sentence to your report: "These turns are now recorded as filed and will
-not be offered again, so a decision approved here whose content sits in an earlier exchange
-can no longer be filed with them; next time pass --last=<N> covering both."
+is `[]`, add this sentence to your report: "These turns are now recorded as filed and a plain
+run will not offer them again, so a decision approved here whose content sits in an earlier
+exchange is filed next time only with --refile --last=<N> covering both."
 
 Two carve-outs, both deliberate:
 
@@ -444,7 +461,8 @@ append) and the single `commit`.
 - **Success** (exit 0) → stdout
   `{"clusters":[{"ordinal":N,"written":[rel_path,...]},...],"committed":true}`. Report
   the written pages, plus the `ledger_skipped` count from Step 1 so an incremental run
-  reads as incremental. With an empty plan the stdout is `{"clusters":[],"committed":true}`;
+  reads as incremental. Under `--refile` also report `refiled` and, when `reused_raw` is
+  `true`, that the existing raw was reused. With an empty plan the stdout is `{"clusters":[],"committed":true}`;
   report `0 pages (turns recorded as filed)`. If stderr has
   `CARRIED history <page> <n> of <m>` lines, add them to the report: the update left out
   <n> of that page's <m> dated lines and the engine put them back under

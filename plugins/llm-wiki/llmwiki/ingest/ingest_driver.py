@@ -17,7 +17,7 @@ budget, opening no transaction):
 
   begin <root> <source> [--kind=auto|fe_b|fe_b_prime|fe_pi_log] [--write_mode=..]
         [--apply_fanout_k=..] [--doc_type=..] [--external=..] [--turns=<path>]
-        [--cutoff=none|last-user] [--exchanges=<N>]
+        [--cutoff=none|last-user] [--exchanges=<N>] [--refile]
     marker.detect -> config_resolver.resolve_all + declare_all
     -> config_resolver.check_consistency (raises ConfigInconsistency) BEFORE
        locking (plan §3 / D-c: violation surfaces before any side effect)
@@ -35,7 +35,7 @@ budget, opening no transaction):
     -> print JSON {declaration[], raw_rel_path, declaration_hash,
        stage1_blob_path, catalog_path, origin, doc_type, max_count, max_bytes,
        apply_fanout_k, dedup_noop, redaction_flags[], ledger_skipped,
-       cutoff_dropped, exchanges_dropped}
+       cutoff_dropped, exchanges_dropped, refiled, reused_raw}
        (E1/D-1: `raw_rel_path`=
        `fe.rel_path` + code-side `declaration_hash` REPLACE the old inline
        `redacted_body`). `stage1_blob_path` (#1 follow-up) is the ABSOLUTE path the
@@ -99,6 +99,25 @@ budget, opening no transaction):
     dropped; with N or fewer starts nothing is. N must be a positive integer, and
     `--kind=fe_b` is a usage error (a document has no exchanges). The number of
     turns dropped is reported as `exchanges_dropped` (0 without the flag).
+    `--refile` (a bare flag, no value; projection origins; opt-in) shows Stage1
+    again the turns of THIS session that the ledger already holds. The ledger
+    diff ignores only the rows whose `first_sid` is the current session; a turn
+    another session owns is still dropped and still counted in `ledger_skipped`
+    (a shared prefix is not re-presented once per session). The re-presented
+    turns are reported as `refiled` (0 without the flag). The turns the ledger
+    does not hold yet are the only ones appended to it at finish, so a refile
+    never adds a duplicate row. When the projected raw already exists (a refile
+    of an unchanged session, the usual case) begin does NOT take the dedup
+    no-op exit: it keeps the transaction open on the existing raw — the raw
+    write and the source-ref line are skipped as for any existing raw, the
+    existing raw is not journaled (a rollback leaves it) — writes the sidecar,
+    the catalog and the Stage1 dir, reports `reused_raw: true` and
+    `dedup_noop: false`, and the caller runs finish. A refile that shows no
+    turn again (`refiled` 0) takes the ordinary dedup no-op exit instead. The sidecar records
+    `refile: true`, which makes `finish` title the log.md line
+    `refile <fe_hash12>`. `--refile` with `--kind=fe_b` is a usage error (a
+    document has no ledger rows to re-present). Without the flag nothing
+    differs from before, apart from the two stdout keys (0 / false).
     D12: `--external=<locator>` (FE-B only) records a url/permalink for the
     ingested document in the source-ref log. Passing it with a projection origin
     is a usage error — a session transcript has no external locator, and
@@ -260,7 +279,7 @@ budget, opening no transaction):
     OUTSIDE the wiki root (never journaled / never enumerated); each file also
     carries `"origin": <resolved --kind>` (F-1) so the paired `begin --turns`
     can verify it was extracted under the SAME kind (fail-closed on mismatch).
-    Prints {out_dir, turns: {sid: <path>}, scanned}. The Path B loop passes
+    Prints {out_dir, turns: {sid: <path>}, scanned, turns_total}. The Path B loop passes
     each begin `--turns=<path>` (and the SAME `--kind`) so begin runs only the
     cheap per-sid half (project_from_turns) — the ledger read-after-write (F3)
     stays sequential. Opens NO transaction (outside the R-f verb budget). The
@@ -277,7 +296,10 @@ budget, opening no transaction):
 
 Sidecar `.llmwiki.txn` (JSON, beside `.llmwiki.lock`):
   {journal_dir, origin, doc_type, max_count, max_bytes,
-   apply_fanout_k, fe_hash, pid, lock_token, pending_ledger_entries}
+   apply_fanout_k, fe_hash, pid, lock_token, pending_ledger_entries, refile}
+
+`refile` is present (true) only when `begin` ran with `--refile`; `finish` then
+titles the log.md line `refile <fe_hash12>` instead of `ingest <fe_hash12>`.
 
 `pending_ledger_entries` (S8-b / T4) carries the novel turn-content-hash
 entries from `begin` to `finish` on disk. `finish(success)` journals the turn
@@ -418,8 +440,12 @@ INGEST_VERBS = (
 # rather than a silently-ignored token.
 _BEGIN_OPTS = frozenset({
     "kind", "write_mode", "apply_fanout_k", "doc_type",
-    "external", "turns", "out_dir", "cutoff", "exchanges",
+    "external", "turns", "out_dir", "cutoff", "exchanges", "refile",
 })
+
+# begin's value-less flags: `--refile` is a bare boolean, so it is exempt from
+# the empty-value check and a `--refile=x` is the usage error instead.
+_BEGIN_BARE_OPTS = frozenset({"refile"})
 
 # session-plan's accepted --flags, same strict parse as begin. `_parse_opts`
 # reads a value only from `--key=value`: a space-separated value would reach the
@@ -653,7 +679,8 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
           turns: "str | None" = None,
           out_dir: "str | None" = None,
           cutoff: str = _CUTOFF_NONE,
-          exchanges: "str | None" = None) -> dict:
+          exchanges: "str | None" = None,
+          refile: bool = False) -> dict:
     root = Path(wiki_root)
     if cutoff not in _CUTOFFS:
         raise DriverUsageError(
@@ -733,6 +760,16 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
             f"{origin!r}): an exchange window cuts a projected TURN LIST, and "
             f"FE-B ingests a document. Drop the flag, or use a projection kind "
             f"(fe_b_prime / fe_pi_log).")
+
+    # 3a-1b) `--refile` re-presents ledger-held TURNS, so like the two flags
+    #     above it needs a projection origin. Same fail-closed answer, raised
+    #     before acquire_lock.
+    if refile and origin == ORIGIN_FE_B:
+        raise DriverUsageError(
+            f"--refile is not applicable to --kind={kind} (origin "
+            f"{origin!r}): a refile re-presents turns the ledger already "
+            f"holds, and FE-B ingests a document. Drop the flag, or use a "
+            f"projection kind (fe_b_prime / fe_pi_log).")
 
     # 3a-2) `--external` is meaningful only where there IS an external source to
     #     locate, i.e. FE-B (a 3rd-party document). The projection origins build
@@ -902,9 +939,16 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         #     (its ledger append is ordered before our read by the lock). Path A
         #     and Path B share this single in-lock code path; a failure here is
         #     cleaned up by the except below (rollback + release + sidecar).
+        #     `--refile` passes the current sid so the projector ignores only
+        #     the ledger rows this session owns; without it the call is exactly
+        #     the pre-refile one.
         if origin != ORIGIN_FE_B:
-            proj = projector.project_from_turns(root, sid, turn_list,
-                                                ledger=ledger)
+            if refile:
+                proj = projector.project_from_turns(
+                    root, sid, turn_list, ledger=ledger, refile_sid=sid)
+            else:
+                proj = projector.project_from_turns(root, sid, turn_list,
+                                                    ledger=ledger)
 
         # 5) run the matching front-end (the source was already read in 3b; the
         #    front-end assembly is pure: redaction/secret-scan + content-hash
@@ -915,6 +959,16 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         else:  # projection origins: table-dispatched FE over the projected
                # novel-turn markdown (fe_b_prime for cc, fe_pi_log for pi).
             fe = _FE_BY_ORIGIN[origin](root, proj.markdown)
+
+        # D-4: a refile of an unchanged session projects the raw that already
+        # exists. That is not a dedup no-op — the caller asked for Stage1 to see
+        # the turns again — so the transaction stays open on the existing raw.
+        # `live` is what the sidecar, the catalog and the Stage1 dir key on;
+        # a dedup no-op (`fe.exists` without refile) stays the auto-closing exit,
+        # and so does a refile that shows no turn again (every held turn belongs
+        # to another session), which would otherwise run Stage1 on an empty raw.
+        reused_raw = bool(refile) and fe.exists and proj.refiled > 0
+        live = (not fe.exists) or reused_raw
 
         # doc_type: the projection-origin floor fixes transcript; FE-B takes the
         # prompt value or the FE-provided frontmatter doc_type if any.
@@ -972,7 +1026,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         #    populates this at projection time (it diffs each projected turn's
         #    hash against ledger.read_seen_hashes and emits the novel
         #    LedgerEntry list); the FE-B path has no projection, so it emits none.
-        if not fe.exists:
+        if live:
             _write_sidecar(root, {
                 "journal_dir": cp.journal_dir,
                 "origin": origin,
@@ -989,6 +1043,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
                 "pending_ledger_entries": (
                     proj.novel_entries if origin in _PROJECTOR_BY_ORIGIN else []
                 ),
+                **({"refile": True} if refile else {}),
             })
 
         # 7a) The catalog text: the existing pages of the layer this origin
@@ -999,7 +1054,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         #     rollback below. Only a live transaction needs it (no stage runs on a
         #     dedup no-op). The file is written at 7d, once its directory exists.
         catalog_text = None
-        if not fe.exists:
+        if live:
             catalog_tier = "derived" if origin in _PROJECTOR_BY_ORIGIN else "source"
             catalog_text = catalog.render(
                 catalog.entries(root, catalog_tier), catalog_tier, root)
@@ -1019,7 +1074,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
     #     THEN transaction.release_lock. This removes the LLM dependency where a
     #     missed `finish fail` stranded the lock (LockHeld / F2). A non-dedup
     #     begin still hands a held lock + sidecar to the caller's finish.
-    if fe.exists:
+    if not live:
         transaction.rollback(root, cp)
         transaction.release_lock(handle)
 
@@ -1041,7 +1096,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
     #     `_prune_stale_batch_dirs` (called just below, and by project-batch)
     #     collects those after 24h.
     stage1_dir: "Path | None" = None
-    if not out_dir and not fe.exists:
+    if not out_dir and live:
         _prune_stale_batch_dirs()
         stage1_dir = Path(tempfile.mkdtemp(prefix=_STAGE1_DIR_PREFIX))
 
@@ -1112,10 +1167,10 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         "max_count": max_count,
         "max_bytes": max_bytes,
         "apply_fanout_k": k,
-        "dedup_noop": fe.exists,
+        "dedup_noop": not live,
         # C1: begin auto-closed the txn on a dedup no-op (rollback + release_lock
         # above), so the caller must NOT run finish — true iff dedup_noop.
-        "auto_closed": fe.exists,
+        "auto_closed": not live,
         "redaction_flags": [asdict(f) for f in fe.redaction_flags[:20]],
         "flags_total": len(fe.redaction_flags),
         # FE-B' per-run ledger-skipped TURN count (F6): how many projected turns
@@ -1140,6 +1195,13 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         "exchanges_dropped": (
             exchanges_dropped if origin in _PROJECTOR_BY_ORIGIN else 0
         ),
+        # `--refile`: turns of this session that the ledger already held and the
+        # projection showed again (0 without the flag and for FE-B), and whether
+        # the open transaction reuses a raw that already existed.
+        "refiled": (
+            proj.refiled if origin in _PROJECTOR_BY_ORIGIN else 0
+        ),
+        "reused_raw": reused_raw,
     }
     return out
 
@@ -1395,8 +1457,10 @@ def finish(wiki_root: str, outcome: str, *,
                 transaction.journal_before_write(root, journal_targets)
                 wiki_index.regenerate(root)
                 op, tag = _log_header_for_origin(state["origin"])
-                wiki_log.append(root / "log.md", op, tag,
-                                title or f"ingest {state.get('fe_hash', '')[:12]}")
+                default_title = (
+                    f"{'refile' if state.get('refile') else 'ingest'} "
+                    f"{state.get('fe_hash', '')[:12]}")
+                wiki_log.append(root / "log.md", op, tag, title or default_title)
                 # Append the novel turn-content-hash entries (S8-b) LAST, still
                 # inside the same transaction, so a failure above reaches the
                 # except -> rollback and the ledger append is never committed.
@@ -2263,7 +2327,11 @@ def project_batch(wiki_root: str, sids: "list[str]", *,
     `fe_b_prime`, pi_log_project for `fe_pi_log` (same call shape, table B).
 
     Output: {out_dir: <temp dir>, turns: {sid: <per-sid turn-json path>},
-             scanned: <sid count>}. Each per-sid JSON file is
+             scanned: <sid count>, turns_total: <extracted turns, all sids>}.
+             `turns_total` is the sum of the per-sid turn-list lengths before
+             any cutoff, window, dedup or ledger diff (a `--refile` sweep shows
+             it to the user as the size of what it may show Stage1 again).
+             Each per-sid JSON file is
              `{"sid":..., "origin": <resolved kind>, "turns":[...]}` — the
              `"origin"` stamp (F-1) lets the paired `begin --turns` verify it
              was extracted under the SAME kind (fail-closed on mismatch).
@@ -2289,8 +2357,10 @@ def project_batch(wiki_root: str, sids: "list[str]", *,
 
     out_dir = Path(tempfile.mkdtemp(prefix=_BATCH_TURNS_PREFIX))
     turns_map: dict[str, str] = {}
+    turns_total = 0
     for sid in sids:
         turn_list = extracted.get(sid, [])
+        turns_total += len(turn_list)
         out_path = out_dir / f"{sid}.json"
         # Record the owning sid + origin alongside the turns so begin's --turns
         # path can guard the sid<->file pairing AND the origin pairing
@@ -2301,7 +2371,8 @@ def project_batch(wiki_root: str, sids: "list[str]", *,
             encoding="utf-8",
         )
         turns_map[sid] = str(out_path)
-    return {"out_dir": str(out_dir), "turns": turns_map, "scanned": len(sids)}
+    return {"out_dir": str(out_dir), "turns": turns_map, "scanned": len(sids),
+            "turns_total": turns_total}
 
 
 # --------------------------------------------------------------------------- #
@@ -2424,7 +2495,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 "[--kind=auto|fe_b|fe_b_prime|fe_pi_log] [--write_mode=...] "
                 "[--apply_fanout_k=N] [--doc_type=...] [--external=...] "
                 "[--turns=<path>] [--out_dir=<dir>] [--cutoff=none|last-user] "
-                "[--exchanges=<N>]")
+                "[--exchanges=<N>] [--refile]")
             unknown = sorted(k for k in opts if k not in _BEGIN_OPTS)
             if unknown:
                 raise DriverUsageError(
@@ -2432,11 +2503,19 @@ def main(argv: "list[str] | None" = None) -> int:
                     + ", ".join("--" + k for k in unknown)
                     + " (use --key=value; origin is set via --kind=). "
                     + _begin_usage)
-            empty = sorted(k for k in opts if opts[k] == "")
+            empty = sorted(k for k in opts
+                           if opts[k] == "" and k not in _BEGIN_BARE_OPTS)
             if empty:
                 raise DriverUsageError(
                     "begin: flag(s) need a value in --key=value form: "
                     + ", ".join("--" + k for k in empty)
+                    + ". " + _begin_usage)
+            valued = sorted(k for k in opts
+                            if k in _BEGIN_BARE_OPTS and opts[k] != "")
+            if valued:
+                raise DriverUsageError(
+                    "begin: flag(s) take no value: "
+                    + ", ".join("--" + k for k in valued)
                     + ". " + _begin_usage)
             if len(pos) != 2:
                 raise DriverUsageError(
@@ -2453,6 +2532,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 out_dir=opts.get("out_dir"),
                 cutoff=opts.get("cutoff", _CUTOFF_NONE),
                 exchanges=opts.get("exchanges"),
+                refile="refile" in opts,
             )
         elif verb == "plan-fanout":
             if len(pos) < 2:

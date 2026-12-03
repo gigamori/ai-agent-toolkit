@@ -172,6 +172,7 @@ session-set command:
 /wiki-ingest-sessions --pj my-proj    # only sessions tagged to a named project
 /wiki-ingest-sessions --pj my-proj --focus "retry and backoff"   # keep only what concerns a subject or kind
 /wiki-ingest-sessions --workspace --no-focus                    # go ahead without naming a target
+/wiki-ingest-sessions --pj my-proj --refile                     # show the already-filed turns to Claude again (asks first)
 ```
 
 With no flags, the session set **follows the active wiki's resolved scope** — a
@@ -204,18 +205,30 @@ With neither, you get a warning before anything is locked and one question — `
 without a target` or `Cancel` — whatever `write_mode` is. A run that can't answer (`claude -p`)
 stops and asks for `--focus` or `--no-focus`.
 
-Three things worth knowing:
+Four things worth knowing:
 
 - **It's incremental and safe to re-run.** Each turn is remembered the first time it's
-  filed (in a small ledger), so running it again as the project grows only files the
+  looked at for filing (in a small ledger) — whether or not a page came out of it — so running it again as the project grows only files the
   *new* turns — the same turn is never filed twice, even across `/wiki-file` and
   `/wiki-ingest-sessions`. The summary's **ledger-skipped turns** count tells you how much
   was already there, so a re-run is never a silent no-op.
 - **A focus narrows what is written, not what counts as filed.** Every turn of a session it
   processed is recorded as filed whatever the focus, so running again later with another
-  focus finds nothing new in that session (the `--whole-session` narrowing of `/wiki-file`
-  is different: it files only the turns it kept). A session with nothing worth keeping
-  finishes with 0 pages, counts as `succeeded`, and its turns are recorded as filed.
+  focus finds nothing new in that session unless you add `--refile` (the `--whole-session`
+  narrowing of `/wiki-file` is different: it files only the turns it kept). A session with
+  nothing worth keeping finishes with 0 pages, counts as `succeeded`, and its turns are
+  recorded as filed; a plain run does not offer them again.
+- **`--refile` shows filed turns to Claude again.** When a session was filed but little or
+  nothing came of it, `--refile` hands that session's own already-filed turns to the first
+  stage once more. Only each session's own turns come back: a turn that another session
+  filed first is still skipped (the **ledger-skipped turns** count says how many), so a
+  prefix shared with an earlier session is not shown again once per session. Because it
+  costs a first-stage and a second-stage run for everything it shows again, it asks one
+  question before anything starts — `Yes, show them again` or `No, cancel` — whatever
+  `write_mode`, `--focus` and `--no-focus` say. The question gives the number of sessions
+  and the number of turns the sessions hold; a run that can't answer stops with nothing
+  written. The summary adds a **refiled turns** line. The turns are not added to the ledger
+  a second time, and the log entry is titled `refile …`.
 - **`--pj` (and `--workspace`) cover only what taskflow tagged.** With `--pj <name>`, the
   scope is the sessions taskflow registered for that project; `--workspace` widens that
   to every project's registered sessions — neither is *every* session on disk. To sweep
@@ -271,6 +284,7 @@ by default:
 /wiki-file --last=3                 # the last 3 exchanges
 /wiki-file --whole-session          # everything not filed yet, after you approve the proposed pages
 /wiki-file --whole-session the retry-policy part   # the whole session, narrowed to one topic
+/wiki-file --last=3 --refile        # the last 3 exchanges again, even if an earlier run already filed them
 ```
 
 You don't need to know your session id or type a path — `/wiki-file` already knows which
@@ -327,15 +341,27 @@ With the default `write_mode=explicit`, the default and `--last` runs show the e
 list first — each marked as a new page or as overwriting an existing one — and write nothing until you approve.
 
 **Nothing worth keeping?** If nothing in the range qualifies, `/wiki-file` writes no pages and
-records those turns as filed. With `write_mode=explicit` it asks first and says so; if what you
-wanted kept was approved or described in an earlier exchange, cancel and run
-`/wiki-file --last=<N>`. With `write_mode=implicit` it only reports `0 pages` afterwards, and
-those turns can no longer be filed together with an earlier approval — next time pass
-`--last=<N>` covering both.
+records those turns as filed, and a plain run does not offer them again. With
+`write_mode=explicit` it asks first and says so; if what you wanted kept was approved or
+described in an earlier exchange, cancel and run `/wiki-file --last=<N>`. With
+`write_mode=implicit` it only reports `0 pages` afterwards, and those turns can be filed
+together with an earlier approval next time only with `--refile --last=<N>` covering both.
 
 **Run it as often as you like.** Each turn is remembered the first time it's filed, so a
 second run only picks up what's new. That also means you can file early, keep working,
 and file again later — nothing is duplicated.
+
+**Show filed turns again with `--refile`.** The memory says a turn was looked at once, not
+that a page was written from it. If a run wrote nothing, or less than you wanted, add
+`--refile` (a bare flag, no value) and the turns of this conversation that were already
+filed go through the first stage again, inside the same range (`--last=<N>`,
+`--whole-session`, narrowing text). Only this conversation's own turns come back; a turn that
+another session filed first is still skipped, so refiling a session does not show again what
+its parent session owns — refile the parent too if you want that. The usual confirmation or
+page preview still applies, a turn already remembered is not added to the memory a second
+time, and the log entry is titled `refile …`. The cost is a first-stage and a second-stage
+run over everything shown again, and a subject the wiki already covers is updated, but a
+refile can still produce a second page under a different name.
 
 Text after the flags tells Claude what matters; it cannot override what is kept. Only with
 `--whole-session` can it also narrow *which turns* get filed, and then it cannot change what
@@ -476,7 +502,7 @@ It's incremental and safe to re-run — the turn ledger means only *new* turns a
 so you can run it as often as you like without duplicating anything (see §4). With no
 `--focus` or `--no-focus` it warns you first: a focus narrows only what is written, while every
 turn of a processed session is recorded as filed, so a later run with another focus finds
-nothing new in that session.
+nothing new in that session unless you add `--refile`.
 
 ---
 
@@ -560,11 +586,11 @@ source file containing nothing but a transcript heading.)
 
 **An import finished but wrote no pages.**
 When the range settled nothing a later reader would need (an approved decision, a checked
-finding, an event in the subject), the import commits with 0 pages and records the turns as filed, so they are not offered
-again. A document import keeps its `raw/` copy, and re-importing identical content is a
+finding, an event in the subject), the import commits with 0 pages and records the turns as filed, so a plain run does not
+offer them again (`--refile` does). A document import keeps its `raw/` copy, and re-importing identical content is a
 duplicate no-op — a document that was wrongly judged empty cannot be re-imported unless its
-content changes. For a session import, the turns are recorded as filed, so a later run does not
-return to them.
+content changes. For a session import, the turns are recorded as filed, so a later plain run does not
+return to them; `--refile` shows them again.
 
 **A page ends with a `## Earlier dated lines` section, or the report has a `CARRIED history` line.**
 A page update the model wrote left out one or more lines that start with a date (such as
@@ -609,14 +635,14 @@ A decision is kept only when your approval and what was approved are both in the
 the approval sits in a later exchange than the content, the default one-exchange range holds
 only one of them. With `write_mode=explicit` the zero-pages question lets you cancel and run
 `/wiki-file --last=<N>` reaching back to it. With `write_mode=implicit` the turns were already
-recorded as filed, so a later run cannot combine them with the earlier approval; next time pass
-`--last=<N>` covering both.
+recorded as filed, so a plain later run cannot combine them with the earlier approval; next time pass
+`--refile --last=<N>` covering both.
 
 **"No save target named" appeared.**
 `/wiki-ingest-sessions` was run without `--focus` or `--no-focus`. Choose `Proceed without a
 target`, or cancel and run it with `--focus "<subject or kind>"`. A focus narrows only what is
 written: every turn of a processed session is recorded as filed whatever the focus, so a later
-run with a different focus finds nothing new in that session.
+run with a different focus finds nothing new in that session unless you add `--refile`.
 
 **An import was rejected as "too large."**
 A single import that would write more pages than the configured limit (`max_count`, 100
@@ -681,7 +707,7 @@ them; the defaults are sensible. The ones most worth knowing:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `write_mode` | `explicit` | Confirm before pages are written. Set to `implicit` to skip the prompt (announced loudly at session start). Two confirmations ignore it: the `/wiki-file --whole-session` page preview, and the approval of content Claude had to produce when you ask to summarize and save in one request. |
+| `write_mode` | `explicit` | Confirm before pages are written. Set to `implicit` to skip the prompt (announced loudly at session start). Three confirmations ignore it: the `/wiki-file --whole-session` page preview, the `/wiki-ingest-sessions --refile` question, and the approval of content Claude had to produce when you ask to summarize and save in one request. |
 | `apply_fanout_k` | `10` | How many pages an import handles at once before splitting the work into batches. |
 | `max_count` | `100` | Most pages one import may write. A bigger import is handed to you instead of running unattended. |
 | `search_backend` | `index` | `index` = the built-in search of page text (no setup). `qmd` = opt-in full-text search (see §6). |

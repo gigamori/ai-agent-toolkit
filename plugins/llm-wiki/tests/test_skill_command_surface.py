@@ -577,13 +577,15 @@ _NO_TARGET_WARNING = (
     "No save target named. All <N> sessions will be distilled without a focus: "
     "any approved decision or verified finding in them may be filed. "
     "Every turn of a processed session is recorded as filed whatever the focus, "
-    "so running again later with another focus finds nothing new in that session. "
+    "so running again later with another focus finds nothing new in that session "
+    "unless you add --refile, which shows those turns to Stage1 again. "
     'To limit what is filed, run again with --focus "<subject or kind>"; '
     'to go ahead without a target, choose "Proceed without a target".'
 )
 _LEDGER_SENTENCE = (
     "Every turn of a processed session is recorded as filed whatever the focus, "
-    "so running again later with another focus finds nothing new in that session."
+    "so running again later with another focus finds nothing new in that session "
+    "unless you add --refile, which shows those turns to Stage1 again."
 )
 
 
@@ -958,3 +960,82 @@ def test_ingest_skills_do_not_say_preview_serves_only_whole_session(skill_dir):
     assert "serves only `/wiki-file --whole-session`" not in flat
     assert "`preview` serves only `/wiki-file`; ignore it here" in flat, (
         "Step 5 of /wiki-file also uses preview, so the note must name the whole command")
+
+
+@pytest.mark.parametrize("skill_dir", ["wiki-file", "wiki-ingest-sessions"])
+def test_refile_skills_accept_the_flag_and_pass_it_to_begin(skill_dir):
+    frontmatter, body = _load_skill_md(skill_dir)
+    description = next((line for line in frontmatter.splitlines()
+                        if line.startswith("description:")), "")
+    begin_blocks = [block for skill, block in _bash_blocks()
+                    if skill == skill_dir and "ingest begin" in block]
+    unmet = _unmet(
+        ("description usage lists [--refile]", "[--refile]" in description),
+        ("shows a begin command", bool(begin_blocks)),
+        ("every begin command passes ${REFILE:+--refile}",
+         all("${REFILE:+--refile}" in block for block in begin_blocks)),
+        ("says REFILE=1 when the flag is present", "REFILE=1" in body),
+        ("tells the report to carry refiled", "`refiled`" in _flat(body)),
+        ("tells the report to carry reused_raw", "`reused_raw`" in _flat(body)),
+    )
+    assert not unmet, (
+        f"{skill_dir}: --refile must be accepted and forwarded to begin as a bare "
+        f"flag, and its two stdout keys reported; unmet: {unmet}")
+
+
+def test_refile_flag_in_the_skills_is_a_flag_the_driver_accepts_bare():
+    assert "refile" in drv._BEGIN_OPTS
+    assert "refile" in drv._BEGIN_BARE_OPTS
+
+
+def test_wiki_file_says_where_a_refile_shows_filed_turns_again():
+    _, body = _load_skill_md("wiki-file")
+    flat = _flat(body)
+    section_3a = _heading_section(body, r"^## Step 3a", 2)
+    section_5 = _heading_section(body, r"^## Step 5", 2)
+    unmet = _unmet(
+        ("the whole-session range names --refile",
+         "with `--refile`, every turn of this session is in range" in flat),
+        ("the preview's empty answer says --refile offers the turns again",
+         "does not offer them again (`--refile` does)" in section_3a),
+        ("the confirmation's empty answer says --refile offers the turns again",
+         "does not offer them again (`--refile` does)" in section_5),
+        ("the implicit report points to --refile --last=<N>",
+         "only with --refile --last=<N> covering both" in section_5),
+        ("under --refile a dedup no-op means no turn was shown again",
+         "under `--refile` only when no turn of this session was shown again" in flat),
+        ("the earlier-exchange sentence is kept",
+         "in an earlier exchange, cancel and run /wiki-file --last=<N>" in flat),
+    )
+    assert not unmet, (
+        "the skill must not say a filed turn is never offered again once "
+        f"--refile can offer it; unmet: {unmet}")
+
+
+def test_wiki_ingest_sessions_confirms_a_refile_once_before_any_lock():
+    _, body = _load_skill_md("wiki-ingest-sessions")
+    flat = _flat(body)
+    lines = body.replace("\r\n", "\n").split("\n")
+    begin_at = next((i for i, line in enumerate(lines)
+                     if line.strip().startswith("uv run")
+                     and "ingest begin" in line), len(lines))
+    before_begin = _flat("\n".join(lines[:begin_at]))
+    unmet = _unmet(
+        ("offers Yes, show them again", "`Yes, show them again`" in before_begin),
+        ("asks whatever write_mode, --focus and --no-focus say",
+         "whatever `write_mode` is and whether `--focus`, `--no-focus` or neither was given"
+         in before_begin),
+        ("shows the session count and the projected turn count",
+         "the number of sessions (`len(sids)`)" in before_begin
+         and "`turns_total`" in before_begin),
+        ("a non-interactive run stops with nothing written",
+         "`--refile` needs an interactive session" in before_begin),
+        ("serves as the batch-head confirmation under explicit",
+         "this question is also the batch-head confirmation" in before_begin),
+        ("the summary carries a refiled turns line",
+         "`refiled turns: <refiled_turns>`" in flat),
+        ("counts refiled turns in the loop", "`refiled_turns`" in flat),
+    )
+    assert not unmet, (
+        "a refile shows Stage1 every owned turn of the scope again, so the user is "
+        f"asked once before anything is locked; unmet: {unmet}")
