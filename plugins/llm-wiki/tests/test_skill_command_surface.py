@@ -263,7 +263,7 @@ def test_session_confirmation_uses_the_plan_value_and_preserves_the_override():
          "Pass only Step 0's original override to `begin`" in begin),
         ("the plan value never becomes an override", "do not copy `session-plan.write_mode` into `$WRITE_MODE`" in begin),
         ("begin still resolves and declares", "`begin` re-resolves and declares" in begin),
-        ("begin flag wiring is unchanged", '${WRITE_MODE:+--write_mode="$WRITE_MODE"}' in begin),
+        ("begin flag wiring is unchanged", '--write_mode="$WRITE_MODE"' in begin),
     )
     assert not unmet, f"pre-begin confirmation must use code output without pinning begin's config; unmet: {unmet}"
 
@@ -978,9 +978,11 @@ def test_refile_skills_accept_the_flag_and_pass_it_to_begin(skill_dir):
     unmet = _unmet(
         ("description usage lists [--refile]", "[--refile]" in description),
         ("shows a begin command", bool(begin_blocks)),
-        ("every begin command passes ${REFILE:+--refile}",
-         all("${REFILE:+--refile}" in block for block in begin_blocks)),
-        ("says REFILE=1 when the flag is present", "REFILE=1" in body),
+        ("every begin command has a --refile line",
+         all(any(line.strip().rstrip("\\").strip() == "--refile" for line in block.splitlines())
+             for block in begin_blocks)),
+        ("says --refile is written only when the user passed it",
+         "only when the user passed it" in _flat(body)),
         ("tells the report to carry refiled", "`refiled`" in _flat(body)),
         ("tells the report to carry reused_raw", "`reused_raw`" in _flat(body)),
     )
@@ -1157,3 +1159,84 @@ def test_write_skills_pass_the_wiki_root_to_the_stage2_worker(skill_dir):
     assert not unmet, (
         "the worker reads the existing page at the wiki root, which it can only do "
         f"when it is told where the wiki root is; unmet: {unmet}")
+
+
+_CC_BRACE_WITH_QUOTE = re.compile(r"\{[^}]*['\"]")
+
+
+def _cc_mask_quoted_braces(command):
+    out = []
+    single = double = backtick = False
+    word_start = True
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        nxt = command[i + 1] if i + 1 < len(command) else ""
+        if backtick:
+            if ch == "\\" and nxt in "`\\$" and nxt:
+                out += [ch, nxt]
+                i += 2
+                continue
+            if ch == "`":
+                backtick = False
+            out.append(" " if ch == "{" else ch)
+        elif single:
+            if ch == "'":
+                single = False
+            out.append(" " if ch == "{" else ch)
+        elif double:
+            if ch == "\\" and nxt in '"\\`' and nxt:
+                out += [ch, nxt]
+                i += 2
+                continue
+            if ch == "`":
+                backtick = True
+                out.append(ch)
+            else:
+                if ch == '"':
+                    double = False
+                out.append(" " if ch == "{" else ch)
+        elif ch == "\\" and nxt:
+            out += [ch, nxt]
+            word_start = word_start and nxt == "\n"
+            i += 2
+            continue
+        elif ch == "#" and word_start:
+            while i < len(command) and command[i] != "\n":
+                out.append(command[i])
+                i += 1
+            word_start = True
+            continue
+        elif ch == "`":
+            backtick = True
+            word_start = False
+            out.append(ch)
+        else:
+            if ch == "'":
+                single = True
+            elif ch == '"':
+                double = True
+            word_start = ch in " \t\n;|&()<>"
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def test_cc_mask_keeps_unquoted_braces_and_blanks_quoted_ones():
+    assert _CC_BRACE_WITH_QUOTE.search(_cc_mask_quoted_braces('x || { echo "stop"; }')), (
+        "a group whose body holds a quote must be caught")
+    assert _CC_BRACE_WITH_QUOTE.search(_cc_mask_quoted_braces('cmd ${T:+--title="$T"}')), (
+        "an unquoted conditional expansion holding a quote must be caught")
+    assert not _CC_BRACE_WITH_QUOTE.search(_cc_mask_quoted_braces('cmd --sid "${SID}" "$X"')), (
+        "a brace inside double quotes must not be caught")
+    assert not _CC_BRACE_WITH_QUOTE.search(_cc_mask_quoted_braces('cmd ${ROOT}/bin "$X"')), (
+        "an unquoted brace closed before any quote must not be caught")
+
+
+def test_skill_commands_pass_claude_codes_brace_with_quote_check():
+    blocks = _bash_blocks()
+    flagged = [(skill, block.split("\n")[0]) for skill, block in blocks
+               if _CC_BRACE_WITH_QUOTE.search(_cc_mask_quoted_braces(block))]
+    assert blocks and not flagged, (
+        "no command block may put a quote between an unquoted { and its }, "
+        f"or Claude Code refuses to run it; flagged: {flagged}")

@@ -115,6 +115,17 @@ rather than from the comment that carried it.
 - The session store is the live machine's own log corpus. It is not hermetic and it grows
   while a suite runs, so the projector tests stub the extraction seam rather than reading
   it. Observed 2026-07-03.
+- Before checking permissions, Claude Code blanks every `{` that sits inside single quotes,
+  double quotes or backticks, and then refuses the Bash command as too complex ("Contains
+  brace with quote character (expansion obfuscation)") when what is left matches
+  `\{[^}]*['"]`: an unquoted `{` with a quote before the next `}`, such as
+  `|| { echo "…"; }` or `${T:+--title="$T"}`. In `-p` with the default permission mode the
+  call is denied; `--dangerously-skip-permissions` lets it through, which is why runs made
+  that way never showed it. The same tool description states "Shell state does not
+  persist", so a variable set in one Bash call is gone in the next. Observed 2026-12-03 on
+  2.1.326: the mask (`function Ft`), the pattern and both texts read from the strings of
+  the installed `claude.exe`, and one live `-p` run of a skill whose first command was
+  denied with that reason. Interactive sessions were not observed.
 
 ## Harness — Pi
 

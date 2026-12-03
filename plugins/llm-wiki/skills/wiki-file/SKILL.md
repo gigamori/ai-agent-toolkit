@@ -102,11 +102,14 @@ mtime-latest scan that can cross-talk between concurrent sessions) AND this comm
 ingest source:
 
 ```bash
-SID="${CLAUDE_SESSION_ID}"
-RESOLVED="$(uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root ${ROOT_OVERRIDE:+--root "$ROOT_OVERRIDE"} --sid "$SID")" \
-  || { echo "resolve-root failed (NO-WIKI or resolver error) — stop"; }
-{ read -r WIKI_ROOT; read -r WIKI_SCOPE; } <<<"$RESOLVED"
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root --sid "${CLAUDE_SESSION_ID}"
 ```
+
+Add `--root <path>` to the command when the user passed one. Each command runs in a
+fresh shell, so no variable carries over to the next one: in the commands below,
+`$WIKI_ROOT` stands for the root printed on line 1, `$WIKI_SCOPE` for the scope on
+line 2, and `$SID` for this session's id (`${CLAUDE_SESSION_ID}`). Write those values
+into each command.
 
 The `resolve-root` verb prints ONE VALUE PER LINE on stdout — `<root>` on line 1,
 `<scope>` on line 2. If it exits non-zero (`NO-WIKI`), no wiki resolved — report that
@@ -116,8 +119,8 @@ STOP. Before acting, show the user the resolved root and scope (e.g.
 
 ## Step 0a — Range and narrowing: which of the two flows this run takes
 
-After stripping `--root`, take `--refile` (a bare flag with no value; set `REFILE=1` when it
-is present, otherwise leave `REFILE` unset) and then the range flag from `$ARGUMENTS`.
+After stripping `--root`, take `--refile` (a bare flag with no value; when it is present,
+Step 1 writes the `--refile` line) and then the range flag from `$ARGUMENTS`.
 `--refile` combines with every range flag and with FLOW B. The range flag is one of:
 
 - no range flag → `EXCHANGES=1`: the default is the last 1 exchange;
@@ -196,12 +199,15 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
   "$WIKI_ROOT" "$SID" \
   --kind=fe_b_prime \
   --cutoff=last-user \
-  ${EXCHANGES:+--exchanges="$EXCHANGES"} \
-  ${REFILE:+--refile} \
-  ${TURNS_PATH:+--turns="$TURNS_PATH"} \
-  ${WRITE_MODE:+--write_mode="$WRITE_MODE"} \
-  ${APPLY_FANOUT_K:+--apply_fanout_k="$APPLY_FANOUT_K"}
+  --exchanges="$EXCHANGES" \
+  --refile \
+  --turns="$TURNS_PATH" \
+  --write_mode="$WRITE_MODE" \
+  --apply_fanout_k="$APPLY_FANOUT_K"
 ```
+
+The last five lines are optional: write each one only when it applies (the rules follow),
+with its value filled in.
 
 `--turns` is present in FLOW B only. `--refile` is present only when the user passed it.
 `--exchanges` is present unless `--whole-session` was
@@ -437,15 +443,17 @@ Two carve-outs, both deliberate:
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   "$WIKI_ROOT" fe_b_prime \
   --manifest "$MANIFEST_0" --manifest "$MANIFEST_1" ... \
-  ${TITLE:+--title="$TITLE"}
+  --title="$TITLE"
 ```
+
+Write the `--title` line only when there is a title.
 
 When `clusters` is `[]` the call has no `--manifest`:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   "$WIKI_ROOT" fe_b_prime \
-  ${TITLE:+--title="$TITLE"}
+  --title="$TITLE"
 ```
 
 Each `--manifest` is listed in cluster-ordinal order (position == ordinal). When `clusters`

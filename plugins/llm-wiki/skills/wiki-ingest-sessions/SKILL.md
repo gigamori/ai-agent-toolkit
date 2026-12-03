@@ -118,8 +118,8 @@ Parse `$ARGUMENTS` into:
   (only `--refile` changes which turns are shown to Stage1).
 - `--no-focus` — the user's explicit instruction to go ahead without naming a target. When
   both `--focus` and `--no-focus` are given, `--focus` wins. Neither is an axis.
-- `--refile` — optional bare flag (no value; not an axis). Set `REFILE=1` when present,
-  otherwise leave `REFILE` unset. It is passed to every `begin` in the loop (Step 4) and
+- `--refile` — optional bare flag (no value; not an axis). When present, it is passed to
+  every `begin` in the loop (Step 4) and
   triggers the single refile confirmation of Step 3 whatever `write_mode`, `--focus` and
   `--no-focus` say.
 - axis overrides (`doc_type=...`, `write_mode=...`, `apply_fanout_k=...`) — they apply
@@ -150,15 +150,17 @@ fast-path (`_projects/_state/<sid>.json` read first, D6) fires instead of degrad
 mtime-latest scan that can cross-talk between concurrent sessions on different projects:
 
 ```bash
-SID="${CLAUDE_SESSION_ID}"
-RESOLVED="$(uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root ${ROOT_OVERRIDE:+--root "$ROOT_OVERRIDE"} --sid "$SID")" \
-  || { echo "resolve-root failed (NO-WIKI or resolver error) — stop"; }
-{ read -r WIKI_ROOT; read -r WIKI_SCOPE; } <<<"$RESOLVED"
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root --sid "${CLAUDE_SESSION_ID}"
 ```
 
+Add `--root <path>` to the command when the user passed one. Each command runs in a
+fresh shell, so no variable carries over to the next one: in the commands below,
+`$WIKI_ROOT` stands for the root printed on line 1, `$WIKI_SCOPE` for the scope on
+line 2, and `$SID` for this session's id (`${CLAUDE_SESSION_ID}`). Write those values
+into each command.
+
 The `resolve-root` verb prints ONE VALUE PER LINE on stdout — `<root>` on line 1,
-`<scope>` on line 2 — and the block above reads them in that order (`WIKI_ROOT`=root,
-`WIKI_SCOPE`=scope). The old tab-separated form was removed 2026-08-07; do NOT
+`<scope>` on line 2. The old tab-separated form was removed 2026-08-07; do NOT
 split on a tab, and do NOT let `$WIKI_SCOPE` come out empty: Step 2 passes it to
 the driver as `--scope`, and the driver rejects an empty `--scope=` as a usage
 error (exit 64). If it exits non-zero (`NO-WIKI`), no wiki resolved — report
@@ -471,15 +473,18 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
   --kind=fe_b_prime \
   --turns="$TURNS_PATH" \
   --out_dir="$OUT_DIR" \
-  ${REFILE:+--refile} \
-  ${DOC_TYPE:+--doc_type="$DOC_TYPE"} \
-  ${WRITE_MODE:+--write_mode="$WRITE_MODE"} \
-  ${APPLY_FANOUT_K:+--apply_fanout_k="$APPLY_FANOUT_K"}
+  --refile \
+  --doc_type="$DOC_TYPE" \
+  --write_mode="$WRITE_MODE" \
+  --apply_fanout_k="$APPLY_FANOUT_K"
 ```
+
+The last four lines are optional: write each one only when it applies, with its value
+filled in (`--refile` only when the user passed it).
 
 (`--kind=fe_b_prime` is fixed for Path B — every session is a cc-log transcript; the axis
 overrides parsed in Step 0 apply identically to every sid. Pass only Step 0's original override to `begin`
-via `$WRITE_MODE`, unchanged, leaving it unset when no override was given;
+as `--write_mode`, unchanged, leaving that line out when no override was given;
 do not copy `session-plan.write_mode` into `$WRITE_MODE`.
 `begin` re-resolves and declares its own config at each call, so changes since Step 2
 can affect it. The driver also echoes the resolved-value declaration to stderr.)
@@ -682,15 +687,17 @@ deleting the sidecar:
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   "$WIKI_ROOT" "$ORIGIN" \
   --manifest "$MANIFEST_0" --manifest "$MANIFEST_1" ... \
-  ${TITLE:+--title="$TITLE"}
+  --title="$TITLE"
 ```
+
+Write the `--title` line only when there is a title.
 
 When `clusters` is `[]` the call has no `--manifest`:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   "$WIKI_ROOT" "$ORIGIN" \
-  ${TITLE:+--title="$TITLE"}
+  --title="$TITLE"
 ```
 
 `$ORIGIN` is the `fe_b_prime` value from `begin`'s JSON; each `--manifest` is a Step 7

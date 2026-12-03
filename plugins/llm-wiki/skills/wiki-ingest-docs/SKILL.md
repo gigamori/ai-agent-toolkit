@@ -269,15 +269,17 @@ D6) fires instead of degrading to a mtime-latest scan that can cross-talk betwee
 concurrent sessions on different projects:
 
 ```bash
-SID="${CLAUDE_SESSION_ID}"
-RESOLVED="$(uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root ${ROOT_OVERRIDE:+--root "$ROOT_OVERRIDE"} --sid "$SID")" \
-  || { echo "resolve-root failed (NO-WIKI or resolver error) — stop"; }
-{ read -r WIKI_ROOT; read -r WIKI_SCOPE; } <<<"$RESOLVED"
+uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root --sid "${CLAUDE_SESSION_ID}"
 ```
 
+Add `--root <path>` to the command when the user passed one. Each command runs in a
+fresh shell, so no variable carries over to the next one: in the commands below,
+`$WIKI_ROOT` stands for the root printed on line 1, `$WIKI_SCOPE` for the scope on
+line 2, and `$SID` for this session's id (`${CLAUDE_SESSION_ID}`). Write those values
+into each command.
+
 The `resolve-root` verb prints ONE VALUE PER LINE on stdout — `<root>` on line 1,
-`<scope>` on line 2 — and the block above reads them in that order (`WIKI_ROOT`=root,
-`WIKI_SCOPE`=scope). The old tab-separated form was removed 2026-08-07; do NOT
+`<scope>` on line 2. The old tab-separated form was removed 2026-08-07; do NOT
 split on a tab. If it exits non-zero (`NO-WIKI`), no wiki resolved —
 report that this skill requires an active wiki (pass `--root <path>` or run
 from a wiki root) and STOP. Before acting, show the user the resolved root and
@@ -333,11 +335,14 @@ identically to every file in the loop.
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest begin \
   "$WIKI_ROOT" "$SOURCE" \
-  ${DOC_TYPE:+--doc_type="$DOC_TYPE"} \
-  ${EXTERNAL:+--external="$EXTERNAL"} \
-  ${WRITE_MODE:+--write_mode="$WRITE_MODE"} \
-  ${APPLY_FANOUT_K:+--apply_fanout_k="$APPLY_FANOUT_K"}
+  --doc_type="$DOC_TYPE" \
+  --external="$EXTERNAL" \
+  --write_mode="$WRITE_MODE" \
+  --apply_fanout_k="$APPLY_FANOUT_K"
 ```
+
+The last four lines are optional: write each one only when it has a value, with that
+value filled in.
 
 > **NEVER pass `--kind` from this skill (D11).** Omitting it leaves `--kind=auto`, which
 > is what keeps the driver's fail-closed `.jsonl` gate REACHABLE. That gate is not a guard
@@ -572,15 +577,17 @@ prefix) and the single `commit`, releasing the lock and deleting the sidecar:
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   "$WIKI_ROOT" "$ORIGIN" \
   --manifest "$MANIFEST_0" --manifest "$MANIFEST_1" ... \
-  ${TITLE:+--title="$TITLE"}
+  --title="$TITLE"
 ```
+
+Write the `--title` line only when there is a title.
 
 When `clusters` is `[]` the call has no `--manifest`:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest apply-finish \
   "$WIKI_ROOT" "$ORIGIN" \
-  ${TITLE:+--title="$TITLE"}
+  --title="$TITLE"
 ```
 
 `$ORIGIN` is the `fe_b`/`fe_b_prime` value from `begin`'s JSON; each `--manifest` is a
