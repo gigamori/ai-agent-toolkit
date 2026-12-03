@@ -103,7 +103,19 @@ def test_pj_scope_injects_coexistence_guide(tmp_path, monkeypatch):
     env = dict(os.environ, TASKFLOW_PROJECT_ROOTS=str(proot))
     r = _run(tmp_path, prompt="hello", session_id="sid-a", env=env)
     ctx = _ctx(r)
-    assert "[wiki<->taskflow]" in ctx
+    unmet = _unmet(
+        ("the split guide is injected", "[wiki<->taskflow]" in ctx),
+        ("the guide ties the wiki to the taskflow project",
+         "This wiki belongs to the taskflow project." in ctx),
+        ("the guide keeps what stops being true in the tasks",
+         "stays in the project's tasks" in ctx),
+        ("the guide leaves filing to the user",
+         "an article is filed only when the user chooses to" in ctx),
+        ("the guide gives no filing instruction", "PROPOSE" not in ctx),
+        ("the guide defines no role for the project's notes",
+         "belong in taskflow tasks / project-notes" not in ctx),
+    )
+    assert not unmet, f"the pj guide must match the agreed split text; unmet: {unmet}"
 
 
 def test_cwd_scope_has_no_coexistence_guide(tmp_path):
@@ -222,7 +234,7 @@ def test_injection_carries_no_mark_line_and_the_subagent_sentence_hands_over_the
         f"delegation sentence must name only the search command; unmet: {unmet}")
 
 
-def test_pj_split_guide_names_verified_findings_as_what_to_file(tmp_path):
+def test_filing_sentence_names_the_range_the_distillation_keeps(tmp_path):
     proot = tmp_path / "roots"
     _make_wiki(proot / "myproj" / "wiki")
     _write_state(tmp_path, "myproj", name="sid-a.json")
@@ -230,10 +242,37 @@ def test_pj_split_guide_names_verified_findings_as_what_to_file(tmp_path):
     ctx = _ctx(_run(tmp_path, prompt="hello", session_id="sid-a", env=env))
     unmet = _unmet(
         ("the fixture resolves in the pj scope", "[wiki<->taskflow]" in ctx),
-        ("the guide names verified findings", "verified findings" in ctx),
-        ("the guide no longer names reusable findings",
+        ("the sentence says filing is the user's choice",
+         "Filing is the user's choice." in ctx),
+        ("the sentence names what is in place now and why",
+         "what is in place now and why" in ctx),
+        ("the sentence names what was found out and how it was checked",
+         "what was found out and how it was checked" in ctx),
+        ("the sentence names what happened in the subject and when",
+         "what happened in the subject and when" in ctx),
+        ("the sentence no longer names verified findings",
+         "verified findings" not in ctx),
+        ("the sentence no longer names reusable findings",
          "reusable findings" not in ctx),
     )
     assert not unmet, (
-        "the filing proposal must name the same class the distillation keeps, "
-        f"or exploratory output gets proposed as a finding; unmet: {unmet}")
+        "the filing text must name the same range the distillation keeps, and say 'in the "
+        "subject' so the turn's own work is not read as something that happened; "
+        f"unmet: {unmet}")
+
+
+def test_filing_sentence_appears_in_cwd_scope_too(tmp_path):
+    _make_wiki(tmp_path)
+    ctx = _ctx(_run(tmp_path, session_id="sid-a"))
+    assert "(scope: cwd)" in ctx, "the fixture must resolve in the cwd scope"
+    assert "Filing is the user's choice." in ctx, (
+        "the filing sentence is for every scope, not only pj")
+    assert "a one-line mention of `/wiki-file` lets the user decide" in ctx
+
+
+def test_filing_sentence_is_absent_while_wiki_is_off(tmp_path):
+    _make_wiki(tmp_path)
+    ctx = _ctx(_run(tmp_path, prompt="wiki:off", session_id="sid-a"))
+    assert "[wiki:off]" in ctx, "the fixture must be in the off state"
+    assert "Filing is the user's choice." not in ctx, (
+        "wiki:off suppresses the whole wiki-active block, the filing sentence included")

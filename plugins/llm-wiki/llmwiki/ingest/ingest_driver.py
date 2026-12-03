@@ -1538,7 +1538,7 @@ def abort(wiki_root: str) -> dict:
 # a candidate whose output path has one as a directory segment, or whose basename
 # is one of the files, is dropped at ANY depth. The generic names (raw, wiki,
 # SCHEMA.md, log.md, index.md) are matched only under a wiki root, below.
-_EXCLUDED_DIRS = (".git", ".llmwiki.txn.d", ".llmwiki.toggle.d", ".qmd")
+_EXCLUDED_DIRS = (".git", ".llmwiki.txn.d", ".llmwiki.toggle.d", ".llmwiki.offer.d", ".qmd")
 _EXCLUDED_FILES = (
     ".llmwiki", ".llmwiki.lock", ".llmwiki.txn",
     ".cc-turn-ledger.jsonl",

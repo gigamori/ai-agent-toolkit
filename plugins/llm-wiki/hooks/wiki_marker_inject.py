@@ -50,8 +50,12 @@ unassigned pj). `wiki:off` suppresses the whole `[wiki-active]` / filing
 injection and instead emits a minimal `[wiki:off]` notice; state is per-session
 (sticky within a session via `wiki_toggle`, default ON, a new session starts
 ON). `wiki:on` restores injection. On (P3) the context gains a `[wiki:on]`
-leading-line directive, and — scope=="pj" only — a project-notes coexistence
-guide plus a filing-proposal norm (write_mode's explicit confirmation is kept).
+leading-line directive and, in every scope, a sentence stating that filing is the
+user's choice (`/wiki-file`, user-run only); scope=="pj" only, a `[wiki<->taskflow]`
+split guide saying who the articles are for and what stays in the project's tasks.
+It defines no role for the project's notes and gives no filing instruction. The
+one-line `/wiki-file` offer after a note is saved comes from the separate
+PostToolUse hook hooks/wiki_note_offer.py.
 
 I/O contract:
     stdin : CC UserPromptSubmit hook JSON ({ "cwd"?, "prompt"?, "session_id"?, ... })
@@ -178,6 +182,16 @@ def main() -> None:
         "the pages that look relevant, and cite them by path (path encodes the "
         "source/derived tier). Writes go only through the wiki ingest/filing "
         "commands. "
+        # Filing-is-the-user's-choice sentence: a fact, not a command, so it cannot
+        # outrank a turn whose reply shape is fixed elsewhere. Its range wording
+        # follows the article range of `/wiki-file`.
+        "Filing is the user's choice. `/wiki-file` turns the latest exchange(s) of "
+        "this conversation into articles in `wiki/derived/` about what it settled in "
+        "a subject: what is in place now and why, what was found out and how it was "
+        "checked, what happened in the subject and when. It shows the proposed pages "
+        "for approval unless `write_mode` is `implicit`, and only the user can run "
+        "it, so when a turn settles something like that, a one-line mention of "
+        "`/wiki-file` lets the user decide. "
         f"Look-up command: {search_command} "
         '(for example --q "retry backoff 上限": distinctive nouns and identifiers '
         "separated by spaces; Japanese and English phrasings may be mixed). It prints "
@@ -192,18 +206,19 @@ def main() -> None:
         "(mirrors `[pj:...]`)."
     )
 
-    # pj-scope coexistence + filing norm (Phase 1 P3, design §4-P3). Only when the
-    # wiki is linked through the active pj do we add the taskflow<->wiki split
-    # guide and the filing-proposal norm; workspace/cwd scopes keep read-grounding
-    # only (unchanged from before Phase 1).
+    # pj-scope split guide (Phase 1 P3, design §4-P3). Only when the wiki is linked
+    # through the active pj do we say who the wiki's articles are for and what stays
+    # in the project's tasks. It defines no role for the project's notes and issues
+    # no filing instruction: the offer to file comes from the all-scope sentence
+    # above and from hooks/wiki_note_offer.py. Other scopes get no split guide.
     if scope == "pj":
         context += (
-            "\n[wiki<->taskflow] Durable, cross-cutting knowledge (decisions, "
-            "conventions, verified findings) belongs in the wiki (file it); "
-            "task-execution context and progress belong in taskflow tasks / "
-            "project-notes. When a durable finding or decision emerges, PROPOSE "
-            "filing it to the wiki — do not write silently: the write_mode "
-            "explicit pre-apply confirmation still applies (ask before filing)."
+            "\n[wiki<->taskflow] This wiki belongs to the taskflow project. Its "
+            "articles are written for someone who has not followed the work, every "
+            "line still true when read later; what will stop being true as the work "
+            "moves on (what is next, what is still open, what is failing now) stays "
+            "in the project's tasks. The project's notes may cover the same "
+            "subjects; an article is filed only when the user chooses to."
         )
 
     # Filing marker (plan §3 B-1, §0 M-d/M-e). Effective ONLY when wiki-active —

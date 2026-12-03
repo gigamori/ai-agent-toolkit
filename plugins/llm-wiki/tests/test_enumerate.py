@@ -64,6 +64,17 @@ def test_qmd_dir_excluded(tmp_path, monkeypatch):
     assert ".qmd/index.yml" not in out["files"]
 
 
+@pytest.mark.parametrize("state_dir", [".llmwiki.toggle.d", ".llmwiki.offer.d"])
+def test_per_session_state_dirs_are_excluded(tmp_path, monkeypatch, state_dir):
+    monkeypatch.chdir(tmp_path)
+    _touch(tmp_path / "docs" / "keep.md")
+    _touch(tmp_path / state_dir / "sid-a.md")
+
+    out = drv.enumerate_files(str(tmp_path), "**/*.md")
+    assert out["files"] == ["docs/keep.md"], (
+        f"{state_dir} holds per-session hook state and must never be ingested")
+
+
 def test_directory_only_applies_text_allowlist(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     docs = tmp_path / "docs"

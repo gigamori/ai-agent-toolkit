@@ -474,6 +474,16 @@ writes to taskflow. If there's no active project — or that project has no `wik
 yet — llm-wiki quietly falls through to the workspace or current folder; it never
 creates a wiki on its own (that's `/wiki-init`).
 
+**A saved note prompts a one-line offer to file.** When the active project's wiki is on
+and Claude saves a note in that project's `project-notes/specs/` or
+`project-notes/investigations/` (a Write or Edit; `index.md` doesn't count), llm-wiki asks
+Claude to end its reply with a one-line mention of `/wiki-file`, so you can decide whether
+the conversation that produced the note should become a wiki article. The request is made
+once per note per session, only in your main conversation (not inside a subagent's work),
+and not after `wiki:off`. Nothing is saved until you run `/wiki-file` yourself, and llm-wiki still never
+writes to taskflow. In any scope, Claude may also mention `/wiki-file` after a turn that
+settles something worth keeping — filing is always your choice.
+
 Project roots come from `$TASKFLOW_PROJECT_ROOTS` (`;`-separated); if it's unset,
 llm-wiki looks under `_projects/` in your workspace.
 

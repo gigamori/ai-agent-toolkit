@@ -33,7 +33,7 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest ... # duckdb:   
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-view view --serve # markdown: ローカル HTML ビューア
 ```
 
-commands / skills / agents はこれらの entrypoint を呼ぶだけの薄い shim。2 つの hook（`UserPromptSubmit`、`PreToolUse`）は entrypoint を起動せず `llmwiki.core` を直接 import する。dep-free な読取経路（`bin/llmwiki`）は `duckdb` も `markdown` も巻き込まない。プラグインのロードに別途 `init` ステップは不要。2 つの hook はどちらもプラグインを有効化した時点で起動する。
+commands / skills / agents はこれらの entrypoint を呼ぶだけの薄い shim。3 つの hook（`UserPromptSubmit`、`PreToolUse`、`PostToolUse`）は entrypoint を起動せず `llmwiki.core` を直接 import する。dep-free な読取経路（`bin/llmwiki`）は `duckdb` も `markdown` も巻き込まない。プラグインのロードに別途 `init` ステップは不要。3 つの hook はすべてプラグインを有効化した時点で起動する。
 
 ## wiki の初期化
 
@@ -69,7 +69,7 @@ wiki はプラグインの `templates/` から初期化される：
 
 典型的なセッション：
 
-1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。**pj** scope で解決した場合は wiki↔taskflow の棲み分けガイド（恒久・横断知識 → wiki／タスク遂行文脈・進捗 → taskflow）と filing 提案規範も加わる。何も解決しなければ何も注入されない（下の「Read-path guard」は解決に依存しない）。
+1. **wiki に入る。** 解決は自動（上記「active な wiki の解決」参照）— wiki root へ `cd` するか、pj/workspace scope に任せるか、`--root <path>` を渡す。scope hook はそのターンに `wiki-active`、`active wiki:` 行、そして `[wiki:on]` の leading-line 指示（taskflow の `[pj:…]` と同様）を注入する。どの scope でも、filing は利用者が選ぶことだという文も加わる（`/wiki-file` は利用者だけが実行できるので、残す価値のあることが決まったターンは、その 1 行の言及で終えられる）。**pj** scope で解決した場合は `[wiki<->taskflow]` の棲み分けガイドも加わる（wiki の記事は作業を追っていない人のために書く／作業が進むと正しくなくなること — 次の作業、未完了、今の失敗 — はプロジェクトのタスクに置く／記事を filing するのは利用者が選んだときだけ）。このガイドは project-notes の役割を定義しない。pj scope ではさらに、別の `PostToolUse` hook が、プロジェクトの `project-notes/specs/` か `project-notes/investigations/` へのノート保存の後に `/wiki-file` の 1 行の提案を促す（「project note を保存した後の提案」参照）。何も解決しなければ何も注入されない（下の「Read-path guard」は解決に依存しない）。
 
    **セッション単位でトグル — `wiki:on` / `wiki:off`。** wiki が解決されている限り既定は on。プロンプトの任意の位置に `wiki:off` を含めると、現在のセッションだけ静かにできる：hook は `wiki-active` / filing の注入を抑止し、最小限の `[wiki:off]` 通知のみを注入する（Claude は返答の冒頭に `[wiki:off]` を出し、wiki に触れない）。`wiki:on` で戻す。状態は解決した wiki root 直下の per-session marker（`.llmwiki.toggle.d/<session_id>.off`、存在 = off）なので、**セッション内では sticky**、**新しいセッションは on** で始まる。プラグインに恒久的な off の設定は無い：`SCHEMA.md` の `activation_scope` キーは INERT で、hook を止めない。wiki が一切解決されない場合、`wiki:on|off` は無視される（何も注入しない — pj 未割当と同型）。
 
@@ -139,9 +139,11 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki-ingest ingest abort <wiki-root
 
 ### scope 検出
 
-有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、そして pj scope 限定で wiki↔taskflow の棲み分け／filing ガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外では、この hook はプロンプトに何も足さない）。注入されるコンテキストが、解決した wiki 用の正確な `search` コマンドを示し、query はそれで行われる。書込を伴う操作は明示的コマンドで、hook には依存しない。もう 1 つの hook、`PreToolUse` のガードが、wiki の中身への Grep と Bash / PowerShell の文字列検索を拒否する（「Read-path guard」参照）。ガードは wiki が解決することに依存しない。プラグインを有効にしたすべてのセッションで、Grep・Bash・PowerShell の呼び出しのたびに起動し、その呼び出しが `.llmwiki` マーカーのある wiki の中身を検索するのでない限り何も出さない。
+有効化は `UserPromptSubmit` hook（`hooks/wiki_marker_inject.py`）として実装され、この hook は `SCHEMA.md` の `activation_scope` / `read_grounding` キーを読まない（どちらも INERT）：毎ターン active wiki を multi-scope（prompt>pj>workspace>cwd>child、`wiki_root_resolver` 経由）で解決する。この時そのターンの `session_id` を渡すため、pj scope はこのセッション自身の state file**だけ**を読む — 他セッションの state への mtime-latest フォールバックは行わない（上記「active な wiki の解決」参照）。解決できれば `wiki-active` コンテキスト（解決した root と scope を含む。CWD が wiki root でなくても — 例えば VSCode 拡張 — wiki が可視になる）、`[wiki:on]` の leading-line 指示、filing は利用者が選ぶことだという文、そして pj scope 限定で wiki↔taskflow の棲み分けガイドを注入する。どの scope でも解決できなければ silent に exit し何も注入しない（wiki の外では、この hook はプロンプトに何も足さない）。注入されるコンテキストが、解決した wiki 用の正確な `search` コマンドを示し、query はそれで行われる。書込を伴う操作は明示的コマンドで、hook には依存しない。もう 1 つの hook、`PreToolUse` のガードが、wiki の中身への Grep と Bash / PowerShell の文字列検索を拒否する（「Read-path guard」参照）。ガードは wiki が解決することに依存しない。プラグインを有効にしたすべてのセッションで、Grep・Bash・PowerShell の呼び出しのたびに起動し、その呼び出しが `.llmwiki` マーカーのある wiki の中身を検索するのでない限り何も出さない。
 
-hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wiki:off` マーカーが per-session フラグを設定する（解決した wiki root 直下に `.llmwiki.lock` / `.cc-turn-ledger.jsonl` と並べて `.llmwiki.toggle.d/<session_id>.off`、存在 = off として保持。`llmwiki/core/wiki_toggle.py` が管理し、best-effort で放置セッションを mtime prune する）。off の間は `wiki-active` / filing ブロック全体を抑止し、最小限の `[wiki:off]` 通知のみ注入する。トグルは wiki が解決された時のみ効き（それ以外は何も注入しない）、セッション sticky で既定 on（新しいセッションは on で始まる）。トグルディレクトリは ingest から強制除外される（self-ingestion guard の `.llmwiki.toggle.d`）。`.llmwiki.txn.d` と同様。
+hook は `wiki:on|off` トグルも扱う：プロンプト中の `wiki:on`/`wiki:off` マーカーが per-session フラグを設定する（解決した wiki root 直下に `.llmwiki.lock` / `.cc-turn-ledger.jsonl` と並べて `.llmwiki.toggle.d/<session_id>.off`、存在 = off として保持。`llmwiki/core/wiki_toggle.py` が管理し、best-effort で放置セッションを mtime prune する）。off の間は `wiki-active` / filing ブロック全体を抑止し、最小限の `[wiki:off]` 通知のみ注入する。トグルは wiki が解決された時のみ効き（それ以外は何も注入しない）、セッション sticky で既定 on（新しいセッションは on で始まる）。トグルディレクトリは ingest から強制除外される（self-ingestion guard の `.llmwiki.toggle.d`）。`.llmwiki.txn.d` と同様で、提案の状態ディレクトリ `.llmwiki.offer.d`（下記）も同じく除外される。
+
+**project note を保存した後の提案。** 3 つ目の hook、`PostToolUse`（`hooks/wiki_note_offer.py`、matcher `Write|Edit`、判定は `llmwiki/core/note_offer.py`）は、Write / Edit のたびに起動し、次がすべて成り立つときだけ何かを出す：呼び出しが主スレッドのもの（サブエージェントの payload には `agent_id` があり、スキップする）／payload に `session_id` がある／ファイルが `project-notes/specs/<name>.md` か `project-notes/investigations/<name>.md`（`index.md` を除く。`\` と `/` は同じに扱う）／このセッションで wiki が **pj** scope で解決し、on である（`wiki:off` で止まる）／ノートがその wiki の隣の `project-notes/` の中にある／このセッションでそのノートをまだ促していない。成り立てば、`[wiki-offer]` の cue を加え、Claude に返答の最後で `/wiki-file` を 1 行で提案させる（ノートが記録する作業が直近の 1 往復より長いときは `--last=<N>` を添える）。何も書かない。`/wiki-file` を実行できるのは利用者だけ。促したノートは per-session で `<wiki root>/.llmwiki.offer.d/<session_id>` に記録される（1 行 1 ノート、`project-notes` からの相対パス、トグル状態と同じく 7 日で prune）。状態の扱いに失敗したら提案は出ず、ツール呼び出しにエラーは出ない。hook の登録は read guard と同じく `|| true` で終わる。
 
 ### ドキュメントの Ingest — `/wiki-ingest-docs <path-or-glob> [doc_type=...] [external=...]`
 
@@ -320,9 +322,10 @@ ingest のジャーナル checkpoint は毎回取得する（D14）：`write_mod
 plugins/llm-wiki/
   .claude-plugin/plugin.json   # manifest: name / description / version / author.name
   hooks/
-    hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py; PreToolUse (Grep|Bash|PowerShell) -> wiki_read_guard.py
+    hooks.json                 # UserPromptSubmit -> wiki_marker_inject.py; PreToolUse (Grep|Bash|PowerShell) -> wiki_read_guard.py; PostToolUse (Write|Edit) -> wiki_note_offer.py
     wiki_marker_inject.py      # active wiki を解決 -> "wiki-active" ＋ "active wiki:" 行 ＋ search コマンドを注入。dormant 時は silent
     wiki_read_guard.py         # wiki の中身への Grep / grep / rg / findstr / Select-String を拒否し search コマンドを示す。fail-open
+    wiki_note_offer.py         # specs/ か investigations/ に project note が保存された後（pj scope、主スレッド、ノートごとにセッションで 1 回）に /wiki-file の 1 行の提案を促す。fail-silent
   agents/
     wiki-ingest-extract.md     # Stage1 extract（tools: Read。書込ツールなし）
     wiki-ingest-apply.md       # Stage2 apply（page manifest を執筆・書込ツールなし）
@@ -342,7 +345,7 @@ plugins/llm-wiki/
     __init__.py                # version ＋ 公開 re-export
     cli.py                     # verb dispatch（branch-local lazy import で read-only profile を強制）
     core/                      # 単一権威・dep-free
-      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py read_guard.py catalog.py history.py   # wiki_toggle: per-session wiki:on|off 状態；read_guard: wiki の中身への Grep / Bash / PowerShell 検索を判定；catalog: begin が Stage 1 向けに書く既存ページの一覧；history: 更新が落とした日付つきの行を足し戻す
+      wiki_index.py marker.py config_resolver.py wiki_root_resolver.py wiki_log.py content_hash.py wiki_toggle.py note_offer.py read_guard.py catalog.py history.py   # wiki_toggle: per-session wiki:on|off 状態；note_offer: project note 保存後の /wiki-file 提案を判定し per-session の状態を持つ；read_guard: wiki の中身への Grep / Bash / PowerShell 検索を判定；catalog: begin が Stage 1 向けに書く既存ページの一覧；history: 更新が落とした日付つきの行を足し戻す
     write/                     # allowlist write ゲート ＋ promote
       write_tool.py transaction.py promote.py
     ingest/                    # duckdb

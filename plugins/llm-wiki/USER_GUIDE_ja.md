@@ -421,6 +421,16 @@ taskflow へは一切書き込みません。アクティブなプロジェク�
 フォルダへフォールバックします — 自分から wiki を作ることはありません（それは
 `/wiki-init` の役目）。
 
+**ノートを保存すると、filing の 1 行の提案が促されます。** アクティブなプロジェクトの wiki が on で、
+Claude がそのプロジェクトの `project-notes/specs/` か `project-notes/investigations/` に
+ノートを保存すると（Write または Edit。`index.md` は対象外）、llm-wiki は Claude に、返答の最後で
+`/wiki-file` を 1 行で提案するよう促します。そのノートを生んだ会話を wiki の記事にするかどうかを、
+あなたが決められます。促しはノートごとにセッションで 1 回、主会話でのみ出ます（サブ
+エージェントの作業の中では出ません）。`wiki:off` の後も出ません。`/wiki-file` を自分で
+実行するまで何も保存されず、llm-wiki が taskflow へ書き込むこともありません。どの scope でも、
+残す価値のあることが決まったターンの後に、Claude が `/wiki-file` に触れることがあります —
+filing は常にあなたが選びます。
+
 プロジェクトルートは `$TASKFLOW_PROJECT_ROOTS`（`;` 区切り）から取得します。未設定なら
 ワークスペースの `_projects/` 以下を探します。
 
