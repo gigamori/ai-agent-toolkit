@@ -1024,6 +1024,18 @@ def test_wiki_lint_step3_takes_the_temp_path_from_the_verb():
         "Step 3 must say a non-zero exit is not 'no violations'")
 
 
+def test_wiki_lint_step2_runs_the_agent_in_the_foreground():
+    _, body = _load_skill_md("wiki-lint")
+    m = re.search(r"^## Step 2 .*?(?=^## Step 3 )", body, re.DOTALL | re.MULTILINE)
+    assert m, "wiki-lint SKILL.md has no Step 2 section"
+    step = _flat(m.group(0))
+    assert "`run_in_background` false" in step, (
+        "Step 2 must run the Agent in the foreground so Step 3 stays in the turn that holds "
+        "the skill's allowed-tools")
+    assert "allowed-tools" in step, (
+        "Step 2 must give the reason: the grant does not reach a later turn")
+
+
 def test_wiki_lint_step4_reports_a_failed_floor_check():
     _, body = _load_skill_md("wiki-lint")
     m = re.search(r"^## Step 4 .*", body, re.DOTALL | re.MULTILINE)

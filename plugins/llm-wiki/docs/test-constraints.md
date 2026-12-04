@@ -158,9 +158,29 @@ rather than from the comment that carried it.
   `lint` call, both before the Agent call, were accepted with the same prefix. Observed
   2026-12-04 on 2.1.326 (sonnet, default permission mode, permissions not skipped) in one
   session, by reading the `permission_denied` and `permission_decision` events of its
-  stream-json log. What caused the rejection, whether any other `uv run *` call is also
-  rejected in that position, whether it recurs in a second run, and how an interactive
-  session or another model or version behaves are all unmeasured.
+  stream-json log.
+  Cause, read from source: in 2.1.326 a skill's `allowed-tools` is held as turn-scoped
+  `command` allow rules. At the start of every SDK or `-p` turn they are replaced by the
+  `allowedTools` of that turn's own input, and the turn a task notification starts carries
+  none, so the skill's rules are gone there; only a poll-event or empty-dispatch turn skips
+  the replacement. Read 2026-12-04 from the strings of the installed `claude.exe` 2.1.326 by
+  a byte search, nothing executed; the minified names are specific to that build and are
+  not recorded here, and the link from a turn's input to the replacement call is inferred
+  from matching field sets, not traced.
+  Recurrence, read from logs: among the main-session logs under `~/.claude/projects` of one
+  machine modified in the 10 days before 2026-12-04 (409 files), 6 default-permission-mode
+  sessions on 2.1.326 had a skill turn followed by a task-notification turn. All 13 Bash
+  decisions in those task-notification turns missed the skill's rule (`bashMiss:no-rule-match`),
+  although 16 commands of the same class were accepted from the skill's rule in the skill
+  turns. In the 2 `-p` sessions they were rejected, one of them a session of another skill
+  whose notification came from a background Bash task, not an Agent; in the 4 SDK-embedded
+  sessions they went to a host approval, and so did all 6 `Write` calls there. No
+  task-notification-turn decision accepted by a skill's rule was found in that scope.
+  Not established: interactive sessions, other versions, other models, and whether an
+  Agent call with `run_in_background` false keeps the next step in the skill's own turn
+  (it returns `completed`, per the entry above, so no notification turn should start;
+  that is an inference, no run was made). Any skill step that runs after a task
+  notification would meet the same loss; this is an inference too.
 
 ## Harness — Pi
 

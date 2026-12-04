@@ -62,7 +62,10 @@ Capture the verb's stdout **verbatim** as `$LINT_OUTPUT` (`missing-crossrefs:`,
 Invoke the Agent tool with `subagent_type: llm-wiki:wiki-lint` (the `llm-wiki:`
 namespace is REQUIRED — a bare `wiki-lint` can shadow-resolve to an incompatible
 user-level agent), passing the resolved
-`WIKI_ROOT` and the full `$LINT_OUTPUT` verbatim as its input. The subagent
+`WIKI_ROOT` and the full `$LINT_OUTPUT` verbatim as its input. Run it in the foreground
+(`run_in_background` false) and wait for its reply: a subagent left to finish in the
+background ends this turn, and Step 3 would then start in a later turn, where this
+skill's `allowed-tools` no longer apply. The subagent
 interprets the findings, isolates the transcript decision-floor candidates, and
 returns its "next questions" report containing a `---CANDIDATES---` block (a JSON
 array of `{"span": ..., "speaker": ...}` pairs between two `---CANDIDATES---`
