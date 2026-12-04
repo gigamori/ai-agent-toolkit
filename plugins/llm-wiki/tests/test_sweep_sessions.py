@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from llmwiki.ingest import ingest_driver as drv
+from llmwiki.ingest.ledger import LEDGER_NAME
 
 from sweep_support import (
     SID, install_session_fakes, item_of, make_wiki, nxt, play, residue,
@@ -375,3 +376,26 @@ def test_the_refile_question_comes_before_anything_is_locked(tmp_path, monkeypat
     rc, action, _ = start_sessions(capsys, root, "--no-focus", "--refile")
     assert action["action"] == "ask" and residue(root) == []
     assert not any((root / "raw").rglob("*.md"))
+
+
+def test_a_stage2_reply_that_drops_a_planned_page_leaves_that_sessions_turns_unrecorded(implicit, capsys):
+    root, calls = implicit
+    two_pages = lambda entry: stage1_reply(
+        item_of(entry), tier="wiki/derived",
+        pages=[f"wiki/derived/{item_of(entry)}-1.md", f"wiki/derived/{item_of(entry)}-2.md"])
+
+    def drops_one_page_of_aaa(entry):
+        pages = re.findall(r"^- (\S+)$", entry["prompt"], re.M)
+        return stage2_reply(pages[:1] if "sid-aaa" in pages[0] else pages)
+
+    rc, action = run(capsys, root, "--no-focus", stage1=two_pages, stage2=drops_one_page_of_aaa)
+    report = action["report"]
+    assert "2 total / 1 succeeded / 1 failed / 0 dedup-skipped" in report
+    assert any("REJECTED cluster_pageset" in line and "omits planned rel_path" in line
+               and "sid-aaa-2.md" in line for line in report)
+    ledger_text = (root / LEDGER_NAME).read_text(encoding="utf-8")
+    assert "h-sid-bbb" in ledger_text
+    assert "h-sid-aaa" not in ledger_text, (
+        "a rejected item records none of its turns as filed, so the next run offers them again")
+    assert not list((root / "wiki" / "derived").glob("sid-aaa-*.md"))
+    assert residue(root) == []

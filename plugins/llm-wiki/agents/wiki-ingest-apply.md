@@ -72,13 +72,17 @@ transaction centrally after the fan-out join. <!-- design: D23 -->
 
 ## Step 2 — Return the page manifest (final response text ONLY)
 
-Return the page manifest as a JSON array — one object per proposed page:
+Return the page manifest as a JSON array — one object for every `rel_path` of your
+cluster that has an `edits` entry in the blob, and no other:
 
 `[{"rel_path": ..., "content": ...}]`
 
 Your **final response text must be this JSON array and nothing else** — no prose,
-no code fences, no gate commentary mixed in. If there is no page to write, return
-`[]`.
+no code fences, no gate commentary mixed in. Never leave out a `rel_path` of your
+cluster that has an `edits` entry, and never author a page that has no `edits`
+entry: leave that one out — the engine then rejects the run and nothing is
+written, which is the intended outcome. Do not return `[]` for a cluster whose
+`rel_path`s have `edits` entries.
 
 Everything downstream is the orchestrator's: it runs the `apply-finish` verb over
 your manifest (where the write gates fire — `cross_namespace`, `budget`, `path`,

@@ -647,6 +647,16 @@ gate を迂回せず報告してください。直接 granular CLI を使う場�
 `finish fail --txn=<token>`（`begin` が出した `txn`）で取引を閉じます。受理する header の形は
 [ページのテンプレート](templates/wiki/README.md) にあります。
 
+**`REJECTED cluster_pageset` と「omits planned rel_path(s)」で止まった。**
+Stage 1 が計画したページを Stage 2 が全部は返さなかったため、エンジンは計画の一部だけを書くことを拒否します。
+その item 全体が rollback されます：ページは 1 枚も書かれず、どの turn も filed として記録されません。
+run が `raw/` に新しいコピーを書いていた場合はそのコピーが消えるので、文書も session の turn もまた取り込み対象になります。
+同じソースをもう一度取り込んでください。`--refile` の run が既存の `raw/` のコピーを使い直していた場合は、
+そのコピーは残り、通常の再実行ではその turn は提示されないので、`--refile` を付けてもう一度実行します。
+メッセージには返されなかった `rel_path` が出ます。同じ gate で「not in planned cluster」と出たときは、
+計画に無いページを Stage 2 が返したことを示します。直接 granular CLI を使う場合は、同じ検査を
+`finish success` が行い、rollback して exit 3 で止まり、「omits planned rel_path(s)」の後にページ名を出します。
+
 **`/wiki-file` が最後の往復しか保存しなかった。**
 それが既定の範囲です。直近 N 往復なら `--last=<N>`、まだ filing していない全部なら `--whole-session`（先に提案された
 ページを見せます）を渡してください。

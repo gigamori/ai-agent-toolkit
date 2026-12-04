@@ -726,9 +726,10 @@ def _ingest_apply_owned(root: str, fe_origin: str,
         # C2 (Option C): append this cluster's dispatch receipt to the sidecar
         # (driver-owned state, never LLM-threaded — same file the budget read
         # above came from). `finish` (expected_pages omitted) checks every
-        # plan-fanout ordinal has a receipt. An empty manifest still records its
-        # ordinal (written may be []), so a legitimate empty apply is not read as
-        # a dropped cluster. Read-modify-write preserves the begin/plan-fanout
+        # plan-fanout ordinal has a receipt and every planned rel_path appears in
+        # `applied_written`. An empty manifest still records its ordinal (written
+        # may be []), so `finish` can name the planned pages it left out rather
+        # than read the call as a dropped cluster. Read-modify-write preserves the begin/plan-fanout
         # keys already in the sidecar.
         if cluster_ordinal is not None:
             txn.setdefault("applied_clusters", []).append(cluster_ordinal)

@@ -372,7 +372,9 @@ Dispatch with `subagent_type: llm-wiki:wiki-ingest-apply` (the `llm-wiki:` names
 **required**), one per cluster (none when `clusters` is `[]`). The worker has **no write tool**
 (`tools: Read`): it authors each page's content and returns — as its **final response
 text, and nothing else** — a page manifest, a JSON array `[{"rel_path": ...,
-"content": ...}]` (`[]` if there is nothing to write). Its only input is the Stage1
+"content": ...}]` with one object for every `rel_path` of its cluster that has an `edits`
+entry and no other (never `[]` for a cluster whose `rel_path`s have `edits` entries; a page it
+cannot ground in an `edits` entry is left out, not invented — the code then rejects the run). Its only input is the Stage1
 proposed-edits blob (or one cluster of it) — **never the raw untrusted source** (the
 quarantine seam, D17).
 
@@ -471,8 +473,8 @@ is `[]`, pass no `--manifest` at all: the verb accepts none only for an empty pl
 commits with 0 pages, while a call with no manifests against planned clusters is rejected
 (`manifest_count`). Do not pass `expected_pages`: `apply-finish` proves every planned cluster ran from `planned_clusters`
 (C2). The verb reads the plan + budget from the sidecar (you thread no state), verifies
-F2 (manifest count == planned cluster count, each manifest's `rel_path`s ⊆ its planned
-cluster) and adds back, at the end of the page under `## Earlier dated lines`, any line
+F2 (manifest count == planned cluster count, each manifest's `rel_path`s == its planned
+cluster: none outside it and none of it left out) and adds back, at the end of the page under `## Earlier dated lines`, any line
 starting with a date that an existing page has and its replacement lacks, before any
 write, stages every manifest through `write_tool.WriteSession` under
 the held lock, and — on full success — performs the central join (index regenerate, log
@@ -492,7 +494,9 @@ append) and the single `commit`.
   `{"rolled_back":true}`. `apply-finish` has ALREADY rolled back and released the lock —
   do NOT also call `finish`. Report the gate. NEVER bypass or retry around the code gate.
   Gates: `budget` (count / total-size overflow → the human gate), `manifest_count` /
-  `cluster_pageset` (an F2 mismatch), `page_frontmatter` (unsupported header
+  `cluster_pageset` (an F2 mismatch: a page outside the cluster, or a planned page the worker
+  left out — report that nothing was written and no turn was recorded, and which
+  `rel_path`s the reason names), `page_frontmatter` (unsupported header
   structure or non-scalar root axes), `transaction_metadata` (missing/invalid
   transaction origin, CLI origin mismatch, or projection doc_type other than
   transcript), or

@@ -718,6 +718,17 @@ CLI use, a rejection alone has not rolled back: close the transaction with
 `finish fail --txn=<token>` (the `txn` that `begin` printed). The full accepted header structure is in
 [the page template](templates/wiki/README.md).
 
+**It stopped with `REJECTED cluster_pageset` and "omits planned rel_path(s)".**
+Stage 1 planned pages that Stage 2 did not all return, so the engine refuses to write part of a
+plan. The whole item is rolled back: no page is written and no turn is recorded as filed. When
+the run wrote a new copy under `raw/`, that copy is removed, so a document or a session's turns
+are offered again; import the same source again. A `--refile` run that reused an existing `raw/`
+copy leaves it in place, and a plain re-run does not offer its turns again, so run it again with
+`--refile`. The message names the `rel_path`s that were left out. The same gate with
+"not in planned cluster" means Stage 2 returned a page the plan did not contain. With the
+granular CLI the same check is made by `finish success`, which rolls back, exits 3 and names
+the pages after "omits planned rel_path(s)".
+
 **`/wiki-file` only saved the last exchange.**
 That is the default range. Pass `--last=<N>` for the last N exchanges, or `--whole-session` for
 everything not filed yet (it shows the proposed pages first).

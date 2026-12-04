@@ -1507,10 +1507,11 @@ def _finish_owned(root: Path, outcome: str, txn: str,
                 #    ordinal = index in `planned_clusters`) MUST carry an
                 #    ingest-apply receipt in `applied_clusters`. A missing ordinal
                 #    is a whole cluster that was never dispatched -> rollback. A
-                #    cluster whose apply committed an empty manifest still has a
-                #    receipt (present, empty written), so a legitimately empty
-                #    manifest is NOT a false positive. No plan-fanout (dedup / no
-                #    clusters) -> planned empty -> no check (current-equivalent).
+                #    cluster is never planned empty, so an apply that left a
+                #    planned rel_path out of `applied_written` (a partial or empty
+                #    manifest) is a dropped page -> rollback. No plan-fanout
+                #    (dedup / no clusters) -> planned empty -> no check
+                #    (current-equivalent).
                 if expected_pages is not None:
                     missing = [p for p in expected_pages
                                if not (root / Path(p)).exists()]
@@ -1527,6 +1528,17 @@ def _finish_owned(root: Path, outcome: str, txn: str,
                             "cluster(s) never dispatched (no ingest-apply "
                             f"receipt): ordinals {missing_clusters} "
                             f"(planned {len(planned)}, applied {sorted(applied)})")
+                    written = {w.replace("\\", "/")
+                               for w in state.get("applied_written") or []}
+                    omitted = {
+                        i: [p for p in cluster
+                            if p.replace("\\", "/") not in written]
+                        for i, cluster in enumerate(planned)}
+                    omitted = {i: ps for i, ps in omitted.items() if ps}
+                    if omitted:
+                        raise DriverOpError(
+                            "ingest-apply omits planned rel_path(s) "
+                            f"(none written for them): {omitted}")
                 # central index/log regenerate + append (inside the single tx).
                 # Journal index.md/log.md AND the turn ledger before the central
                 # writers mutate them (raw + pages were already journaled by

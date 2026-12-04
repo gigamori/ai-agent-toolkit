@@ -587,7 +587,11 @@ class _Sweep:
             "of your cluster - only the pages of your own cluster, nothing else "
             "under the wiki root. Author each page from the blob's edits entries "
             "whose rel_path is in your cluster. Reply with the manifest JSON "
-            "array only, restricted to your cluster's rel_paths.",
+            "array only: one object for every rel_path of your cluster that has "
+            "an edits entry, and no other rel_path. Never leave out a rel_path "
+            "of your cluster that has an edits entry and never author a page "
+            "that has no edits entry - leave that one out; the engine then "
+            "rejects the run and writes nothing.",
         ])
 
     def _dispatch_stage2(self) -> tuple:

@@ -12,6 +12,7 @@ from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import cc_log_project
 from llmwiki.write import transaction as tx
 from llmwiki.core import config_resolver
+from llmwiki.ingest.ledger import LEDGER_NAME
 
 
 _SCHEMA = """---
@@ -1123,7 +1124,7 @@ def test_c2_cluster_drop_finish_rolls_back(tmp_path, monkeypatch):
     assert not (tmp_path / "wiki" / "a.md").exists()
 
 
-def test_c2_empty_manifest_cluster_is_not_false_positive(tmp_path, monkeypatch):
+def test_c2_empty_manifest_for_a_planned_page_rolls_back_finish(tmp_path, monkeypatch):
     _init_wiki(tmp_path)
     src = tmp_path / "input.txt"
     src.write_text("c2 empty manifest", encoding="utf-8")
@@ -1137,13 +1138,48 @@ def test_c2_empty_manifest_cluster_is_not_false_positive(tmp_path, monkeypatch):
     sidecar = json.loads((tmp_path / drv.SIDECAR_NAME).read_text(encoding="utf-8"))
     assert sidecar["applied_clusters"] == [0]
     assert sidecar["applied_written"] == [], (
-        "a cluster that legitimately wrote nothing still recorded its receipt, so "
-        "the dispatch check does not read it as a dropped cluster"
+        "the empty apply still recorded its receipt, so the failure below comes "
+        "from the page check and not from the dispatch check"
     )
 
+    with pytest.raises(drv.DriverOpError, match=r"omits planned rel_path.*wiki/a\.md"):
+        drv.finish(str(tmp_path), "success", txn=txn_of(str(tmp_path)))
+    raws = [p for p in (tmp_path / "raw").glob("*") if p.is_file()]
+    unmet = [label for label, holds in (
+        ("the raw snapshot written by begin is removed", raws == []),
+        ("no sidecar is left", not (tmp_path / drv.SIDECAR_NAME).exists()),
+        ("no lock is left", not (tmp_path / tx.LOCK_NAME).exists()),
+        ("no journal is left", not (tmp_path / tx.JOURNAL_DIR).exists()),
+        ("no ledger is written", not (tmp_path / LEDGER_NAME).exists()),
+    ) if not holds]
+    assert not unmet, f"finish must roll back an empty apply for a planned page; unmet: {unmet}"
+
+
+def test_c2_partial_manifest_rolls_back_finish_and_the_full_set_commits(tmp_path, monkeypatch):
+    _init_wiki(tmp_path)
+    src = tmp_path / "input.txt"
+    src.write_text("c2 partial manifest", encoding="utf-8")
+    pages = [{"rel_path": "wiki/a.md", "content": "# A"},
+             {"rel_path": "wiki/b.md", "content": "# B"}]
+
+    drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k="10")
+    out = drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md", "wiki/b.md"]), txn=txn_of(str(tmp_path)))
+    assert out["clusters"] == [["wiki/a.md", "wiki/b.md"]]
+    assert _apply_cluster(monkeypatch, tmp_path, "fe_b", 0, pages[:1]) == 0
+    with pytest.raises(drv.DriverOpError, match=r"omits planned rel_path.*wiki/b\.md"):
+        drv.finish(str(tmp_path), "success", txn=txn_of(str(tmp_path)))
+    assert not (tmp_path / "wiki" / "a.md").exists(), (
+        "the page the partial apply wrote is rolled back with the rest")
+    assert not (tmp_path / drv.SIDECAR_NAME).exists()
+
+    src2 = tmp_path / "input2.txt"
+    src2.write_text("c2 full manifest", encoding="utf-8")
+    drv.begin(str(tmp_path), str(src2), kind="fe_b", apply_fanout_k="10")
+    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/a.md", "wiki/b.md"]), txn=txn_of(str(tmp_path)))
+    assert _apply_cluster(monkeypatch, tmp_path, "fe_b", 0, pages) == 0
     res = drv.finish(str(tmp_path), "success", txn=txn_of(str(tmp_path)))
     assert res == {"committed": True}
-    assert not (tmp_path / drv.SIDECAR_NAME).exists()
+    assert (tmp_path / "wiki" / "b.md").is_file()
 
 
 def test_c2_explicit_expected_pages_backward_compat(tmp_path):

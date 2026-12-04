@@ -8,6 +8,7 @@ from txn_support import txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import apply_finish as af
 from llmwiki.ingest import cc_log_project
+from llmwiki.ingest import ledger
 from llmwiki.write import transaction as tx
 
 
@@ -736,3 +737,69 @@ def test_apply_finish_reports_carried_lines_in_cluster_order_not_path_order(
     )
     assert not unmet, (
         f"carried lines follow the manifest order across clusters; unmet: {unmet}")
+
+
+_OMISSION_CASES = [
+    ([{"rel_path": "wiki/a.md", "content": "# A"}], ["wiki/b.md"]),
+    ([], ["wiki/a.md", "wiki/b.md"]),
+]
+
+
+@pytest.mark.parametrize("entries,omitted", _OMISSION_CASES, ids=["subset", "empty"])
+def test_apply_finish_rejects_a_manifest_that_omits_a_planned_page(
+        tmp_path, entries, omitted):
+    _init_wiki(tmp_path)
+    clusters = _begin_and_plan(tmp_path, ["wiki/a.md", "wiki/b.md"], k="10")
+    assert clusters == [["wiki/a.md", "wiki/b.md"]]
+    log_before = (tmp_path / "log.md").read_text(encoding="utf-8")
+    m0 = _manifest_file(tmp_path, "omit.json", entries)
+
+    with pytest.raises(af.ApplyFinishRejected) as ei:
+        af.apply_finish(str(tmp_path), "fe_b", [m0], txn=txn_of(str(tmp_path)))
+
+    raws = [p for p in (tmp_path / "raw").glob("*") if p.is_file()]
+    unmet = _unmet(
+        ("the rejection names the cluster_pageset gate",
+         ei.value.gate == "cluster_pageset"),
+        ("the reason says the manifest omits planned pages",
+         "omits planned rel_path" in ei.value.reason),
+        ("the reason lists every omitted page",
+         all(p in ei.value.reason for p in omitted)),
+        ("no page is written", not (tmp_path / "wiki" / "a.md").exists()),
+        ("the raw snapshot written by begin is removed", raws == []),
+        ("no sidecar is left", not (tmp_path / drv.SIDECAR_NAME).exists()),
+        ("no lock is left", not (tmp_path / tx.LOCK_NAME).exists()),
+        ("no journal is left", not (tmp_path / tx.JOURNAL_DIR).exists()),
+        ("no ledger is written", not (tmp_path / ledger.LEDGER_NAME).exists()),
+        ("the log is untouched",
+         (tmp_path / "log.md").read_text(encoding="utf-8") == log_before),
+    )
+    assert not unmet, (
+        f"a manifest that omits a planned page must be rejected; unmet: {unmet}")
+
+
+def test_apply_finish_rejects_an_omission_in_a_later_cluster_before_any_write(
+        tmp_path, capsys):
+    _init_wiki(tmp_path)
+    clusters = _begin_and_plan(tmp_path, ["wiki/a.md", "wiki/b.md"], k="1")
+    assert clusters == [["wiki/a.md"], ["wiki/b.md"]]
+    m0 = _manifest_file(tmp_path, "c0.json",
+                        [{"rel_path": "wiki/a.md", "content": "# A"}])
+    m1 = _manifest_file(tmp_path, "c1.json", [])
+
+    rc, captured = _run_cli(
+        [str(tmp_path), "fe_b", "--manifest", m0, "--manifest", m1], capsys)
+
+    unmet = _unmet(
+        ("the run exits 1", rc == 1),
+        ("the rejection names cluster 1",
+         "REJECTED cluster_pageset manifest[1] omits planned rel_path(s) of "
+         "cluster 1: ['wiki/b.md']" in captured.err),
+        ("stdout reports the rollback",
+         captured.out.strip() == json.dumps({"rolled_back": True})),
+        ("the earlier cluster's page is not written",
+         not (tmp_path / "wiki" / "a.md").exists()),
+        ("no sidecar is left", not (tmp_path / drv.SIDECAR_NAME).exists()),
+    )
+    assert not unmet, (
+        f"an omission in cluster 1 must reject the whole run; unmet: {unmet}")

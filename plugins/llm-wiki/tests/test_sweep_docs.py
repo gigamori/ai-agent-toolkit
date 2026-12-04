@@ -621,3 +621,25 @@ def test_a_dropped_dated_line_is_carried_back_not_rejected_and_reported(env, cap
     page = (root / "wiki" / "a.md").read_text(encoding="utf-8")
     assert "## Earlier dated lines" in page and "- 2026-01-02: an earlier event" in page
     assert not any("REJECTED" in line for line in action["report"])
+
+
+def test_a_stage2_reply_that_drops_a_planned_page_fails_the_item_and_the_rerun_writes_everything(env, capsys):
+    root, base = env
+    two_pages = lambda entry: stage1_reply(item_of(entry), pages=["wiki/x1.md", "wiki/x2.md"])
+    drops_x2 = lambda entry: stage2_reply(["wiki/x1.md"])
+
+    rc, action, _ = start_docs(capsys, root, "docs/a.md")
+    rc, action = play(capsys, root, rc, action, stage1=two_pages, stage2=drops_x2)
+    assert any(line.startswith("file 1/1 docs/a.md: failed - REJECTED cluster_pageset")
+               and "omits planned rel_path" in line and "wiki/x2.md" in line
+               for line in action["report"])
+    assert not (root / "wiki" / "x1.md").exists()
+    assert not (root / "wiki" / "x2.md").exists()
+    assert residue(root) == []
+
+    rc, action, _ = start_docs(capsys, root, "docs/a.md")
+    rc, action = play(capsys, root, rc, action, stage1=two_pages, stage2=default_stage2)
+    assert any(line.startswith("file 1/1 docs/a.md: 2 page(s) written")
+               for line in action["report"]), (
+        "the rejected run left no raw behind, so the same document is ingested again")
+    assert (root / "wiki" / "x1.md").is_file() and (root / "wiki" / "x2.md").is_file()

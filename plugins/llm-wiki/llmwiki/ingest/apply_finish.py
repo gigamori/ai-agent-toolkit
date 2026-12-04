@@ -36,8 +36,10 @@ Contract (spec E3 / F1):
     With planned clusters it is a `manifest_count` REJECT; with no plan at all
     (`plan-fanout` not run) it is the pre-flight DriverError.
   - F2 pre-apply checks (BEFORE any write): (i) `len(--manifest)` ==
-    `len(planned_clusters)`; (ii) each manifest[ordinal]'s rel_path set ⊆
-    `planned_clusters[ordinal]`. A mismatch -> internal finish FAIL (rollback).
+    `len(planned_clusters)`; (ii) each manifest[ordinal]'s rel_path set ==
+    `planned_clusters[ordinal]` (a rel_path outside the cluster, or a planned one
+    the manifest leaves out, is a `cluster_pageset` REJECT). A mismatch ->
+    internal finish FAIL (rollback).
   - F2 (iii), BEFORE any write and after the F1 front-matter transform: for EVERY
     origin, a line that starts with a date in an existing page a manifest
     overwrites, and that the new content lacks, is added at the end of the new
@@ -180,10 +182,10 @@ def _apply_finish_owned(root: Path, fe_origin: str, manifest_paths: "list[str]",
             f"--manifest count {len(manifest_paths)} != planned clusters "
             f"{len(planned)}")
 
-    # Load + F2 (ii): each manifest[ordinal]'s rel_path set ⊆ planned[ordinal].
+    # Load + F2 (ii): each manifest[ordinal]'s rel_path set == planned[ordinal].
     # (Compare on POSIX-normalized paths — write_tool normalizes `\` to `/` and
-    # the planned set is authored as POSIX rel_paths.) Any load / subset failure
-    # is a fail (rollback) BEFORE applying.
+    # the planned set is authored as POSIX rel_paths.) Any load / set-equality
+    # failure is a fail (rollback) BEFORE applying.
     manifests: list[list] = []
     for ordinal, mpath in enumerate(manifest_paths):
         try:
@@ -200,6 +202,13 @@ def _apply_finish_owned(root: Path, fe_origin: str, manifest_paths: "list[str]",
                 "cluster_pageset",
                 f"manifest[{ordinal}] rel_path(s) not in planned cluster "
                 f"{ordinal}: {sorted(extra)}")
+        missing = planned_rels - manifest_rels
+        if missing:
+            ingest_driver.finish(str(root), "fail", txn=txn)
+            raise ApplyFinishRejected(
+                "cluster_pageset",
+                f"manifest[{ordinal}] omits planned rel_path(s) of cluster "
+                f"{ordinal}: {sorted(missing)}")
         manifests.append(entries)
 
     try:
