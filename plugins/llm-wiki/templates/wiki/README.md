@@ -68,7 +68,9 @@ Compound `apply-finish` checks every candidate before the first page write and
 rolls back the whole transaction on either gate (exit 1, `rolled_back: true`).
 Granular `ingest-apply` rejects without writes or a receipt for that call (exit 1)
 but leaves the transaction open: its orchestrator must call `finish fail` to
-restore any earlier cluster, raw and ledger writes.
+restore any earlier cluster, raw and ledger writes. A call that carries a cluster
+ordinal is also rejected, with gate `cluster_pageset`, when it has a page outside
+that planned cluster.
 
 `source_ref` (the source-side origin, D12 — the relative `raw_path` plus an
 optional `external_locator` url/permalink) is **not** a required frontmatter

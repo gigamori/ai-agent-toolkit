@@ -708,6 +708,19 @@ def _ingest_apply_owned(root: str, fe_origin: str,
             manifest = prepare_page_manifest(json.loads(sys.stdin.read()), axes)
         except PagePreparationRejected as exc:
             raise WriteRejected(exc.reason, exc.gate) from exc
+        # A cluster ordinal names the planned cluster this call belongs to: a
+        # page outside that cluster is rejected before any write or receipt, the
+        # same gate `apply-finish` uses. Without an ordinal, or without a plan or
+        # a cluster at that ordinal, there is nothing to compare with.
+        planned = txn.get("planned_clusters")
+        if (cluster_ordinal is not None and planned is not None
+                and 0 <= cluster_ordinal < len(planned)):
+            planned_rels = {p.replace("\\", "/") for p in planned[cluster_ordinal]}
+            extra = {e["rel_path"].replace("\\", "/") for e in manifest} - planned_rels
+            if extra:
+                raise WriteRejected(
+                    f"rel_path(s) not in planned cluster {cluster_ordinal}: "
+                    f"{sorted(extra)}", "cluster_pageset")
         sess = WriteSession(root, max_count=int(txn["max_count"]),
                             max_bytes=int(txn["max_bytes"]), origin=ws_origin,
                             preserve_newlines=axes is not None)

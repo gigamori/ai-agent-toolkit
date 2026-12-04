@@ -726,8 +726,11 @@ are offered again; import the same source again. A `--refile` run that reused an
 copy leaves it in place, and a plain re-run does not offer its turns again, so run it again with
 `--refile`. The message names the `rel_path`s that were left out. The same gate with
 "not in planned cluster" means Stage 2 returned a page the plan did not contain. With the
-granular CLI the same check is made by `finish success`, which rolls back, exits 3 and names
-the pages after "omits planned rel_path(s)".
+granular CLI a left-out page is caught by `finish success`, which rolls back, exits 3 and names
+the pages after "omits planned rel_path(s)". A page the plan did not contain is refused by
+`ingest-apply` itself when the call carries its cluster ordinal: it exits 1 with
+`REJECTED cluster_pageset` and "not in planned cluster", writes nothing and records no receipt,
+and leaves the transaction open for `finish fail`.
 
 **`/wiki-file` only saved the last exchange.**
 That is the default range. Pass `--last=<N>` for the last N exchanges, or `--whole-session` for

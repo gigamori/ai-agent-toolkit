@@ -390,6 +390,34 @@ def test_real_granular_cli_rejects_without_receipt_or_rollback(tmp_path, monkeyp
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
+def test_granular_rejects_a_page_outside_its_planned_cluster_without_write_or_receipt(tmp_path, monkeypatch):
+    root = tmp_path / "wiki-root"
+    before = _open(root, monkeypatch)
+    extra = "wiki/derived/extra.md"
+    entries = [{"rel_path": _REL, "content": "new\n"}, {"rel_path": extra, "content": "x\n"}]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(entries)))
+    with pytest.raises(WriteRejected) as exc:
+        cli._ingest_apply([str(root), "fe_b_prime", "0", f"--txn={txn_of(root)}"])
+    assert exc.value.gate == "cluster_pageset", "a page outside the planned cluster must fail the cluster_pageset gate"
+    assert extra in exc.value.reason and _REL not in exc.value.reason
+    assert "applied_clusters" not in drv._read_sidecar(root), "a rejected call must leave no receipt"
+    assert not (root / extra).exists()
+    assert (root / _REL).read_bytes() == b"---\r\ntitle: old\r\n---\r\nold\r\n", "the planned page must stay unwritten too"
+    assert drv.finish(str(root), "fail", txn=txn_of(str(root))) == {"rolled_back": True}
+    assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
+
+
+def test_granular_without_an_ordinal_is_not_compared_with_the_plan(tmp_path, monkeypatch):
+    root = tmp_path / "wiki-root"
+    _open(root, monkeypatch)
+    extra = "wiki/derived/extra.md"
+    entries = [{"rel_path": _REL, "content": "new\n"}, {"rel_path": extra, "content": "x\n"}]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(entries)))
+    assert cli._ingest_apply([str(root), "fe_b_prime", f"--txn={txn_of(root)}"]) == 0
+    assert (root / extra).exists(), "a call without a cluster ordinal has no planned cluster to compare with"
+    drv.finish(str(root), "fail", txn=txn_of(str(root)))
+
+
 def test_projection_cross_cluster_budget_carries_normalized_bytes(tmp_path, monkeypatch):
     root = tmp_path / "wiki-root"
     before = _open(root, monkeypatch, rels=[_REL, "wiki/derived/z.md"])

@@ -654,8 +654,11 @@ run が `raw/` に新しいコピーを書いていた場合はそのコピー�
 同じソースをもう一度取り込んでください。`--refile` の run が既存の `raw/` のコピーを使い直していた場合は、
 そのコピーは残り、通常の再実行ではその turn は提示されないので、`--refile` を付けてもう一度実行します。
 メッセージには返されなかった `rel_path` が出ます。同じ gate で「not in planned cluster」と出たときは、
-計画に無いページを Stage 2 が返したことを示します。直接 granular CLI を使う場合は、同じ検査を
-`finish success` が行い、rollback して exit 3 で止まり、「omits planned rel_path(s)」の後にページ名を出します。
+計画に無いページを Stage 2 が返したことを示します。直接 granular CLI を使う場合、返されなかったページは
+`finish success` が見つけ、rollback して exit 3 で止まり、「omits planned rel_path(s)」の後にページ名を出します。
+計画に無いページは、呼び出しが cluster の ordinal を持っていれば `ingest-apply` 自身が断ります。
+`REJECTED cluster_pageset` と「not in planned cluster」を出して exit 1 で止まり、何も書かず、受領も記録せず、
+transaction は `finish fail` のために開いたままにします。
 
 **`/wiki-file` が最後の往復しか保存しなかった。**
 それが既定の範囲です。直近 N 往復なら `--last=<N>`、まだ filing していない全部なら `--whole-session`（先に提案された
