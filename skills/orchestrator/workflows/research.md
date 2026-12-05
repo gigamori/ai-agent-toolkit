@@ -8,7 +8,7 @@ Evidence-led research for answering a bounded question for a stated audience.
 
 The input document supplies the question, audience, scope, time range, authorized source classes, requested deliverables, acceptable uncertainty, and the absolute path the report is written to. This workflow may refine the research plan inside those bounds, but it must not silently change them.
 
-The input todolist must already contain the steps to run and, for each step, the earlier steps whose deliverables it needs (see Artifact flow). Optional steps are not inserted automatically.
+The input todolist must already contain the steps to run and, for each step, the earlier steps whose deliverables it needs (see Artifact flow). Optional steps are not inserted automatically. A follow-up run asked for work, with no step list in any of its inputs, drafts that todolist from this sequence (see Drafting a follow-up run's todolist).
 
 ## Recommended step sequence
 
@@ -41,6 +41,18 @@ A first round runs `method`, `gather`, `validate`, `reason`, `draft` and `challe
 The orchestrator warns when a todolist omits a recommended row. A warning naming only rows that the two paragraphs above leave out is expected.
 
 An unresolved question may remain explicitly labeled as unknown rather than trigger unbounded search.
+
+## Drafting a follow-up run's todolist
+
+Only while this workflow is active, the orchestrator drafts the todolist of a follow-up run from the sequence above. It reads no deliverable to do so, which sets these limits:
+
+- The draft follows the rounds above, not the table row by row: the first-round rows the earlier run did not cover, or a second round. A row the earlier run covered is left out; the warning for omitted rows may name it, as expected.
+- Every step carries `(workflow-step: ID)`, names its step id in its text, and receives the input document the earlier run took and this workflow file (or the step's policy artifact) by absolute path, as Policy delivery requires. The earlier run's deliverables reach a step by absolute path.
+- `scout` with `refine-plan` is drafted only when the follow-up input says terminology or the entity set is too unclear to plan against; the orchestrator cannot read that in the `method` plan. `revise` with `recheck` is drafted, as the first-round paragraph says.
+- `gap-fill` names its gaps in its own text (see Gap-fill), and the orchestrator cannot take them from the `reason` deliverable. A second round is drafted only when the follow-up input names the gaps; otherwise it is not drafted and the orchestrator asks for a todolist.
+- A drafted step permits external retrieval only when the follow-up input explicitly does.
+
+The user approves the step table before anything is delegated.
 
 ## Artifact flow
 
@@ -341,4 +353,4 @@ Do not ask:
 - a drafting turn to find new evidence;
 - a review turn to search for unread material or repair the artifact being reviewed.
 
-Feedback received after delivery is new input. Identify the affected question, claim, scope or evidence requirement and author a new research or revision round. This workflow does not run a post-delivery feedback loop automatically.
+Feedback received after delivery is new input. Identify the affected question, claim, scope or evidence requirement and author a new research or revision round. This workflow does not run a post-delivery feedback loop automatically. A follow-up run is asked for by the user and approved before it delegates, so it is not that loop; it identifies no affected question, claim or evidence requirement itself, so feedback that needs one reaches it as a todolist someone else wrote.

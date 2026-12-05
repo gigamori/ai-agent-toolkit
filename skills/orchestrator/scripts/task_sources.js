@@ -16,6 +16,8 @@ const invalid = (message) => { throw new UsageError(message); };
 const refuse = (message) => { throw new Refusal(message); };
 const nonempty = (value) => typeof value === "string" && value.trim() !== "";
 const modes = new Set(["auto-plan", "auto-survey", "auto-execute"]);
+const INTERACTIVE_MODES = new Set(["ask", "discuss", "brainstorm", "organize", "explain"]);
+const interactive = (mode) => INTERACTIVE_MODES.has(mode);
 
 function items(rows, withSource) {
   if (!Array.isArray(rows)) fail("expected item rows");
@@ -202,7 +204,13 @@ function checkRows(rows) {
     if (!isObject(row)) invalid(`${label} must be an object`);
     checkFields(row, ROW_FIELDS, label);
     if (!nonempty(row.mode)) invalid(`${label} needs a non-empty mode string`);
-    if (!Array.isArray(row.turns) || row.turns.length === 0) invalid(`${label} needs a non-empty turns array`);
+    if (interactive(row.mode)) {
+      if (!Array.isArray(row.turns) || row.turns.length > 0) {
+        invalid(`${label} is the interactive mode ${row.mode}: its turns must be an empty array`);
+      }
+    } else if (!Array.isArray(row.turns) || row.turns.length === 0) {
+      invalid(`${label} needs a non-empty turns array`);
+    }
     for (const key of row.turns) {
       if (!nonempty(key)) invalid(`${label} has an empty or non-string turn key`);
       if (owner.has(key)) {
@@ -275,7 +283,7 @@ function initialTable(inputFile) {
   };
 }
 
-module.exports = { derive };
+module.exports = { derive, interactive };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {

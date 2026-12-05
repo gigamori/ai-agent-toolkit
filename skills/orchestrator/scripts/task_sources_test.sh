@@ -639,4 +639,48 @@ test('a model tail can carry thinking only from a unique unchanged item', () => 
   assert.throws(() => derive({ ...modelTail, next: [item] }), /unchanged, unique/);
   assert.throws(() => derive({ ...input, next: [item, { ...item, item: 3 }] }), /unchanged, unique/);
 });
+
+const interactiveModes = ['ask', 'discuss', 'brainstorm', 'organize', 'explain'];
+const autonomousModes = ['survey', 'plan', 'execute', 'debug', 'review-process', 'review-dev', 'review-doc', 'auto-survey', 'auto-plan', 'auto-execute'];
+
+test('an interactive item is a row with an empty turns array beside rows that keep their turns', () => {
+  const staged = stage(lf('# Plan', '1. survey it', '2. discuss the options', '3. build it'), {
+    heading: 1, rows: [{ mode: 'survey', turns: ['01'] }, { mode: 'discuss', turns: [] }, { mode: 'execute', turns: ['02', '03'] }],
+  });
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.deepEqual(t.items.map((row) => [row.item, row.mode, row.turns]), [[1, 'survey', ['01']], [2, 'discuss', []], [3, 'execute', ['02', '03']]]);
+  assert.deepEqual(Object.keys(t.items[1]), ['item', 'text', 'mode', 'turns', 'source', 'evidence']);
+  assert.deepEqual([t.items[1].text, t.items[1].source, t.items[1].evidence], ['discuss the options', 'user', { approvalRef: 'ap1' }]);
+});
+
+test('a source table of interactive items only is accepted', () => {
+  const staged = stage(lf('# Plan', '1. ask about it', '2. explain it'), { heading: 1, rows: [{ mode: 'ask', turns: [] }, { mode: 'explain', turns: [] }] });
+  assert.deepEqual(ok(execute(staged.dir, staged.payload)).items.map((row) => row.turns), [[], []]);
+});
+
+for (const mode of interactiveModes) {
+  test(`the interactive mode ${mode} takes an empty turns array`, () => {
+    const t = ok(drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode, turns: [] }] }));
+    assert.deepEqual(t.items[0].turns, []);
+  });
+  test(`rejects the interactive mode ${mode} with a turn key`, () => {
+    reject(drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode, turns: ['01'] }] }), new RegExp(`item 1 is the interactive mode ${mode}: its turns must be an empty array`));
+  });
+  test(`rejects the interactive mode ${mode} without a turns array`, () => {
+    reject(drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode }] }), /is the interactive mode .*: its turns must be an empty array/);
+  });
+}
+
+for (const mode of autonomousModes) {
+  test(`rejects the autonomous mode ${mode} with an empty turns array`, () => {
+    reject(drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode, turns: [] }] }), /item 1 needs a non-empty turns array/);
+  });
+}
+
+test('a turn key still counts as owned when an interactive row sits between its two owners', () => {
+  const staged = stage(lf('# Plan', '1. a', '2. discuss', '3. b'), {
+    heading: 1, rows: [{ mode: 'execute', turns: ['01'] }, { mode: 'discuss', turns: [] }, { mode: 'execute', turns: ['01'] }],
+  });
+  reject(execute(staged.dir, staged.payload), /turn key 01 appears under items 1 and 3/);
+});
 NODE

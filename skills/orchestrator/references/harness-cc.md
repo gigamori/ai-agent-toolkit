@@ -8,7 +8,8 @@ primitives `SKILL.md`'s `## Execution` refers to — **P1 delegation** and
 
 The only pre-delegation question is whether the native route exists: the
 `Agent` tool (general-purpose subagent) is listed in this session. If it is
-not, the run is `blocked` before delegating, naming that absence. No
+not, the run is `blocked` before delegating, naming that absence. A follow-up
+run (`SKILL.md`, Follow-up runs) checks this again for itself. No
 permission state is read: Claude Code publishes none, and none is needed.
 Claude Code publishes no environment child-agent model setting either, so the
 skill default's resolution records `observed_state: absent`.
@@ -34,16 +35,27 @@ A runtime thinking request on a turn is `blocked` at planning, before
 approval: `Claude Code's Agent call publishes no per-call thinking`. Do not
 drop the request. Ignore `Pi thinking` cells on this harness; for work without
 a runtime thinking request record `undisclosed` as before. The same rule
-applies when preparing a restart judge, before `issue`.
+applies when preparing a restart judge, before `issue`. A model request of the
+launch prompt that ends in `:<level>`, the level a token of the thinking
+vocabulary (a `--model` slot or free text; Delegation contract §2.1), carries
+a runtime thinking request and is `blocked` here by this rule; a slot without
+such a suffix is a model request only.
 
 ## P1 — Delegation
 
-- One turn = one general-purpose subagent call, run in the background. Generate
+- One turn = one general-purpose subagent call, run in the background. The
+  call's `subagent_type` is `general-purpose`, as the generator outputs it;
+  `dispatch-check` compares it with the turn's `dispatch_plan.agent` (absent
+  means `general-purpose`) and refuses a difference. The call has no
+  `agentScope`, so a `dispatch_plan` that records one is refused. Generate
   its complete argument object using `references/turn-assembly.md`, save it,
   run `dispatch-check` on the saved file (Execution step 2), and pass it
   unchanged, with the approved selection's binding as the call's `model` — the exact concrete
   value the plan approved, at the granularity Claude Code publishes (a model
-  reference name, never a tier, never a claimed physical id). The launch
+  reference name, never a tier, never a claimed physical id). A `--model` slot
+  or free-text request is resolved to such a name like any runtime request; a
+  name only another harness resolves is not translated, and a request this
+  host cannot resolve is `blocked` before approval. The launch
   entry re-checks native availability and the approved resolution before the
   first model request; the Delegation contract's host-result table classifies
   what happened before any subagent started. The `turn` record is in

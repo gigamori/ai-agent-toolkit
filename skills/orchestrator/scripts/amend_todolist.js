@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { randomUUID } = require("crypto");
 const { Refusal, UsageError, absolutePath, samePath, sha256Of } = require("./gate_util");
-const { derive } = require("./task_sources");
+const { derive, interactive } = require("./task_sources");
 
 function requireFact(ok, message, Failure = Refusal) {
   if (!ok) throw new Failure(`amend-todolist: ${message}`);
@@ -107,6 +107,7 @@ function apply(flags, api) {
       && typeof turn.key === "string" && !requested.has(turn.key)
       && byItem.has(turn.item) && turn.item >= lastItem,
     "invalid, duplicate or out-of-order replacement turn");
+    requireShape(!interactive(byItem.get(turn.item).mode), `item ${turn.item} is interactive and runs no turn`);
     requireShape(!auto(turn.mode) || turn.mode === byItem.get(turn.item).mode, "auto mode differs from its source item");
     requireShape(Array.isArray(turn.inputs), "replacement turn inputs must be an array");
     requested.add(turn.key);
@@ -214,7 +215,7 @@ function apply(flags, api) {
     requireFact(owners === 1, `superseded turn ${key} belongs to more than one item`);
   }
   const unexecuted = new Set(supersedes);
-  const remaining = prior.items.filter(row => row.turns.some(key => unexecuted.has(key)))
+  const remaining = prior.items.filter(row => row.turns.length === 0 || row.turns.some(key => unexecuted.has(key)))
     .map(({ item, text }) => ({ item, text }));
   const items = tailItems(tail);
   requireFact(input.items.length === items.length && input.items.every((row, i) => row.item === items[i].item),
@@ -234,7 +235,7 @@ function apply(flags, api) {
       rebinds: null, budget_refs: { recovery_owner: turn.key, decision_owner: turn.key, restart_owner: turn.key },
       amendment_ref: input.key, amendment_item: String(item) };
   });
-  requireFact(covered.size === items.length, "replacement turns omit a tail item");
+  requireFact(input.items.every(row => interactive(row.mode) || covered.has(row.item)), "replacement turns omit a tail item");
   requireFact(input.approved_items === undefined || humanApproved,
     "explicitly approved items need the human approval of this tail");
   let derived;

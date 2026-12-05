@@ -11,6 +11,7 @@ pass=0
 cat > "$tmp/mk.js" <<'EOF'
 "use strict";
 const fs = require("fs");
+const path = require("path");
 
 const ZERO = "0".repeat(64);
 
@@ -561,6 +562,7 @@ const scenarios = {
       "call-pi-nested.json": { ...pi, nested: true },
       "call-pi-timeout-text.json": { ...pi, timeout: "1800" },
       "call-pi-scope.json": { ...pi, agentScope: "project" },
+      "call-pi-other-agent.json": { ...pi, agent: "reviewer" },
       "call-pi-bad-scope.json": { ...pi, agentScope: "global" },
       "call-cc-type.json": { ...cc, subagent_type: "Explore" },
       "call-cc-foreground.json": { ...cc, run_in_background: false },
@@ -866,10 +868,17 @@ const scenarios = {
     let source = "02a-review-dev-tail.md";
     const texts = ["write the generator 日本語",
       variant === "literal-escape" ? "make a fresh fixture; run local-review\\n" : "make a fresh fixture"];
+    const fixture = texts[1];
     const items = [{ item: 1, mode: turns[0].mode }, { item: 2, mode: turns[1].mode }];
+    if (variant.startsWith("interactive")) {
+      texts.splice(1, 0, "discuss the options");
+      items.splice(1, 0, { item: 2, mode: "discuss" });
+      items[2].item = 3;
+      turns[1].item = variant === "interactive-turn" ? 2 : 3;
+    }
     const prefix = built.ledger.slice(0, built.ledger.indexOf(candidate));
     let parent = "02a", boundary = candidate.after_turn;
-    const tail = `1. ${texts[0]}\r\n2. ${texts[1]}\r\n`;
+    const tail = texts.map((text, i) => `${i + 1}. ${text}\r\n`).join("");
     const hash = require("node:crypto").createHash("sha256").update(tail).digest("hex");
     const ap = built.evidence.approvals.find(r => r.key === "da2");
     ap.event_ref = `decision turn 02a: tail sha256 ${hash}`;
@@ -889,8 +898,11 @@ const scenarios = {
     const oldItems = [
       { item: 1, text: "survey the module layout", mode: oldMode("01"), turns: ["01"] },
       { item: 2, text: "implement the fix", mode: oldMode("02"), turns: ["02"] },
-      { item: 3, text: texts[1], mode: oldMode("03"), turns: ["03"] },
+      { item: 3, text: fixture, mode: oldMode("03"), turns: ["03"] },
     ].map(row => ({ ...row, source: "user", evidence: { approvalRef: "ap1" } }));
+    if (variant === "interactive-prior") {
+      oldItems.push({ item: 4, text: "discuss the options", mode: "discuss", turns: [], source: "user", evidence: { approvalRef: "ap1" } });
+    }
     const priorTable = { plan: "r0", items: oldItems,
       source: { kind: "document", file: "todolist.md", heading_line: 0, sha256: "d".repeat(64) } };
     if (variant === "observed-input") oldItems[1].text = texts[0];
@@ -1125,6 +1137,16 @@ const scenarios = {
     if (variant === "stale-table") table = { plan: "r0", source, items: main };
     if (variant === "all-done") {
       table = { plan: "r1", source, items: rows([["write the generator 日本語", ["04"]], ["make a fresh fixture", ["05"]]]) };
+    }
+    if (variant === "interactive") {
+      table.items = rows([["survey the module layout", ["01"]], ["discuss the options", []], ["review it again", ["07"]]]);
+      table.items[1].mode = "discuss";
+      expected = "1. discuss the options\n2. review it again\n";
+    }
+    if (variant === "only-interactive") {
+      table.items = rows([["discuss the options", []], ["explain the result", []]]);
+      for (const item of table.items) item.mode = "explain";
+      expected = "1. discuss the options\n2. explain the result\n";
     }
     const planFile = amended ? "r1" : "r0";
     if (variant !== "no-table") fs.writeFileSync(`${planFile}-task-sources.json`, JSON.stringify(table));
@@ -1429,6 +1451,182 @@ const scenarios = {
     for (const r of built.ledger) if (r.record === "turn") delete r.role;
     emit(built);
   },
+  "dispatch-agents"() {
+    const built = buildBase();
+    findTurn(built.ledger, "02").dispatch_plan.agent = "reviewer";
+    const scoped = findTurn(built.ledger, "03").dispatch_plan;
+    scoped.agent = "reviewer";
+    scoped.agent_scope = "user";
+    emit(built);
+    const pi = piCall("host-ref-x");
+    const cc = ccCall("sonnet");
+    const files = {
+      "pi-reviewer-user.json": { ...pi, agent: "reviewer", agentScope: "user" },
+      "pi-reviewer.json": { ...pi, agent: "reviewer" },
+      "pi-reviewer-both.json": { ...pi, agent: "reviewer", agentScope: "both" },
+      "pi-default-user.json": { ...pi, agentScope: "user" },
+      "cc-reviewer.json": { ...cc, subagent_type: "reviewer" },
+    };
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(name, JSON.stringify(body));
+  },
+  "agent-records"() {
+    const variant = process.argv[3];
+    const built = buildBase();
+    const plan = findTurn(built.ledger, "02").dispatch_plan;
+    const delegation = findRecord(built, "delegation", "id", "d2");
+    if (variant === "match") { plan.agent = "reviewer"; delegation.agent = "reviewer"; }
+    if (variant === "pi-scope") { plan.agent = "reviewer"; plan.agent_scope = "project"; delegation.agent = "reviewer"; }
+    if (variant === "legacy-default") delegation.agent = "general-purpose";
+    if (variant === "mismatch") { plan.agent = "reviewer"; delegation.agent = "general-purpose"; }
+    if (variant === "delegation-omits") plan.agent = "reviewer";
+    if (variant === "delegation-other") delegation.agent = "reviewer";
+    if (variant === "bad-plan-agent") plan.agent = "";
+    if (variant === "bad-scope") plan.agent_scope = "global";
+    if (variant === "bad-delegation-agent") delegation.agent = "";
+    emit(built);
+  },
+  "plan-table"() {
+    const variant = process.argv[3] || "default";
+    const here = process.cwd().split(path.sep).join("/");
+    for (const name of ["r0-table.md", "next-steps.json", "expected.md"]) fs.rmSync(name, { force: true });
+    fs.rmSync("prior", { recursive: true, force: true });
+    const built = buildBase();
+    const turn = (key) => findTurn(built.ledger, key);
+    built.ledger[1].contingency_policy_ref = null;
+    const row = (item, text, mode, turns) => ({ item, text, mode, turns, source: "user", evidence: { approvalRef: "ap1" } });
+    const sourceFile = `${here}/todolist.md`;
+    let source = { kind: "document", file: sourceFile, heading_line: 0, sha256: "d".repeat(64) };
+    let items = [
+      row(1, "survey the module layout\n  continued line", "survey", ["01"]),
+      row(2, "discuss the options (model: haiku)", "discuss", []),
+      row(3, "implement the fix | with a pipe", "execute", ["02"]),
+      row(4, "review the change", "review-dev", ["03"]),
+    ];
+    const dash = "\u2014";
+    const arrow = "\u2190";
+    const cellsOf = (key, step) => ({
+      "01": ["01", step, `survey / ${dash}`, "general-purpose (skill)", "basic (step-model)",
+        `sonnet [harness-ref] ${arrow} "run every step with sonnet" (runtime, launch prompt: whole run)`,
+        "host-inherited", "native-subagent / 1800s", "none (default)", "1"],
+      "02": ["02", step, `execute / ${dash}`, "general-purpose (skill)", dash,
+        `sonnet [harness-ref] ${arrow} "(default profile)" (skill, input doc step 2)`,
+        "undisclosed", "native-subagent / 1800s", "none (default)", "2"],
+      "03": ["03", step, `review-dev / ${dash}`, "general-purpose (skill)", "pro (inferred-effort)",
+        `${dash} [effort-bound: pro] ${arrow} "(default profile)" (skill, input doc step 3)`,
+        "undisclosed", "native-subagent / 1800s", "none (default)", "3"],
+    }[key]);
+    const interactiveRow = ["\u2014", "2: discuss the options (model: haiku)", "discuss / not run", ...Array(7).fill(dash)];
+    let rows = [cellsOf("01", "1: survey the module layout"), interactiveRow,
+      cellsOf("02", "3: implement the fix \\| with a pipe"), cellsOf("03", "4: review the change")];
+    const prose = ["# Run index", "", "- run dir: example"];
+    let origin = `document ${sourceFile} (heading line 0)`;
+    let contingency = "none";
+    let ignored = "none";
+    let eol = "\n";
+    let approvals = [];
+    const pj = () => {
+      prose.push("taskflow-pj: proj; plan: r0; index: /p/index.md; rules: absent; turns: 01=session,02=invocation",
+        "taskflow-pj: none; plan: r0; turns: 03=default", "groups: r0; 01; 02,03");
+      rows[0][8] = "proj (session)";
+      rows[2][8] = "proj (invocation)";
+      rows[3][9] = "2";
+    };
+    if (variant === "pj" || variant === "crlf") pj();
+    if (variant === "crlf") eol = "\r\n";
+    if (variant === "split") {
+      items = [row(1, "survey the module layout", "survey", ["01", "02"]), items[1], row(3, "review the change", "review-dev", ["03"])];
+      rows = [cellsOf("01", "1: survey the module layout"), cellsOf("02", "1: survey the module layout"), interactiveRow,
+        cellsOf("03", "3: review the change")];
+    }
+    if (variant === "agents") {
+      turn("02").dispatch_plan.agent = "reviewer";
+      turn("02").dispatch_plan.agent_scope = "user";
+      turn("03").dispatch_plan.agent = "reviewer2";
+      rows[2][3] = "reviewer [user]";
+      rows[3][3] = "reviewer2";
+    }
+    if (variant === "thinking") {
+      turn("01").selection.thinking = { state: "fixed", value: "high", source: "runtime", request: "think high" };
+      rows[0][6] = `fixed high (runtime) ${arrow} "think high"`;
+    }
+    if (variant.startsWith("next-steps")) {
+      const file = `${here}/task.md`;
+      source = { kind: "taskflow-next-steps", file, heading_line: null, sha256: "f".repeat(64) };
+      const prior = variant === "next-steps-prior" ? ["/r/a", "/r/b"] : [];
+      if (variant !== "next-steps-missing") {
+        fs.writeFileSync("next-steps.json", JSON.stringify({ name: "proj", task: file, linked_at: "2026-12-05T10:00:00+09:00",
+          sha256: variant === "next-steps-other-sha" ? "0".repeat(64) : "f".repeat(64), items: ["a"], prior_runs: prior }));
+      }
+      origin = `taskflow-next-steps ${file} (linked_at 2026-12-05T10:00:00+09:00; prior_runs: ${prior.length ? prior.join(", ") : "none"})`;
+    }
+    if (variant === "ignored" || variant === "ignored-other-file") {
+      fs.mkdirSync("prior");
+      fs.writeFileSync("prior/index.md", "# prior\n\n```jsonl\n" + [{ record: "contract", version: "mo-delegation-v2" },
+        { record: "attempt", turn: "01", attempt: 1, delegation_id: "d1", reported_status: "ok", effective_status: "ok", file: "plan-out.md" },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
+      source.file = `${here}/prior/${variant === "ignored" ? "plan-out.md" : "other.md"}`;
+      origin = `document ${source.file} (heading line 0)`;
+      prose.push(`- continues: ${here}/prior`);
+      items[0].text = "survey the module layout (model: haiku) (thinking: high)";
+      items[2].text = "auto-execute: implement the fix | with a pipe";
+      rows[2][1] = "3: auto-execute: implement the fix \\| with a pipe";
+      rows[0][1] = "1: survey the module layout (model: haiku) (thinking: high)";
+      if (variant === "ignored") ignored = "item 1: (model: haiku), (thinking: high); item 2: (model: haiku); item 3: mode auto-execute";
+    }
+    if (variant === "contingency") {
+      built.ledger[1].contingency_policy_ref = "cp1";
+      approvals = [{ record: "contingency", key: "cp1", allowed_kinds: ["recovery-debug", "decision-turn"], origin_turn: "01",
+        mode_policy: "m", effort_policy: "e", model_binding: "b", scope: "s", tool_constraints: "t", caps: "2 recovery cycles per turn" }];
+      contingency = "allows recovery-debug, decision-turn; caps: 2 recovery cycles per turn";
+    }
+    if (variant === "contingency-missing") built.ledger[1].contingency_policy_ref = "cp9";
+    if (variant === "contingency-no-file") built.ledger[1].contingency_policy_ref = "cp1";
+    if (variant === "two-plans") {
+      built.ledger.splice(2, 0, { record: "plan", id: "r1", replaces: "r0", after_turn: "01", approval_ref: "ap2", contingency_policy_ref: null });
+    }
+    if (variant === "item-without-turn") items[2].turns = [];
+    if (variant === "interactive-with-turn") items[1].turns = ["02"];
+    if (variant === "interactive-with-turn") items[2].turns = [];
+    if (variant === "turn-without-item") items.pop();
+    if (variant === "unknown-turn") items[3].turns = ["09"];
+    if (variant === "turn-twice") items[3].turns = ["03", "01"];
+    const proseOnly = {
+      "pj-missing": ["taskflow-pj: proj; plan: r0; index: /p/index.md; rules: absent; turns: 01=session,02=session"],
+      "pj-twice": ["taskflow-pj: proj; plan: r0; index: /p/index.md; rules: absent; turns: 01=session,02=session,03=session", "taskflow-pj: none; plan: r0; turns: 03=default"],
+      "pj-unknown": ["taskflow-pj: proj; plan: r0; index: /p/index.md; rules: absent; turns: 01=session,02=session,03=session,09=session"],
+      "pj-malformed": ["taskflow-pj: proj; plan: r0"],
+      "groups-missing": ["groups: r0; 01; 02"],
+      "groups-twice": ["groups: r0; 01,02; 02,03"],
+      "groups-two-lines": ["groups: r0; 01; 02; 03", "groups: r0; 03; 02; 01"],
+      "groups-malformed": ["groups: r0; 01; x2; 03"],
+      "groups-unknown": ["groups: r0; 01; 02; 03; 09"],
+    };
+    if (proseOnly[variant]) prose.push(...proseOnly[variant]);
+    const records = stamp(built.ledger.filter((r) => ["contract", "plan", "turn"].includes(r.record)));
+    const find = (key) => records.find((r) => r.record === "turn" && r.key === key);
+    if (variant === "missing-deadline") delete find("02").deadline;
+    if (variant === "missing-effort-source") delete find("02").effort_source;
+    if (variant === "missing-selection") delete find("02").selection.scope_ref;
+    if (variant === "missing-thinking-state") find("02").selection.thinking = {};
+    if (variant === "no-route") find("02").dispatch_plan = { args: { model: "sonnet" } };
+    if (variant === "bad-deadline") find("02").deadline = 0;
+    const table = { plan: variant === "foreign-table" ? "r9" : "r0", source, items };
+    if (variant === "table-no-items") table.items = [];
+    const index = prose.join("\n") + "\n\n```jsonl\n" + records.map((r) => JSON.stringify(r)).join("\n") + "\n```\n";
+    fs.writeFileSync("index.md", index.replace(/\n/g, eol));
+    if (variant !== "no-table") fs.writeFileSync("r0-task-sources.json", JSON.stringify(table));
+    else fs.rmSync("r0-task-sources.json", { force: true });
+    if (variant === "contingency-no-file") fs.rmSync("approvals.jsonl", { force: true });
+    else writeJsonl("approvals.jsonl", approvals);
+    if (variant === "table-exists") fs.writeFileSync("r0-table.md", "other content\n");
+    const lines = [
+      "| # | Step | Mode / Role | Agent | Effort | Model | Thinking | Route / Deadline | Project | Group |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ...rows.map((cells) => `| ${cells.join(" | ")} |`), "",
+      `Source: ${origin}`, `Contingency: ${contingency}`, "Agents: none", `Ignored metadata: ${ignored}`,
+    ];
+    fs.writeFileSync("expected.md", lines.join("\n") + "\n");
+  },
   "md-v2-index"() {
     const built = buildBase();
     emit(built);
@@ -1546,6 +1744,25 @@ expect_usage() {
   pass=$((pass + 1))
 }
 
+expect_table() {
+  local label=$1; shift
+  local status
+  set +e
+    (cd "$tmp" && node "$script" "$@" > out.txt 2> err.txt)
+    status=$?
+  set -e
+  if [[ $status -ne 0 ]]; then
+    printf 'FAIL %s: expected a table, got exit %s: %s\n' "$label" "$status" "$(cat "$tmp/err.txt")" >&2
+    exit 1
+  fi
+  if ! cmp -s "$tmp/out.txt" "$tmp/expected.md" || ! cmp -s "$tmp/r0-table.md" "$tmp/expected.md"; then
+    printf 'FAIL %s: the table differs from the expected one\n' "$label" >&2
+    diff "$tmp/expected.md" "$tmp/out.txt" >&2 || true
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
 with_calls() {
   local helper=$1 label=$2 expected=$3 turn=$4; shift 4
   "$helper" "$label: Pi call" "$expected" dispatch-check --file ledger.jsonl --turn "$turn" --call pi.json "$@"
@@ -1599,7 +1816,9 @@ build "dispatch-blocked"
 with_calls expect_refused "dispatch-check refuses a blocked turn" "is blocked; no re-dispatch" 03 "${EV[@]}"
 
 build "dispatch-calls"
-expect_ok "a Pi call with an agent scope passes" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-scope.json "${EV[@]}"
+expect_violation "a Pi call with an agent scope the plan did not approve is rejected" "dispatch agentScope differs from the approved one (project vs omitted)" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-scope.json "${EV[@]}"
+expect_violation "a Pi call naming an agent the legacy plan never approved is rejected" "dispatch agent differs from the approved one (reviewer vs general-purpose)" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-other-agent.json "${EV[@]}"
+expect_violation "a Claude Code call naming another agent type is rejected" "dispatch agent differs from the approved one (Explore vs general-purpose)" dispatch-check --file ledger.jsonl --turn 02 --call call-cc-type.json --deadline 1800 "${EV[@]}"
 expect_usage "dispatch-check needs a turn key" "--turn is required" dispatch-check --file ledger.jsonl --call pi.json "${EV[@]}"
 expect_usage "dispatch-check rejects a malformed turn key" "invalid turn key: 3" dispatch-check --file ledger.jsonl --turn 3 --call pi.json "${EV[@]}"
 expect_usage "dispatch-check needs a call file" "--call is required" dispatch-check --file ledger.jsonl --turn 03 "${EV[@]}"
@@ -1618,10 +1837,75 @@ call-pi-no-timeout.json|missing timeout|a Pi call without a timeout
 call-pi-nested.json|field values do not match|a Pi call that allows nesting
 call-pi-timeout-text.json|field values do not match|a Pi call whose timeout is text
 call-pi-bad-scope.json|field values do not match|a Pi call with an unknown agent scope
-call-cc-type.json|field values do not match|a Claude Code call with another subagent type
 call-cc-foreground.json|field values do not match|a Claude Code call in the foreground
 call-cc-model-number.json|field values do not match|a Claude Code call whose model is not text
 CASES
+
+build "dispatch-agents"
+expect_ok "a Pi call carrying the approved agent and scope passes" dispatch-check --file ledger.jsonl --turn 03 --call pi-reviewer-user.json "${EV[@]}"
+expect_violation "a Pi call omitting the approved agentScope is rejected" "dispatch agentScope differs from the approved one (omitted vs user)" dispatch-check --file ledger.jsonl --turn 03 --call pi-reviewer.json "${EV[@]}"
+expect_violation "a Pi call with another agentScope is rejected" "dispatch agentScope differs from the approved one (both vs user)" dispatch-check --file ledger.jsonl --turn 03 --call pi-reviewer-both.json "${EV[@]}"
+expect_violation "a Pi call with the default agent against an approved agent is rejected" "dispatch agent differs from the approved one (general-purpose vs reviewer)" dispatch-check --file ledger.jsonl --turn 03 --call pi-default-user.json "${EV[@]}"
+expect_ok "a Pi call carrying the approved agent and no scope passes" dispatch-check --file ledger.jsonl --turn 02 --call pi-reviewer.json "${EV[@]}"
+expect_violation "a Pi call adding a scope the plan did not approve is rejected" "dispatch agentScope differs from the approved one (user vs omitted)" dispatch-check --file ledger.jsonl --turn 02 --call pi-reviewer-user.json "${EV[@]}"
+expect_ok "a Claude Code call naming the approved agent type passes" dispatch-check --file ledger.jsonl --turn 02 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+expect_violation "a Claude Code call naming the default type against an approved agent is rejected" "dispatch agent differs from the approved one (general-purpose vs reviewer)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+expect_violation "a Claude Code call against a plan that approved an agentScope is rejected" "a Claude Code call carries no agentScope; the plan approved user" dispatch-check --file ledger.jsonl --turn 03 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+
+for variant in match pi-scope legacy-default; do
+  build agent-records "$variant"
+  expect_ok "$variant: validate accepts the recorded agent fields" validate --file ledger.jsonl "${EV[@]}"
+  expect_ok "$variant: audit accepts the recorded agent fields" audit --file ledger.jsonl "${EV[@]}"
+done
+while IFS='|' read -r variant operation reason; do
+  build agent-records "$variant"
+  expect_violation "agent-records $variant is rejected" "$reason" "$operation" --file ledger.jsonl "${EV[@]}"
+done <<'CASES'
+mismatch|audit|delegation agent differs from the approved dispatch_plan agent (general-purpose vs reviewer)
+delegation-omits|audit|delegation agent differs from the approved dispatch_plan agent (general-purpose vs reviewer)
+delegation-other|audit|delegation agent differs from the approved dispatch_plan agent (reviewer vs general-purpose)
+bad-plan-agent|validate|dispatch_plan.agent must be an agent name
+bad-scope|validate|dispatch_plan.agent_scope not in user|project|both
+bad-delegation-agent|validate|delegation.agent must be an agent name
+CASES
+
+mutant_dir="$tmp/mutant"
+mkdir -p "$mutant_dir"
+for name in delegation_plan gate_util amend_todolist task_sources taskflow_pj; do
+  cp "$root/scripts/$name.js" "$mutant_dir/$name.js"
+done
+real_script=$script
+while IFS='|' read -r label original replacement call scoped reason; do
+  cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+  (cd "$tmp" && node -e '
+    const fs = require("fs");
+    const [file, original, replacement] = process.argv.slice(1);
+    const source = fs.readFileSync(file, "utf8");
+    if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+    fs.writeFileSync(file, source.replace(original, replacement));
+  ' "$mutant_dir/delegation_plan.js" "$original" "$replacement")
+  build dispatch-agents
+  script="$mutant_dir/delegation_plan.js"
+  expect_ok "control: a dispatch-check without the $label comparison passes $call" dispatch-check --file ledger.jsonl --turn 03 --call "$call" "${EV[@]}"
+  script=$real_script
+  expect_violation "the revised dispatch-check rejects $call" "$reason" dispatch-check --file ledger.jsonl --turn 03 --call "$call" "${EV[@]}"
+done <<'CASES'
+agent|checker.check(call.agent === approvedAgent,|checker.check(true,|pi-default-user.json||dispatch agent differs from the approved one (general-purpose vs reviewer)
+agentScope|checker.check(call.agentScope === plan.agent_scope,|checker.check(true,|pi-reviewer-both.json||dispatch agentScope differs from the approved one (both vs user)
+CASES
+build "dispatch-calls"
+cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+(cd "$tmp" && node -e '
+  const fs = require("fs");
+  const file = process.argv[1];
+  const source = fs.readFileSync(file, "utf8");
+  const original = "checker.check(call.agent === approvedAgent,";
+  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+  fs.writeFileSync(file, source.replace(original, "checker.check(true,"));
+' "$mutant_dir/delegation_plan.js")
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: a dispatch-check without the agent comparison passes a Pi call naming another agent than the legacy plan's" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-other-agent.json "${EV[@]}"
+script=$real_script
 
 build "v1-ledger"
 expect_refused "v1 ledger is refused" "not a mo-delegation-v2 ledger" validate --file ledger.jsonl "${EV[@]}"
@@ -1773,6 +2057,29 @@ for variant in model human complete retain split observed-input human-continue m
   (cd "$tmp" && node -e 'require("node:fs").unlinkSync("r1-task-sources.json")')
 done
 
+for variant in interactive interactive-prior; do
+  rm -f "$tmp/r1-task-sources.json"
+  build amend-command "$variant"
+  expect_ok "$variant writes audited replacement records" amend-todolist --file index.md --input proposal.json "${EV[@]}"
+  expect_ok "$variant published ledger audits" audit --file index.md "${EV[@]}"
+  (cd "$tmp" && node -e '
+    const fs = require("node:fs"), assert = require("node:assert/strict");
+    const variant = process.argv[1];
+    const table = JSON.parse(fs.readFileSync("r1-task-sources.json", "utf8"));
+    assert.deepEqual(table.items.map(row => [row.item, row.text, row.turns]),
+      [[1, "write the generator 日本語", ["04"]], [2, "discuss the options", []], [3, "make a fresh fixture", ["05"]]]);
+    assert.equal(table.items[1].mode, "discuss");
+    assert.deepEqual([table.items[1].source, table.items[1].evidence],
+      variant === "interactive-prior" ? ["user", { plan: "r0", item: 4 }] : ["model", { approvalRef: "da2" }]);
+    assert.deepEqual([table.items[2].source, table.items[2].evidence], ["user", { plan: "r0", item: 3 }]);
+    const published = fs.readFileSync("index.md", "utf8");
+    const turns = published.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line))
+      .filter(record => record.record === "turn" && record.plan === "r1");
+    assert.deepEqual(turns.map(turn => [turn.step, turn.amendment_item]), [[1, "1"], [3, "3"]]);
+  ' "$variant")
+  expect_refused "$variant cannot be applied twice" "stale or duplicate amendment" amend-todolist --file index.md --input proposal.json "${EV[@]}"
+done
+
 rm -f "$tmp/r1-task-sources.json"
 build amend-command deadline-missing
 expect_usage "an amendment request whose replacement turn lacks a deadline is a usage error" "replacement turn" amend-todolist --file index.md --input proposal.json "${EV[@]}"
@@ -1852,6 +2159,7 @@ approved-unknown-item|invalid explicitly approved items
 tail-outside-run|tail source must be in the run directory
 request-step|turns[].step is derived by the helper (the item number); remove it from the request
 request-step-item|turns[].step is derived by the helper (the item number); remove it from the request
+interactive-turn|item 2 is interactive and runs no turn
 CASES
 
 rm -f "$tmp/r1-task-sources.json"
@@ -2256,6 +2564,16 @@ build remaining-steps done-files
 expect_out "remaining-steps names every done deliverable of a partly done item" "03a-remaining.md items=2" remaining-steps --file index.md --key 03a
 (cd "$tmp" && cmp expected.md 03a-remaining.md)
 
+clean_remaining
+build remaining-steps interactive
+expect_out "remaining-steps lists an interactive item without turns as unexecuted beside a done item" "03a-remaining.md items=2" remaining-steps --file index.md --key 03a
+(cd "$tmp" && cmp expected.md 03a-remaining.md)
+
+clean_remaining
+build remaining-steps only-interactive
+expect_out "remaining-steps lists a table of interactive items only" "03a-remaining.md items=2" remaining-steps --file index.md --key 03a
+(cd "$tmp" && cmp expected.md 03a-remaining.md)
+
 while IFS='|' read -r variant reason; do
   clean_remaining
   build remaining-steps "$variant"
@@ -2273,6 +2591,65 @@ unknown-turn|not a planned turn of plan r0
 stale-table|does not name plan r1
 all-done|no remaining step
 CASES
+
+for variant in default pj split agents thinking crlf next-steps next-steps-prior ignored ignored-other-file contingency; do
+  build plan-table "$variant"
+  expect_table "plan-table draws the $variant plan before any approval record exists" plan-table --file index.md
+  expect_table "plan-table draws the $variant plan again with the same bytes" plan-table --file index.md
+done
+
+build plan-table default
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && sed 's/| none (default) | 1 |/| none (default) | 9 |/' expected.md > altered.md)
+if cmp -s "$tmp/r0-table.md" "$tmp/altered.md" || ! cmp -s "$tmp/r0-table.md" "$tmp/expected.md"; then
+  printf 'FAIL control: the table comparison did not tell a changed cell from the drawn table\n' >&2
+  exit 1
+fi
+pass=$((pass + 1))
+
+while IFS='|' read -r variant reason; do
+  build plan-table "$variant"
+  expect_refused "plan-table refuses $variant" "$reason" plan-table --file index.md
+  if [[ $variant != table-exists && -e "$tmp/r0-table.md" ]]; then
+    printf 'FAIL %s: a refused plan-table wrote its file\n' "$variant" >&2
+    exit 1
+  fi
+done <<'CASES'
+missing-deadline|turn 02 misses deadline
+missing-effort-source|turn 02 misses effort_source
+missing-selection|turn 02 selection misses scope_ref
+missing-thinking-state|turn 02 selection.thinking has no state
+no-route|turn 02 dispatch_plan has no route
+bad-deadline|turn 02 deadline is not a number of seconds
+item-without-turn|item 3 is neither an interactive item nor listed by any turn
+interactive-with-turn|item 2 is the interactive mode discuss but lists turns
+turn-without-item|planned turn 03 belongs to no item
+unknown-turn|lists turn 09, which is not a planned turn of plan r0
+turn-twice|turn 01 appears under items 1 and 4
+pj-missing|taskflow-pj lines name turn 03 0 times
+pj-twice|taskflow-pj lines name turn 03 2 times
+pj-unknown|taskflow-pj lines name 09, which is not a planned turn
+pj-malformed|malformed taskflow-pj line
+groups-missing|groups lines name turn 03 0 times
+groups-twice|groups lines name turn 02 2 times
+groups-two-lines|more than one groups line for plan r0
+groups-malformed|malformed groups line
+groups-unknown|groups lines name 09, which is not a planned turn
+no-table|r0-task-sources.json is missing or unreadable
+foreign-table|r0-task-sources.json does not name plan r0
+table-no-items|r0-task-sources.json lacks items
+two-plans|the ledger must hold the initial plan alone
+contingency-missing|contingency policy cp9 is not a contingency record
+contingency-no-file|cannot read approvals.jsonl
+next-steps-missing|next-steps.json is missing or unreadable
+next-steps-other-sha|next-steps.json does not describe
+table-exists|r0-table.md already exists with other content
+CASES
+if ! grep -q "other content" "$tmp/r0-table.md"; then
+  printf 'FAIL table-exists: a refused plan-table replaced the existing table\n' >&2
+  exit 1
+fi
+expect_usage "plan-table needs --file" "--file is required" plan-table
+expect_usage "plan-table needs the run's index.md" "--file must be the run's index.md" plan-table --file ledger.jsonl
 
 case $(uname -s) in
   MINGW*|MSYS*)

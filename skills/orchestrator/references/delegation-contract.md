@@ -29,7 +29,9 @@ is classified afterwards (§6).
 
 The only route question asked before the first delegation, and again at the launch
 entry, is whether the **native route is available**, with its published
-constraints and reason. It is read through the route the harness reference
+constraints and reason. It is asked once per run: a follow-up run (`SKILL.md`,
+Follow-up runs) asks it again for itself, since a route's availability can
+change between runs. It is read through the route the harness reference
 names — structured startup information or a read-only query the host
 publishes. The skill never searches a private settings file for it, and never
 launches a real agent to discover it.
@@ -91,6 +93,26 @@ skill default**.
   not requests. A direct launch-prompt specification outranks a normalized
   document one on conflict. Two requests from the same source that conflict
   without a readable target are confirmed with the user, never averaged.
+  - The `--model=<ultra>,<pro>,<basic>` launch option is another way to write
+    the launch prompt's request, not a source of its own: each slot is the
+    same request as that text in free text, matched, approved and carried by
+    `--auto` under the rules of this file unchanged. Three values are
+    per-effort requests by position; one value is a whole-run request; a
+    zero-length slot is no request for that effort. `selection.source` is
+    `runtime`, `selection.request` the slot's text exactly as written, and
+    `scope_ref` `invocation:--model:<effort>` (three values; the effort the
+    turn's own effort rule decided picks the slot) or `invocation:--model:run`
+    (one value, `effort: null` as for any whole-run request). A step whose
+    own `(model:)` loses to it still gets its effort in the usual order.
+  - A `--model` option together with a free-text model request in one launch
+    prompt is not a conflict to confirm: the run is `blocked` before plan
+    approval, whether or not their targets overlap.
+  - A follow-up run (`SKILL.md`, Follow-up runs) carries the original launch
+    prompt's model request, flag and free text alike; one in the follow-up
+    input replaces it for that run. Its `scope_ref` is
+    `carried:<the original scope_ref>` or `followup:<its scope>`, and the
+    original wording stays in `request`. The `blocked` rule above covers one
+    launch prompt, never a carried request against a follow-up's.
 - `environment` — the setting by which the environment chooses models for
   child-agent calls, including any per-work-class or per-effort mapping. Its
   observed state is `configured` / `absent` (the host publishes no such
@@ -125,6 +147,17 @@ The level vocabulary is `off|minimal|low|medium|high|xhigh|max`. Step
 metadata requires one exact level token. At launch, a natural-language
 request can be resolved to this vocabulary, but mark it `nl-interpret`, not
 `exact`; show the original wording, scope and proposed level for approval (§4).
+
+A model request of the launch prompt (a `--model` slot or free text) whose
+text after its last `:` equals one token of the vocabulary exactly is two
+requests: the text before that `:` is the model, and the token is a runtime
+thinking request, match kind `exact`, with the model request's scope
+(`gpt-6.2-sol:xhigh` is the model `gpt-6.2-sol` at `xhigh`). Any other `:`
+belongs to the model name (`gpt-6:beta` is one model name). The wording
+kept verbatim for both is the whole text, and the thinking request competes
+with any other runtime thinking request under the rules above. Where the
+harness cannot realize a runtime thinking request, the request stops the
+plan as its reference says.
 
 Without a runtime thinking request, take thinking only from the selected
 model source: the host's selected environment candidate carries its own
@@ -251,12 +284,20 @@ No secrets, credentials or unneeded configuration go into any of these. The
 ledger is inspection evidence, not a resumable scheduler; the status
 vocabulary children return is unchanged.
 
+The initial plan's records are written before the user approves it, so that
+the plan table can be drawn from them: the plan's `approval_ref` and its
+source table's `approvalRef` name an approval record that is appended only
+when the plan is approved, and `validate` and `audit` are run once it exists.
+A follow-up run (`SKILL.md`, Follow-up runs) has a ledger of its own with
+its own `r0` and approval; nothing is appended to an earlier run's ledger,
+and the prose line `continues: <earlier run directory>` is the only link.
+
 | record | fields besides `record` |
 |---|---|
 | `contract` | `version` = `mo-delegation-v2`; must be the block's first line |
 | `plan` | `id`, `replaces`, `after_turn`, `approval_ref`, `contingency_policy_ref` |
 | `turn` | `key`, `plan`, `kind`, `step`, `parent`, `inherits`, `inputs`, `mode`, `effort`, `effort_source`, `budget_refs`, `rebinds`, `amendment_ref`, `selection`, `dispatch_plan`, `deadline`; `role` optional; `amendment_item` required when `amendment_ref` is non-null |
-| `delegation` | `id`, `owner`, `owner_kind`, `plan`, `approval_ref`, `resolution_ref`, `policy_ref`, `route`, `actual_selection_args`, `call_ref`, `reported_model`, `reported_thinking`, `deadline` |
+| `delegation` | `id`, `owner`, `owner_kind`, `plan`, `approval_ref`, `resolution_ref`, `policy_ref`, `route`, `actual_selection_args`, `call_ref`, `reported_model`, `reported_thinking`, `deadline`; `agent` optional |
 | `attempt` | `turn`, `attempt`, `delegation_id`, `reported_status`, `effective_status`, `file` |
 | `decision` | `key`, `parent`, `decider`, `file` — human adjudication only, as before |
 | `amendment` | `key`, `plan`, `replaces`, `after_turn`, `parent`, `cause`, `source_file`, `source_sha256`, `supersedes`, `replacements` |
@@ -265,7 +306,10 @@ vocabulary children return is unchanged.
   never the item's text, which stays in the plan's `<plan>-task-sources.json`.
   `amend-todolist` writes it. `audit` compares it with that table when the
   table sits beside the ledger: the turn must be listed under exactly that
-  item. `dispatch-check` makes the same comparisons for the turn it is about
+  item. An interactive item (mode `ask`, `discuss`, `brainstorm`, `organize` or
+  `explain`) is a source-table row with an empty `turns` list and has no turn;
+  `remaining-steps` lists it as unexecuted and the plan table shows it as `not
+  run`. `dispatch-check` makes the same comparisons for the turn it is about
   to send, and for that turn only. For a replacement turn of a `todolist` amendment, an integer `step`
   must also equal its `amendment_item`. The `step` of a dynamic turn
   (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`)
@@ -283,7 +327,16 @@ vocabulary children return is unchanged.
   the checker validates them when present. An `environment` selection's
   `observed_state` lives in its resolution record.
 - `dispatch_plan`: `route` and the planned selection arguments (`args`), the
-  same one-of shape as `actual_selection_args`.
+  same one-of shape as `actual_selection_args`; optionally `agent` (a name)
+  and, on Pi, `agent_scope` (`user|project|both`).
+- `agent`, `agent_scope`: the agent the call is approved to name, and on Pi
+  the scope it is approved to pass. A `dispatch_plan` without `agent` approves
+  `general-purpose`; one without `agent_scope` approves no scope, so a Pi call
+  that carries `agentScope` is refused against it, and a Claude Code call
+  (which has none) is refused against a plan that records one. A
+  `delegation`'s optional `agent` is the agent its call actually named, read
+  as `general-purpose` when absent; `audit` compares it with the plan's. A run
+  recorded without these fields reads as `general-purpose` throughout.
 - `actual_selection_args`: what the call actually carried — `model` only,
   `effort` only, or a published fixed resolution reference (`resolution_ref`
   only: the host's reference, not the resolutions.jsonl key). Never back-filled from a planned value. `model` and `effort` are
@@ -458,7 +511,15 @@ turn>`.
 
 `scripts/delegation_plan.js` reads only the data named above; `audit` also
 reads the run directory's `<plan>-task-sources.json` files, read-only, when
-present. `validate`
+present. `plan-table`
+(`--file <run>/index.md`) alone reads beyond that: it draws the initial plan's
+table from the ledger, the source table, the saved `next-steps.json` and the
+prose lines `taskflow-pj:` and `groups:`; it needs no approval record, writes
+`<plan id>-table.md` and prints the same text. It refuses (exit 1) a turn record missing a field the
+table needs, a source item that neither is interactive nor owns a turn, a
+planned turn in no item or in two, and a `taskflow-pj:` or `groups:` line that
+names a planned turn 0 or two or more times. It checks that the data names
+each turn once, not that the mode or the model was well chosen. `validate`
 checks block structure, v2-only vocabulary, exact field sets (unlisted keys
 rejected), reference integrity, kind/lineage rules, budget ownership, approval
 bindings and the insertion-approval rules. `audit`
@@ -474,7 +535,10 @@ reads the call from the saved `assemble_turn.js` output
 (`--turn <key> --call <file>`) and derives the route and the binding from it
 (Pi: `expectedResolution` as `resolution_ref`; Claude Code: `model`), so it
 checks the arguments that are about to be sent. It checks binding shape and
-model / resolution agreement and route availability. For fixed runtime or
+model / resolution agreement and route availability. It also compares the
+call's agent (Pi: `agent` and `agentScope`; Claude Code: `subagent_type`)
+with the turn's `dispatch_plan.agent` and `agent_scope` (§5); a well-formed
+call naming another agent or scope is a refusal (exit 1), not a usage error. For fixed runtime or
 skill thinking, it requires a resolution ref both in the plan and the saved
 call; `audit` also checks the recorded actual arguments. It refuses a key an
 amendment has superseded or a turn sitting on a stale-plan or blocked
@@ -491,7 +555,7 @@ is the deadline, and a `--deadline` that disagrees with it is refused. `validate
 and `audit` check the field's presence and shape, and the first-attempt and
 re-run comparisons.
 
-Exit codes of `amend-todolist`, `remaining-steps`, `dispatch-check`,
+Exit codes of `amend-todolist`, `remaining-steps`, `plan-table`, `dispatch-check`,
 `task_sources.js` and `assemble_turn.js`: `64` means nothing was evaluated — the command line, or a
 file the caller wrote for this call (request, input, call), is missing,
 unreadable, not JSON or has wrong fields — and the caller may correct that
@@ -499,7 +563,7 @@ file and run again; `1` means the helper read run state (ledger, evidence,
 source table, source document, tail) or the approved text it was given and
 refused (`assemble_turn.js` refuses a bare project tag in a task), or a
 publish failed, and the run stops; `70` is a defect and the run stops.
-`task_sources.js` and `remaining-steps` never overwrite a file they
+`task_sources.js`, `remaining-steps` and `plan-table` never overwrite a file they
 wrote: run again with unchanged state they find the same bytes and report OK;
 any other existing file is a refusal. Existing content of a ledger, source
 table, evidence file, tail or source document is never changed by hand; the

@@ -14,8 +14,9 @@ is not a fallback.
 
 Two absolute paths under two different, non-interchangeable roots. Resolve each
 with its own command, record both in the run index (prose above the JSONL
-block), reuse them for every turn. A failed command → `blocked`; never search
-for the file.
+block), reuse them for every turn. A follow-up run (`SKILL.md`, Follow-up runs)
+reuses both and records them in its own index. A failed command → `blocked`;
+never search for the file.
 
 - `<pi-cli-entry>` — root = **the npm global prefix**: `npm prefix -g`, joined
   with `node_modules/@earendil-works/pi-coding-agent/dist/cli.js`.
@@ -43,8 +44,11 @@ beforehand: make the call as The subagent route says and classify its result.
 A turn does not move to the CLI route.
 
 That read is the `observe` answer `SKILL.md` Step -1's child check kept from
-the read-only `delegation_contract` tool (`{"operation":"observe"}`); do not
-call it again. It returns the
+the read-only `delegation_contract` tool (`{"operation":"observe"}`). Read it
+once per run: the invocation's first run uses that answer, and a follow-up run
+(`SKILL.md`, Follow-up runs) makes one new `observe` call at its start,
+because route availability can change between runs and Step -1's probe is
+not repeated. Within a run, do not call it again. It returns the
 native route's `available|unavailable` with a reason string (delegation disabled by
 configuration, profile invalid, tool absent), the constraints it enforces,
 the per-effort setting states, and on current builds `requestFields`.
@@ -86,6 +90,12 @@ to both runtime and skill requests. A thinking request needs the explicit
 model channel. Use the host's `blocked`, `invalid` or `unavailable` reason
 if resolution fails; do not clamp the level or retry without thinking.
 
+A runtime model request whose text ends in `:<level>`, the level a token of
+the thinking vocabulary (a `--model` slot or free text; Delegation contract
+§2.1), is split before `request` is built: `{model: <text before the colon>,
+thinking: <level>}`. `selection.request` and the resolution's `grounds`
+keep the whole text. Any other `:` stays in the model name.
+
 On `resolved`, check that `binding.thinking.policy` is `fixed` and
 `binding.thinking.level` equals the requested level whenever `request`
 contains `thinking`. A missing or mismatched binding is `blocked` before
@@ -103,7 +113,13 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
   `requiredEffort` when classified — approve, then pass the returned
   `resolutionRef` alone as the selection; no `model`, `effort` or `thinking`
   on `subagent`. Give the call the same `agent` and
-  `agentScope` as the resolve), and the top-level `timeout` is the turn's deadline (P2),
+  `agentScope` as the resolve; record that `agent` in the turn's
+  `dispatch_plan.agent` (omitted only for `general-purpose`) and any
+  `agentScope` you pass in `dispatch_plan.agent_scope` when the turn record
+  is written, before the plan is presented (an approved turn record is never
+  edited, so a scope not recorded there is not passed); `dispatch-check`
+  refuses a call whose agent or scope differs from them and treats an
+  unrecorded scope as none), and the top-level `timeout` is the turn's deadline (P2),
   counted from the call. A build without the published contract has no pinning field, and
   the run has already stopped at Route selection: a call is never made with an
   unpinned free-form model.
@@ -293,7 +309,7 @@ Every delegated turn has a deadline: the value the approved plan shows for it
 
 - The subagent route: the call's top-level `timeout` is the deadline. It is at
   most the `constraints.maxTimeoutSeconds` that `delegation_contract` `observe`
-  returned in the run's one `observe` read (Route selection).
+  returned in the run's `observe` read (Route selection).
 - The CLI route: pass the deadline as the `bash` call's `timeout` (seconds)
   explicitly — the tool has no default; its maximum is
   `MAX_TIMEOUT_MS = 2_147_483_647`.
@@ -409,7 +425,10 @@ Works as on Claude Code with nothing built: the orchestrator blocks on `bash`
 only during a delegation, so ending its turn at a step boundary presents the
 request — an interactive `pi` session continues on the answer, `pi -p` ends the
 run (the intended degradation). Unrelated to the `-p` on the delegation line:
-every delegated turn is headless and never waits.
+every delegated turn is headless and never waits. The answer to this request is
+one of the waits the Session invariant names, so it continues the same run;
+once the run has ended, any other input that asks for work is a follow-up run
+(`SKILL.md`, Follow-up runs), not a continuation of this wait.
 
 ## Denial check
 

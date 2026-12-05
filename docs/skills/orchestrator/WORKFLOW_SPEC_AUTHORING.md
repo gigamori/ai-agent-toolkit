@@ -8,9 +8,11 @@ the todolist names it.
 
 The todolist is authoritative. A spec supplies guidance and failure-policy caps:
 
-- only the Step 0 gate rejects a missing or insufficient todolist;
+- only the Step 0 gate rejects a missing or insufficient todolist; a follow-up
+  run is the one exception, as "Drafting from a spec" below says;
 - a sequence mismatch is a turn-plan warning;
-- no active spec means the todolist runs as written;
+- no active spec means the todolist runs as written, and a follow-up run drafts
+  nothing;
 - an invalid explicit `(workflow-step: ID)` is a setup fault and blocks before
   plan approval or delegation.
 
@@ -41,7 +43,32 @@ apply to it.
 A short clause meant for particular steps can instead be copied: the spec holds
 it verbatim, and the todolist author copies it into the text of each step it
 applies to, as `dev` does with its Defect-fix clauses. It then reaches the turn
-on its Task line, visible in the todolist itself, with no file input.
+on its Task line, visible in the todolist itself, with no file input. When the
+orchestrator drafts a follow-up run's todolist (below) it copies such a clause
+only if the follow-up input says the clause's condition holds, so word the
+condition as something the user's request can state.
+
+## Drafting from a spec
+
+A follow-up run that is asked for work, with no step list in any of its inputs,
+drafts its todolist from an active spec's recommended sequence. This is the only
+use of a spec as a skeleton, and it is not a todolist the orchestrator invents:
+the rows are the steps, the user approves the table before anything is
+delegated, and each approved item counts as the user's work.
+
+What a spec author owes this use:
+
+- A row is the drafted turn's granularity. A row that must be several turns is
+  several rows.
+- The draft marks each step `(workflow-step: ID)` and finds the rows an earlier
+  run covered by those ids, so ids stay stable.
+- The drafter reads no deliverable. Authoring guidance a drafter cannot follow
+  without one (a step text that must name content found in an earlier
+  deliverable) states which step a draft does not cover, and what the draft does
+  instead.
+- Policy that reaches a turn only through the todolist (see Turn-facing policy)
+  is delivered the same way in a draft: the step names its id and gets the file
+  by path.
 
 ## Binding and precedence
 
@@ -89,3 +116,5 @@ fallback, and a higher-priority source never hides a broken profile.
    cell; duplicate IDs are a blocking invalid spec. Keep model routing out of the spec.
 3. Generate a turn plan and confirm explicit bindings, inferred rows, effort
    sources, model-request sources, failure policy, and planned dispatches.
+4. Read the spec once as a drafter that reads no deliverable would (see Drafting
+   from a spec) and settle the steps it cannot cover.

@@ -7,6 +7,7 @@
 //   node delegation_plan.js dispatch-check --file <...> --turn <key>
 //        --call <saved assemble_turn.js output> [same evidence flags]
 //   node delegation_plan.js audit --file <...> [same evidence flags]
+//   node delegation_plan.js plan-table --file <index.md>
 //
 // Structures and rules: references/delegation-contract.md. This script never
 // launches a model, a CLI or an agent; it proves the integrity of the data
@@ -81,7 +82,9 @@ const CALL_SHAPES = {
 };
 const PI_AGENT_SCOPES = ["user", "project", "both"];
 const PI_MAX_TIMEOUT_SECONDS = 2147483;
-const CC_SUBAGENT_TYPE = "general-purpose";
+const DEFAULT_AGENT = "general-purpose";
+const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model", "Thinking", "Route / Deadline", "Project", "Group"];
+const NO_VALUE = "\u2014";
 
 const FIELD_SETS = {
   contract: { required: ["record", "version"], optional: [] },
@@ -97,7 +100,7 @@ const FIELD_SETS = {
   delegation: {
     required: ["record", "id", "owner", "owner_kind", "plan", "approval_ref", "resolution_ref",
       "policy_ref", "route", "actual_selection_args", "call_ref", "reported_model", "reported_thinking", "deadline"],
-    optional: [],
+    optional: ["agent"],
   },
   attempt: {
     required: ["record", "turn", "attempt", "delegation_id", "reported_status", "effective_status", "file"],
@@ -206,13 +209,15 @@ function readCall(file) {
     ? isText(call.agent) && isText(call.task) && isText(call.expectedResolution) && call.nested === false
       && Number.isInteger(call.timeout) && call.timeout > 0 && call.timeout <= PI_MAX_TIMEOUT_SECONDS
       && (call.agentScope === undefined || PI_AGENT_SCOPES.includes(call.agentScope))
-    : isText(call.description) && isText(call.prompt) && call.subagent_type === CC_SUBAGENT_TYPE
+    : isText(call.description) && isText(call.prompt) && isText(call.subagent_type)
       && isText(call.model) && call.run_in_background === true;
   if (!valid) throw new UsageError(`${file}: ${harness} call field values do not match the assemble_turn.js output`);
   return {
     harness,
     args: harness === "pi" ? { resolution_ref: call.expectedResolution } : { model: call.model },
     deadline: harness === "pi" ? call.timeout : undefined,
+    agent: harness === "pi" ? call.agent : call.subagent_type,
+    agentScope: harness === "pi" ? call.agentScope : undefined,
   };
 }
 
@@ -464,8 +469,14 @@ class Checker {
       this.violation(where, "dispatch_plan needs route and args");
       return;
     }
-    const extra = Object.keys(plan).filter((k) => k !== "route" && k !== "args");
+    const extra = Object.keys(plan).filter((k) => !["route", "args", "agent", "agent_scope"].includes(k));
     if (extra.length > 0) this.violation(where, `dispatch_plan unlisted keys: ${extra.join(", ")}`);
+    if ("agent" in plan && !isText(plan.agent)) {
+      this.violation(where, "dispatch_plan.agent must be an agent name");
+    }
+    if ("agent_scope" in plan && !PI_AGENT_SCOPES.includes(plan.agent_scope)) {
+      this.violation(where, `dispatch_plan.agent_scope not in ${PI_AGENT_SCOPES.join("|")}`);
+    }
     if (typeof plan.route !== "string" || plan.route === "") {
       this.violation(where, "dispatch_plan.route must be a route name");
     } else if (!NATIVE_ROUTES.includes(plan.route)) {
@@ -555,6 +566,7 @@ class Checker {
         }
         this.checkBindingArgs(entry.actual_selection_args, where, "actual_selection_args");
         if (typeof entry.route !== "string" || entry.route === "") this.violation(where, "delegation.route must be a route name");
+        if ("agent" in entry && !isText(entry.agent)) this.violation(where, "delegation.agent must be an agent name");
       } else if (entry.record === "attempt") {
         if (typeof entry.attempt !== "number" || !Number.isInteger(entry.attempt) || entry.attempt < 1) {
           this.violation(where, "attempt must be a positive integer");
@@ -1013,6 +1025,9 @@ class Checker {
       if (!turn || turn.record !== "turn") continue;
       const where = `line ${line} (delegation ${entry.id})`;
       this.checkThinkingBinding(turn.selection, entry.actual_selection_args, where, "actual_selection_args");
+      const approvedAgent = turn.dispatch_plan?.agent ?? DEFAULT_AGENT;
+      const actualAgent = entry.agent ?? DEFAULT_AGENT;
+      this.check(actualAgent === approvedAgent, where, `delegation agent differs from the approved dispatch_plan agent (${actualAgent} vs ${approvedAgent})`);
       this.reportContradictionDelegation(entry, turn, attemptsByDelegation.get(entry.id), where);
     }
   }
@@ -1388,6 +1403,14 @@ function opDispatchCheck(args) {
     const planned = plannedHostRef(turnEntry);
     if (planned !== undefined) checker.check(call.args.resolution_ref === planned, where, "dispatch resolution_ref differs from the planned one");
   }
+  const approvedAgent = plan.agent === undefined ? DEFAULT_AGENT : plan.agent;
+  checker.check(call.agent === approvedAgent, where, `dispatch agent differs from the approved one (${call.agent} vs ${approvedAgent})`);
+  if (call.harness === "pi") {
+    checker.check(call.agentScope === plan.agent_scope, where,
+      `dispatch agentScope differs from the approved one (${call.agentScope ?? "omitted"} vs ${plan.agent_scope ?? "omitted"})`);
+  } else {
+    checker.check(plan.agent_scope === undefined, where, `a Claude Code call carries no agentScope; the plan approved ${plan.agent_scope}`);
+  }
   const carriedDeadline = call.harness === "pi" ? call.deadline : flagDeadline;
   if (call.harness === "pi" && flagDeadline !== undefined) {
     checker.check(flagDeadline === call.deadline, where, `--deadline (${flagDeadline}) differs from the call's timeout (${call.deadline})`);
@@ -1523,11 +1546,261 @@ function opRemainingSteps(args) {
   return 0;
 }
 
+function proseLines(text) {
+  const lines = [];
+  let fenced = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^```/.test(raw)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (!fenced) lines.push(raw);
+  }
+  return lines;
+}
+
+function proseValues(lines, label) {
+  const pattern = new RegExp(`^(?:[-*][ \\t]+)?${label}:[ \\t]*(.*?)[ \\t]*$`);
+  return lines.map((line) => pattern.exec(line)).filter(Boolean).map((match) => match[1]);
+}
+
+function opPlanTable(args) {
+  const { flags } = parseArguments(args, ["file"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  if (path.basename(index) !== "index.md") throw new UsageError("plan-table: --file must be the run's index.md");
+  const refuse = (message) => { throw new Refusal(`plan-table: ${message}`); };
+  const { interactive } = require("./task_sources");
+  const run = path.dirname(index);
+  let text;
+  try {
+    text = fs.readFileSync(index, "utf8");
+  } catch {
+    refuse(`cannot read ${index}`);
+  }
+  const ledger = readLedger(index, text);
+  ledger.index();
+  if (ledger.plans.length !== 1 || ledger.plans[0].entry.replaces !== null) {
+    refuse("the ledger must hold the initial plan alone: a table is drawn for a plan that is not yet approved");
+  }
+  const planId = ledger.plans[0].entry.id;
+  const contingencyRef = ledger.plans[0].entry.contingency_policy_ref;
+  const turns = ledger.turns.map(({ entry }) => entry).filter((entry) => entry.plan === planId && entry.kind === "planned");
+  if (turns.length === 0) refuse(`plan ${planId} has no planned turn`);
+  const selectionKeys = ["source", "request", "scope_ref", "resolution_ref", "resolved_model", "granularity", "thinking"];
+  const gaps = [];
+  for (const turn of turns) {
+    for (const key of FIELD_SETS.turn.required) {
+      if (!(key in turn)) gaps.push(`turn ${turn.key} misses ${key}`);
+    }
+    if (isObject(turn.selection)) {
+      for (const key of selectionKeys) {
+        if (!(key in turn.selection)) gaps.push(`turn ${turn.key} selection misses ${key}`);
+      }
+      if (isObject(turn.selection.thinking) ? !THINKING_STATES.includes(turn.selection.thinking.state) : "thinking" in turn.selection) {
+        gaps.push(`turn ${turn.key} selection.thinking has no state`);
+      }
+    } else if ("selection" in turn) {
+      gaps.push(`turn ${turn.key} selection is not an object`);
+    }
+    if ("dispatch_plan" in turn && !(isObject(turn.dispatch_plan) && isText(turn.dispatch_plan.route))) {
+      gaps.push(`turn ${turn.key} dispatch_plan has no route`);
+    }
+    if ("deadline" in turn && !(Number.isInteger(turn.deadline) && turn.deadline > 0)) {
+      gaps.push(`turn ${turn.key} deadline is not a number of seconds`);
+    }
+  }
+  if (gaps.length > 0) refuse(gaps.slice(0, MAX_PRINTED_VIOLATIONS).join("; "));
+
+  const tableName = `${planId}-task-sources.json`;
+  const table = util.readJson(path.join(run, tableName));
+  if (table === null) refuse(`${tableName} is missing or unreadable`);
+  if (table.plan !== planId) refuse(`${tableName} does not name plan ${planId}`);
+  if (!isObject(table.source) || !Array.isArray(table.items) || table.items.length === 0
+    || !table.items.every((row) => isObject(row) && Number.isInteger(row.item) && isText(row.text) && isText(row.mode)
+      && Array.isArray(row.turns) && row.turns.every((key) => typeof key === "string"))) {
+    refuse(`${tableName} lacks items with text, mode and turns`);
+  }
+  const byKey = new Map(turns.map((turn) => [turn.key, turn]));
+  const owner = new Map();
+  for (const row of table.items) {
+    if (interactive(row.mode)) {
+      if (row.turns.length > 0) refuse(`item ${row.item} is the interactive mode ${row.mode} but lists turns`);
+    } else if (row.turns.length === 0) {
+      refuse(`item ${row.item} is neither an interactive item nor listed by any turn`);
+    }
+    for (const key of row.turns) {
+      if (!byKey.has(key)) refuse(`${tableName} lists turn ${key}, which is not a planned turn of plan ${planId}`);
+      if (owner.has(key)) refuse(`turn ${key} appears under items ${owner.get(key)} and ${row.item}`);
+      owner.set(key, row.item);
+    }
+  }
+  for (const key of byKey.keys()) {
+    if (!owner.has(key)) refuse(`planned turn ${key} belongs to no item of ${tableName}`);
+  }
+
+  const prose = proseLines(text);
+  const exactlyOnce = (label, assigned) => {
+    for (const key of byKey.keys()) {
+      const count = assigned.filter((candidate) => candidate === key).length;
+      if (count !== 1) refuse(`${label} lines name turn ${key} ${count} times; every planned turn of plan ${planId} appears exactly once`);
+    }
+    for (const key of new Set(assigned)) {
+      if (!byKey.has(key)) refuse(`${label} lines name ${key}, which is not a planned turn of plan ${planId}`);
+    }
+  };
+  const projects = new Map();
+  const projectLines = proseValues(prose, "taskflow-pj").map((body) => {
+    const segments = body.split(";").map((segment) => segment.trim());
+    const plan = segments.find((segment) => segment.startsWith("plan:"))?.slice(5).trim();
+    const listed = segments.find((segment) => segment.startsWith("turns:"))?.slice(6).trim();
+    if (!segments[0] || !plan || !listed) refuse(`malformed taskflow-pj line: ${body}`);
+    const entries = listed.split(",").map((part) => /^([0-9]{2,})=([A-Za-z-]+)$/.exec(part.trim()));
+    if (entries.some((match) => match === null)) refuse(`malformed taskflow-pj turns: ${listed}`);
+    return { name: segments[0], plan, entries: entries.map((match) => [match[1], match[2]]) };
+  }).filter((line) => line.plan === planId);
+  if (projectLines.length > 0) {
+    exactlyOnce("taskflow-pj", projectLines.flatMap((line) => line.entries.map(([key]) => key)));
+    for (const line of projectLines) for (const [key, source] of line.entries) projects.set(key, `${line.name} (${source})`);
+  }
+  const groupOf = new Map();
+  const groupLines = proseValues(prose, "groups").map((body) => body.split(";").map((part) => part.trim()))
+    .filter((parts) => parts[0] === planId);
+  if (groupLines.length > 1) refuse(`more than one groups line for plan ${planId}`);
+  if (groupLines.length === 1) {
+    const groups = groupLines[0].slice(1).map((group) => group.split(",").map((key) => key.trim()));
+    if (groups.length === 0 || groups.some((group) => group.some((key) => !PLANNED_KEY.test(key)))) {
+      refuse(`malformed groups line: ${groupLines[0].join("; ")}`);
+    }
+    exactlyOnce("groups", groups.flat());
+    groups.forEach((group, position) => group.forEach((key) => groupOf.set(key, position + 1)));
+  } else {
+    [...byKey.keys()].forEach((key, position) => groupOf.set(key, position + 1));
+  }
+
+  const cell = (value) => String(value).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
+  const rowFor = (item, turn) => {
+    const first = item.text.split("\n", 1)[0].trim();
+    const step = `${item.item}: ${first}`;
+    if (turn === null) {
+      return ["\u2014", step, `${item.mode} / not run`, ...Array(7).fill(NO_VALUE)];
+    }
+    const selection = turn.selection;
+    const thinking = selection.thinking;
+    const agent = turn.dispatch_plan.agent === undefined ? `${DEFAULT_AGENT} (skill)` : turn.dispatch_plan.agent;
+    const scope = turn.dispatch_plan.agent_scope === undefined ? "" : ` [${turn.dispatch_plan.agent_scope}]`;
+    const model = selection.resolved_model === null
+      ? `${NO_VALUE} [effort-bound: ${turn.dispatch_plan.args?.effort ?? turn.effort ?? NO_VALUE}]`
+      : `${selection.resolved_model} [${selection.granularity}]`;
+    const thought = [thinking.state, thinking.value].filter((part) => part !== undefined).join(" ")
+      + (thinking.source === undefined ? "" : ` (${thinking.source})`)
+      + (thinking.request === undefined ? "" : ` \u2190 "${thinking.request}"`);
+    return [
+      turn.key,
+      step,
+      `${turn.mode} / ${turn.role ?? NO_VALUE}`,
+      `${agent}${scope}`,
+      turn.effort === null || turn.effort === undefined ? NO_VALUE : `${turn.effort} (${turn.effort_source})`,
+      `${model} \u2190 "${selection.request}" (${selection.source}, ${selection.scope_ref})`,
+      thought,
+      `${turn.dispatch_plan.route} / ${turn.deadline}s`,
+      projects.get(turn.key) ?? "none (default)",
+      String(groupOf.get(turn.key)),
+    ];
+  };
+  const rows = [];
+  for (const item of table.items) {
+    if (item.turns.length === 0) rows.push(rowFor(item, null));
+    for (const key of item.turns) rows.push(rowFor(item, byKey.get(key)));
+  }
+  const line = (cells) => `| ${cells.map(cell).join(" | ")} |`;
+  const lines = [line(PLAN_TABLE_HEADER), line(PLAN_TABLE_HEADER.map(() => "---")), ...rows.map(line), ""];
+
+  const source = table.source;
+  let origin = `${source.kind} ${source.file}`;
+  if (source.kind === "taskflow-next-steps") {
+    const saved = util.readJson(path.join(run, "next-steps.json"));
+    if (saved === null) refuse("next-steps.json is missing or unreadable: save the --next-steps output in the run directory");
+    if (typeof saved.task !== "string" || !util.samePath(saved.task, source.file) || saved.sha256 !== source.sha256
+      || typeof saved.linked_at !== "string" || !Array.isArray(saved.prior_runs)) {
+      refuse(`next-steps.json does not describe ${source.file} as sourced in ${tableName}`);
+    }
+    origin += ` (linked_at ${saved.linked_at}; prior_runs: ${saved.prior_runs.length === 0 ? "none" : saved.prior_runs.join(", ")})`;
+  } else if (Number.isInteger(source.heading_line)) {
+    origin += ` (heading line ${source.heading_line})`;
+  }
+  lines.push(`Source: ${origin}`);
+
+  let contingency = "none";
+  if (contingencyRef !== null && contingencyRef !== undefined) {
+    let record;
+    try {
+      record = fs.readFileSync(path.join(run, "approvals.jsonl"), "utf8").split("\n").map((entry) => entry.trim())
+        .filter(Boolean).map((entry) => JSON.parse(entry)).find((entry) => entry.key === contingencyRef);
+    } catch {
+      refuse("cannot read approvals.jsonl for the contingency policy");
+    }
+    if (!record || record.record !== "contingency" || !Array.isArray(record.allowed_kinds)) {
+      refuse(`contingency policy ${contingencyRef} is not a contingency record of approvals.jsonl`);
+    }
+    const caps = typeof record.caps === "string" ? record.caps : JSON.stringify(record.caps);
+    contingency = `allows ${record.allowed_kinds.join(", ")}; caps: ${caps}`;
+  }
+  lines.push(`Contingency: ${contingency}`);
+  lines.push("Agents: none");
+
+  let ignored = "none";
+  const continues = proseValues(prose, "continues")[0];
+  if (continues !== undefined && source.kind === "document") {
+    const prior = util.absolutePath(continues.replace(/[ \t]+\(.*$/, ""));
+    let delivered = false;
+    if (util.samePath(path.dirname(util.absolutePath(source.file)), prior)) {
+      try {
+        const previous = readLedger(path.join(prior, "index.md"));
+        previous.index();
+        const name = path.basename(util.absolutePath(source.file)).toLowerCase();
+        delivered = previous.attempts.some(({ entry }) => typeof entry.file === "string"
+          && entry.file.split(/[\\/]/).pop().toLowerCase() === name);
+      } catch {
+        delivered = false;
+      }
+    }
+    if (delivered) {
+      const found = [];
+      for (const item of table.items) {
+        const first = item.text.split("\n", 1)[0];
+        const marks = [...first.matchAll(/\(\s*(?:model|thinking|pj|agent)\s*:[^)]*\)/g)].map((match) => match[0]);
+        for (const match of first.matchAll(/\bauto-(?:survey|plan|execute)\b/g)) marks.push(`mode ${match[0]}`);
+        if (marks.length > 0) found.push(`item ${item.item}: ${marks.join(", ")}`);
+      }
+      if (found.length > 0) ignored = found.join("; ");
+    }
+  }
+  lines.push(`Ignored metadata: ${ignored}`);
+
+  const content = `${lines.join("\n")}\n`;
+  const target = path.join(run, `${planId}-table.md`);
+  try {
+    fs.writeFileSync(target, content, { flag: "wx" });
+  } catch (err) {
+    if (!(err && err.code === "EEXIST")) refuse(`cannot write ${path.basename(target)} (${(err && err.code) || "IO"})`);
+    let same = false;
+    try {
+      same = fs.lstatSync(target).isFile() && fs.readFileSync(target).equals(Buffer.from(content, "utf8"));
+    } catch {
+      same = false;
+    }
+    if (!same) refuse(`${path.basename(target)} already exists with other content: draw a changed plan in a new run directory`);
+  }
+  process.stdout.write(content);
+  return 0;
+}
+
 const USAGE = [
   `usage: node ${SCRIPT}.js validate --file <index.md|ledger.jsonl> [--approvals f] [--resolutions f] [--policy f]`,
   `       node ${SCRIPT}.js audit --file <...> [same evidence flags]`,
   `       node ${SCRIPT}.js amend-todolist --file <index.md> --input <request.json> --approvals <f> --resolutions <f> --policy <f>`,
   `       node ${SCRIPT}.js remaining-steps --file <index.md> --key <decision turn key>`,
+  `       node ${SCRIPT}.js plan-table --file <index.md>`,
   `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [--deadline <seconds>, required for a Claude Code call] [same evidence flags]`,
 ];
 
@@ -1538,6 +1811,7 @@ runCli(SCRIPT, USAGE, function main(args) {
   if (operation === "audit") return opAudit(rest);
   if (operation === "amend-todolist") return opAmendTodolist(rest);
   if (operation === "remaining-steps") return opRemainingSteps(rest);
+  if (operation === "plan-table") return opPlanTable(rest);
   if (operation === "dispatch-check") return opDispatchCheck(rest);
   throw new UsageError(`unknown operation: ${operation}`);
 });
