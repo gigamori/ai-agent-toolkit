@@ -25,7 +25,9 @@ subagent route carries the host's mandatory guards into the child, so a
 parent doing the same work itself is under the same guards. A permission
 state is therefore not computed, and the presence of a handler, a load error
 or an extension never decides whether to delegate. A refusal that does occur
-is classified afterwards (§6).
+is classified afterwards (§6). The guarantee is of the route, for the agent the
+skill runs by default: a named agent's own definition can change the child's
+environment, and §2.2 says what the table does and does not show of it.
 
 The only route question asked before the first delegation, and again at the launch
 entry, is whether the **native route is available**, with its published
@@ -167,6 +169,70 @@ reference for realization, including when a request must stop the plan.
 Thinking follows the same binding through recovery, decision, retry and
 rebind as its model; any resolution made anew applies these same rules.
 
+### 2.2 Agent request sources
+
+The agent a turn's child runs as is chosen apart from its model and thinking,
+by the same priority: **runtime prompt → the environment's child-agent
+setting → skill default**.
+
+- `runtime` — an agent named at execution time: in the launch prompt (free
+  text, for the whole run or for a step), or normalized from an `(agent: NAME)`
+  in the input document the user designated for this run. A direct
+  launch-prompt naming outranks a document one. Two conflicting namings from
+  the same source with no readable target are confirmed with the user. Quotations,
+  past-run records and artifact mentions are not requests. There is no
+  `--agent` option. A follow-up run carries the original launch prompt's agent
+  request, and one in the follow-up input replaces it for that run.
+- `environment` — no host publishes a setting that selects a child's agent, so
+  its state is `absent`: it is not looked for, and no file is scanned to find
+  one.
+- `skill` — `general-purpose`.
+
+A turn whose agent is `general-purpose` records neither `dispatch_plan.agent`
+nor `agent_scope`. Where the host's published evidence shows that
+`general-purpose` is a user's or a project's own definition rather than the
+built-in (Pi: the model resolve returns its `agent` with that `source`), the
+run also holds one `agent` record for it, `scope` `null` where none was
+passed; `validate`, `audit` and `plan-table` check that record like any other. For any other agent the turn record carries `agent` (and
+`agent_scope` where the harness has scopes), and `policy.jsonl` holds an
+`agent` record (§5) for that name and scope, written before the plan is
+presented. The record says only what the host publishes; the harness reference
+names that evidence and how it maps onto the record. A skill-side read of agent
+files or settings is not evidence. The model binding is resolved without the
+agent: a resolution reference does not pin the agent.
+
+What the plan table and the approval do with the record:
+
+- `not-found`: the table says so and the plan cannot be approved;
+  `dispatch-check` refuses its turns. The user's answer (another agent, or the
+  default) changes the plan before approval, so it is written into a new run
+  directory.
+- An agent whose known tools hold no write tool and no shell cannot write the
+  turn's deliverable: the same treatment. An agent whose tools are unknown is a
+  warning only.
+- A declared `model:` is shown, with a warning when it is not the turn's
+  resolved model. It never changes how the model is chosen: the call carries
+  the approved binding.
+- Under `--auto` no table is presented, so `plan-table --auto` (§8) decides:
+  a not-found agent, an agent that cannot write the deliverable and a
+  declared-model mismatch make it exit 1 with `VIOLATION auto-stop:` lines, and
+  the run stops before any delegation, as `needs-human`.
+- `agent` and `agent_scope` ride the approval: a call naming another agent or
+  scope is refused (§8). The record is a copy made at planning; a definition
+  that changes before the call is not detected.
+- A definition can also change the child's own environment (permission mode,
+  hooks, added servers or extensions). What the host's published evidence does
+  not show, the table cannot show and the approval does not cover; the harness
+  reference says what its host shows.
+
+Inserted turns: `recovery-debug` and `decision-turn` run as `general-purpose`.
+`recovery-reexecute` and `decision-rerun` carry the agent and scope of the turn
+they re-run, never a new choice. The restart judge keeps its dedicated launch
+and takes no agent. `(agent:)` is restricted metadata like `(model:)`,
+`(thinking:)`, `(pj:)` and auto-*: a model tail carries one only from an
+unchanged one-to-one item, and a document an earlier run produced does not
+request one (`SKILL.md`, Follow-up runs).
+
 ## 3. Resolution
 
 Resolution starts only after the source is chosen. Existence grounds are the
@@ -263,7 +329,8 @@ directory, referenced by `*_ref` fields — never inlined into the index:
   field but checks its value only for `environment` and `skill` sources.
 - `policy.jsonl` — `route-policy` records (`key`, `route`, `state`,
   `constraints`, `grounds`) with `state` `available | unavailable`, and
-  `env-model-setting` records (`key`, `state`, `per_effort`, `grounds`). A
+  `env-model-setting` records (`key`, `state`, `per_effort`, `grounds`), and
+  `agent` records for the agents of §2.2 (below). A
   new run writes no `permission` record. A recorded run may still carry
   `permission` records and the route states `permitted | unsupported |
   denied | unknown | allow | deny`: they are read, resolved by `policy_ref`
@@ -337,6 +404,24 @@ and the prose line `continues: <earlier run directory>` is the only link.
   `delegation`'s optional `agent` is the agent its call actually named, read
   as `general-purpose` when absent; `audit` compares it with the plan's. A run
   recorded without these fields reads as `general-purpose` throughout.
+- `agent` record (`policy.jsonl`), one per agent name and scope the plan uses
+  other than `general-purpose`, the last of the same name and scope winning:
+  `key`, `name`, `scope` (the requested scope; `null` where none was passed or
+  the harness has none), `effective_scope`, `project_trusted`, `source`
+  (`user|project|built-in|plugin`), `file`, `tools`, `disallowedTools`,
+  `model`, `description`, `state` (`found|not-found|tools-unknown`), `grounds`
+  (the evidence it was written from). Every field is present; one the host did
+  not publish is `null`, and `description` is `null` for both harnesses.
+  `tools: null` is every tool inherited, `tools: []` no tool, otherwise the
+  declared entries as written. `model` is the declared list or `null`.
+  `not-found` has `null` in each of `effective_scope`,
+  `project_trusted`, `source`, `file`, `tools`, `disallowedTools`, `model` and
+  `description`. `tools-unknown` carries `null` `tools` and `disallowedTools`,
+  where `null` means "not published", not "inherits everything". A `user` or
+  `project` source names its `file`; `built-in` has none. `validate` and
+  `audit` check these values; a plan that uses the agent needs the record, and
+  `general-purpose` needs none unless a record exists, in which case it is
+  checked the same way (a user's own `general-purpose.md` is not the built-in).
 - `actual_selection_args`: what the call actually carried — `model` only,
   `effort` only, or a published fixed resolution reference (`resolution_ref`
   only: the host's reference, not the resolutions.jsonl key). Never back-filled from a planned value. `model` and `effort` are
@@ -475,7 +560,9 @@ A one-to-one model/route rebind's new turn carries `rebinds: <previous key>`
 (`rebinds: null` on first appearance). The chain is acyclic, stays within one
 kind and one work identity, and rejects branching concurrent successors or
 merges into different work. `kind`, mode/role, the `step` value, the
-loop relations (`parent` / `inherits`), and the continuation rules are kept.
+loop relations (`parent` / `inherits`), the agent and its scope
+(`dispatch_plan.agent` / `agent_scope`, `general-purpose` and no scope when
+absent), and the continuation rules are kept.
 The replacement map is fixed for the whole tail first; a `parent` /
 `inherits` / `inputs` reference into the replaced tail is rewritten to the
 corresponding new key, any reference outside it is untouched, and references
@@ -512,13 +599,19 @@ turn>`.
 `scripts/delegation_plan.js` reads only the data named above; `audit` also
 reads the run directory's `<plan>-task-sources.json` files, read-only, when
 present. `plan-table`
-(`--file <run>/index.md`) alone reads beyond that: it draws the initial plan's
+(`--file <run>/index.md`, with `--auto` for an `--auto` run) alone reads beyond that: it draws the initial plan's
 table from the ledger, the source table, the saved `next-steps.json` and the
 prose lines `taskflow-pj:` and `groups:`; it needs no approval record, writes
 `<plan id>-table.md` and prints the same text. It refuses (exit 1) a turn record missing a field the
 table needs, a source item that neither is interactive nor owns a turn, a
-planned turn in no item or in two, and a `taskflow-pj:` or `groups:` line that
-names a planned turn 0 or two or more times. It checks that the data names
+planned turn in no item or in two, a `taskflow-pj:` or `groups:` line that
+names a planned turn 0 or two or more times, and a turn that names an agent
+other than `general-purpose` for which `policy.jsonl` has no `agent` record or a
+malformed one. It draws a not-found or write-incapable agent into the table
+instead of refusing it; with `--auto` it also prints one `VIOLATION auto-stop:
+<text>` line per turn whose `Agent` cell says `not found` or `cannot write
+deliverable` and per declared-model `WARNING`, and exits 1 (table written and
+printed first; no such line, exit 0). It checks that the data names
 each turn once, not that the mode or the model was well chosen. `validate`
 checks block structure, v2-only vocabulary, exact field sets (unlisted keys
 rejected), reference integrity, kind/lineage rules, budget ownership, approval
@@ -527,8 +620,13 @@ adds the delegation/attempt conversion rules of §6, the report-contradiction
 stop, stale-plan handling, budget non-double-count and the `step` checks (a
 planned turn against the source table and its `amendment_item`, a dynamic turn
 against its originating turn); `dispatch-check` runs the same `step` checks for the
-turn it is checking. `validate` and `audit`
-run with the run's three evidence files: a rule whose evidence file is not
+turn it is checking. `validate` and `audit` also check every `agent` record's
+values, and that each unsuperseded turn's approved agent has its record, is
+found, and can write the turn's deliverable (a tool list with no write tool or
+shell cannot; the names counted as writing are `write`, `edit`, `multiedit`,
+`notebookedit`, `bash` and `powershell`, any case, a specifier after `(`
+ignored, `*` meaning all). From the ledger alone they check the inserted turns
+of §2.2. `validate` and `audit` run with the run's three evidence files: a rule whose evidence file is not
 provided is a violation naming the missing file, never a silent skip.
 `dispatch-check` checks one planned call against the approved resolution. It
 reads the call from the saved `assemble_turn.js` output
@@ -538,7 +636,10 @@ checks the arguments that are about to be sent. It checks binding shape and
 model / resolution agreement and route availability. It also compares the
 call's agent (Pi: `agent` and `agentScope`; Claude Code: `subagent_type`)
 with the turn's `dispatch_plan.agent` and `agent_scope` (§5); a well-formed
-call naming another agent or scope is a refusal (exit 1), not a usage error. For fixed runtime or
+call naming another agent or scope is a refusal (exit 1), not a usage error.
+With `--policy` it also refuses a turn whose approved agent has no record, was
+not found or cannot write the deliverable, and from the ledger alone an
+inserted turn that breaks the agent rule of §2.2. For fixed runtime or
 skill thinking, it requires a resolution ref both in the plan and the saved
 call; `audit` also checks the recorded actual arguments. It refuses a key an
 amendment has superseded or a turn sitting on a stale-plan or blocked

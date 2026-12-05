@@ -623,7 +623,7 @@ test('missing or mismatched prior provenance stops before assembly', () => {
 });
 
 test('a model cannot add an auto grant, model binding or project on a changed item', () => {
-  for (const row of [{ ...x, mode: 'auto-plan' }, { ...x, text: 'New (model: pinned)' }, { ...x, text: 'New (pj: work)' }]) {
+  for (const row of [{ ...x, mode: 'auto-plan' }, { ...x, text: 'New (model: pinned)' }, { ...x, text: 'New (pj: work)' }, { ...x, text: 'New (agent: reviewer)' }]) {
     assert.throws(() => derive({ ...modelTail, next: [row], remaining: [y] }), /unchanged, unique/);
   }
   const explicit = { ...x, mode: 'auto-plan', text: 'Use auto-plan for the local fixture' };
@@ -636,6 +636,15 @@ test('a model tail can carry thinking only from a unique unchanged item', () => 
   const input = { ...modelTail, prior: { ...start, items: [{ ...start.items[0], text: item.text }] }, remaining: [item] };
   assert.equal(derive({ ...input, next: [{ ...item, item: 3 }] }).items[0].source, 'user');
   assert.throws(() => derive({ ...input, next: [{ ...item, text: item.text.replace('high', 'low') }] }), /unchanged, unique/);
+  assert.throws(() => derive({ ...modelTail, next: [item] }), /unchanged, unique/);
+  assert.throws(() => derive({ ...input, next: [item, { ...item, item: 3 }] }), /unchanged, unique/);
+});
+
+test('a model tail can carry an agent only from a unique unchanged item', () => {
+  const item = { ...y, text: 'Check the local fixture (agent: reviewer)' };
+  const input = { ...modelTail, prior: { ...start, items: [{ ...start.items[0], text: item.text }] }, remaining: [item] };
+  assert.equal(derive({ ...input, next: [{ ...item, item: 3 }] }).items[0].source, 'user');
+  assert.throws(() => derive({ ...input, next: [{ ...item, text: item.text.replace('reviewer', 'writer') }] }), /unchanged, unique/);
   assert.throws(() => derive({ ...modelTail, next: [item] }), /unchanged, unique/);
   assert.throws(() => derive({ ...input, next: [item, { ...item, item: 3 }] }), /unchanged, unique/);
 });

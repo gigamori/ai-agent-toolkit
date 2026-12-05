@@ -7,7 +7,7 @@ primitives `SKILL.md`'s `## Execution` refers to — **P1 delegation** and
 ## Route availability (before the first delegation)
 
 The only pre-delegation question is whether the native route exists: the
-`Agent` tool (general-purpose subagent) is listed in this session. If it is
+`Agent` tool is listed in this session. If it is
 not, the run is `blocked` before delegating, naming that absence. A follow-up
 run (`SKILL.md`, Follow-up runs) checks this again for itself. No
 permission state is read: Claude Code publishes none, and none is needed.
@@ -21,13 +21,56 @@ Why delegating does not widen authority: a general-purpose subagent's tool
 calls are subject to the same permission rules and PreToolUse hooks as the
 parent's. A `Read` deny rule refuses the child's read; a PreToolUse hook
 refuses the child's Bash call and its payload names the child (`agent_id`,
-`agent_type`). Not verified: other rule shapes and
+`agent_type`). This was shown for `general-purpose` only; a named agent's own
+definition can widen its child (see Agent selection) and the claim is not
+extended to it. Not verified: other rule shapes and
 hook events, permission modes, user/managed/plugin layers, MCP tools in the
 child, other versions or models. Do not extend the claim past those.
 
 A refusal observed after a call is the launch boundary's `blocked` path (the
 contract's host-result table) — never grounds to retry the same work in
 another shape.
+
+## Agent selection (before approval)
+
+The call's `subagent_type` is the turn's approved agent: `general-purpose`
+unless a step or the launch prompt names another (Delegation contract §2.2).
+Claude Code has no resolver and no scopes: nothing is called to find an agent,
+and no `agent_scope` is recorded (a `dispatch_plan` that records one is
+refused). The call's `model` is always the approved model, and Claude Code
+applies it over the agent's own frontmatter `model:`, so a declared model is
+always overridden.
+
+A turn that names another agent gets its `agent` record (Delegation contract
+§5) from the agent listing in this session's system messages: the lines
+`- <type>: <description> (Tools: <tools>)` that the `Agent` tool's description
+points to (that description holds no list). You read it; never scan agent
+files, settings or plugins for it. Write the record, once per agent, before the
+plan is presented:
+
+- A line for the name → `state: "found"`, `scope`, `effective_scope`,
+  `project_trusted`, `source`, `file`, `model` and `description` all `null`:
+  the listing shows none of them. `name` is the type as listed, `plugin:name`
+  forms included. `tools` from `(Tools: …)`: `*` or `All tools` → `tools: null`;
+  `All tools except X, Y` → `tools: null`, `disallowedTools: ["X", "Y"]`; a list
+  → `tools` that list as written, `disallowedTools: null`. `grounds` names the
+  listing line.
+- A listing you can see with no line for the name → `state: "not-found"`, every
+  definition field `null`, `scope: null`, `grounds` saying the listing has no
+  such type.
+- No such listing in your context → `blocked` before approval, naming the
+  missing listing. Never answer from memory of agent names.
+
+Accepted limitations of this facet, not open work, not to be designed around:
+
+1. The types and their tools are read from the system-message listing, not
+   from the `Agent` tool's description, and by you: no code checks what you
+   read, and a listing the host filtered shows less.
+2. The frontmatter keys that widen a Claude Code child (`permissionMode`,
+   `hooks`, `mcpServers`) are not in the listing. The `Agents:` line cannot
+   show them and the approval does not cover them; do not read agent files to
+   find them. A consequence of the same source: no declared model is visible,
+   so the table never warns of a declared-model mismatch here.
 
 ## Thinking realization (before approval)
 
@@ -43,10 +86,11 @@ such a suffix is a model request only.
 
 ## P1 — Delegation
 
-- One turn = one general-purpose subagent call, run in the background. The
-  call's `subagent_type` is `general-purpose`, as the generator outputs it;
-  `dispatch-check` compares it with the turn's `dispatch_plan.agent` (absent
-  means `general-purpose`) and refuses a difference. The call has no
+- One turn = one subagent call, run in the background. The
+  call's `subagent_type` is the turn's approved agent, as the generator
+  outputs it (Agent selection); `dispatch-check` compares it with the turn's
+  `dispatch_plan.agent` (absent means `general-purpose`) and refuses a
+  difference. The call has no
   `agentScope`, so a `dispatch_plan` that records one is refused. Generate
   its complete argument object using `references/turn-assembly.md`, save it,
   run `dispatch-check` on the saved file (Execution step 2), and pass it

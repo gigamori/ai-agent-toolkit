@@ -14,14 +14,20 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
 - Takes one document holding a todolist + related context.
 - Each turn has one responsibility: it picks a **mode** (and optionally a
   **role**), assembles a prompt carrying that mode's NEVER/DO rules, and runs
-  as **one isolated general-purpose subagent turn**. A step is split when its
-  mode, role, model, authority, or deliverable changes; multiple files or tool
+  as **one isolated subagent turn** — `general-purpose` unless the step names
+  another agent (see "Choosing the agent for a step"). A step is split when its
+  mode, role, model, agent, authority, or deliverable changes; multiple files or tool
   calls alone do not split it. One mode — and at most one role — per turn; they
   are never mixed.
 - Only **autonomous** modes are executed. Interactive modes are surfaced as
   suggestions for you to run natively, not executed; the item stays in the plan
   as a row marked `not run`.
 - Each turn writes a deliverable file; later turns receive earlier files by path.
+- A step can name the agent its turn runs as with `(agent: NAME)`. Before the
+  plan is shown, the skill checks that the agent exists and records its tools;
+  the plan table lists them, and an agent that is not found, or that has no
+  tool to write the deliverable, cannot be approved (see "Choosing the agent
+  for a step").
 - The first plan keeps every todolist item unless you narrow the scope. Work
   that needs a result from another step or a later run stays in the plan, with
   what it waits for stated; it is placed after everything that can run now.
@@ -107,6 +113,9 @@ at once.
 | `--model=<ultra>,<pro>,<basic>` | A shorter way to write the model request you could give in the launch prompt as free text: three values by position (`ultra`, `pro`, `basic`), or one value for the whole run. See "Setting models with `--model`". Default: not given. |
 | `--decider=llm` | Delegate `needs-decision` forks to an inserted turn that decides. Default `human` — the run pauses at the step boundary and shows you the question, except a fork between instructions a model wrote, which an inserted turn decides under either value. See the decision loop below. |
 
+There is no `--agent` flag: name an agent per step with `(agent: NAME)`, or in
+the launch prompt's own words (see "Choosing the agent for a step").
+
 Flags use the `--` form on purpose — never `mode:` / `role:` colon-prefixes,
 which the role-mode hook would capture.
 
@@ -147,7 +156,7 @@ into it, and a refusal at a call is classified afterwards (`blocked`).
 
 A numbered todolist step may carry at most one `(model: VALUE)`, one
 `(effort: basic|pro|ultra)`, one `(thinking: LEVEL)`, one `(workflow-step: ID)`,
-and one `(pj: NAME|none)`
+one `(pj: NAME|none)`, and one `(agent: NAME)`
 (see "Taskflow project context (optional)" below) anywhere on its first
 physical line after the ordinal. Continuation lines are task text. Empty values,
 duplicate keys, an invalid effort or thinking level, an ID absent from the active workflow block,
@@ -206,7 +215,7 @@ is a row with `—` for the turn and `<mode> / not run`. The columns are:
 | `#` | The turn key. |
 | `Step` | The item number and the first line of the item. |
 | `Mode / Role` | The turn's mode and role (`—` when none). |
-| `Agent` | The agent the plan records for the turn. This version has no per-step agent choice, so it reads `general-purpose (skill)`. |
+| `Agent` | The agent the plan records for the turn and where it came from: `NAME (runtime) [scope]` for a named agent, `general-purpose (skill)` for the default. `— not found` or `— cannot write deliverable` follows when the agent's record says so. |
 | `Effort` | The effort and where it came from. |
 | `Model` | The resolved model and granularity, with the request's original wording, source and scope. |
 | `Thinking` | The thinking state, value, source and wording. |
@@ -216,7 +225,8 @@ is a row with `—` for the turn and `<mode> / not run`. The columns are:
 
 Below the table the helper writes `Source:` (where the todolist came from; for a
 session task, the link time and earlier runs), `Contingency:` (the extra turns a
-run may insert, and their caps), `Agents:` (`none` in this version) and
+run may insert, and their caps), `Agents:` (each named agent's definition, tools
+and warnings; `none` when no turn names one) and
 `Ignored metadata:` (marks in an earlier run's deliverable that were not taken
 as requests). The orchestrator then writes its own lines: `Failure & decision
 policy:`, `Constraints:`, `Warnings:` and how to approve.
@@ -226,7 +236,8 @@ your approval to the plan. If you ask for a change before approving, the
 changed plan is written into a new run directory and a new table is shown; the
 one you saw is not edited. If `plan-table` refuses its input (a missing record
 field, an item that matches no turn, a turn that appears on none or on more
-than one project or group line), the run stops `blocked` before approval — the
+than one project or group line, a named agent with no usable record), the run
+stops `blocked` before approval — the
 orchestrator does not write a table by hand instead. `--auto` shows no plan,
 and an amendment's or a stale plan's approval wait keeps the per-turn list
 instead of a table. Pasting the table is a prompt-level rule: the helper keeps
@@ -300,6 +311,80 @@ Under `--auto`, both model and thinking resolutions must qualify as exact.
 Interpretation (e.g. “think deeply” at launch, or a model alias, abbreviation,
 prefix or series) always needs explicit approval of scope and target. Headless,
 that run stops `needs-human` before starting and shows you the resolution.
+
+### Choosing the agent for a step
+
+By default a turn's child runs as `general-purpose`. To run a step's turn as
+another agent, write `(agent: NAME)` on the step's first physical line, next to
+the other metadata, or name the agent in the launch prompt, for the whole run or
+for a step. An empty or repeated `(agent: …)` blocks the run before approval, and
+steps that need different agents are separate steps. The agent is chosen apart
+from the model and the thinking.
+
+- **Priority.** An agent the launch prompt names, then an `(agent: NAME)` in the
+  input document you designated, then `general-purpose`. No host publishes a
+  setting that selects a child's agent, so that step is absent and is not looked
+  for. There is no `--agent` flag.
+- **Checked before approval.** For every agent other than `general-purpose` that
+  a turn names, the skill checks that it exists and records its definition before
+  the plan is shown (under `--auto`, before anything is delegated), once per
+  agent and scope.
+  - On Pi it asks the host's `delegation_contract` `resolve` for the agent with
+    `agentScope: both`. A project agent is used only where the host judges the
+    workspace trusted; otherwise the host falls back to the user agent, and the
+    plan says so under `Warnings:`. The host returns the agent's source (`user`,
+    `project`, or the built-in `general-purpose`), definition file, `tools:` and
+    `disallowedTools`, declared `model:` and trust state. A host build that
+    predates this (the pi-extensions change `c87db96`) returns none of it: the
+    agent exists but its tools are unknown, and the table warns of that.
+  - On Claude Code the skill reads the agent listing that the session's system
+    messages carry (`<type>: <description> (Tools: …)`). It shows a type's tools
+    and nothing else about the definition.
+- **What the table shows.** The `Agent` column names the agent and its scope. The
+  `Agents:` line gives, per agent, its definition source and file, `tools`,
+  `disallowedTools` and declared `model:`, plus warnings: tools unknown, no write
+  tool or shell, a declared model that is not the turn's resolved one. On Claude
+  Code only the tools are known.
+- **What stops approval.** An agent that is not found, and an agent whose known
+  tools hold no write tool and no shell (it cannot write the turn's deliverable).
+  The plan is shown with the reason and offers no approval; answer with another
+  agent or the default, and the changed plan is written into a new run directory
+  and shown again. `dispatch-check` refuses those turns too. An agent whose tools
+  are unknown, or whose declared model differs from the resolved one, is a
+  warning for you to weigh and does not stop approval.
+- **The model stays the plan's.** The call carries the model the plan approved,
+  and neither harness lets an agent's own `model:` replace it. The declared model
+  is shown so a mismatch is visible, not so it is applied.
+- **Under `--auto`.** No table is shown, so the skill runs `plan-table --auto`
+  itself; the helper exits 1 when an agent is not found, cannot write the
+  deliverable, or declares a model that is not the turn's, and the run then stops
+  before any delegation, as `needs-human`.
+- **Inserted turns.** A recovery `debug` turn and a decision turn run as
+  `general-purpose`, whatever agent the turn they follow ran as. A re-execute
+  turn and a decision re-run carry the agent and scope of the turn they run
+  again. The restart judge keeps its own template.
+- **Restricted metadata.** `(agent: …)` is treated like `(model: …)`, `(thinking:
+  …)` and `(pj: …)`: a model-written decision tail can carry it only on an item
+  copied unchanged, and in an earlier run's deliverable used as a follow-up
+  input it is ignored and listed on `Ignored metadata:`.
+
+What this does not cover, and two limits of the Claude Code side that are accepted
+rather than open work:
+
+- On Claude Code the agent types and their tools are read from the system-message
+  listing, not from the `Agent` tool's description, and by the orchestrator: no
+  code checks what it read, and a listing the host filtered shows less.
+- On Claude Code the frontmatter keys that widen a child (`permissionMode`,
+  `hooks`, `mcpServers`) are not in that listing. The `Agents:` line cannot show
+  them, and your approval does not cover them. The skill does not read agent
+  files to find them.
+- On Pi an agent's `extensions:` is not shown: the host's `resolve` does not
+  return it.
+- The record is a copy made at planning. A definition that changes before the
+  call is not detected.
+- An agent whose own text dictates its output form (for example, only a JSON
+  block) can break the status-line contract, and its turn is then `aborted`. No
+  check sees this beforehand.
 
 ## Taskflow project context (optional)
 
@@ -600,9 +685,9 @@ The new plan's approval follows who decided. Your answer is its approval. An
 inserted turn's tail gets a *derived* approval from the approval of the plan it
 replaces, and the new plan keeps that plan's contingency policy, so the turn
 cannot widen a cap, an allowed turn kind or a tool constraint. An item in its tail may carry
-`(model: …)`, `(thinking: …)`, or `(pj: …)` only if it was copied unchanged, apart from its
+`(model: …)`, `(thinking: …)`, `(pj: …)` or `(agent: …)` only if it was copied unchanged, apart from its
 number, from the remaining-steps file, so a model's tail cannot start a new
-model or project requirement; otherwise the run stops as `needs-human`. At most
+model, project or agent requirement; otherwise the run stops as `needs-human`. At most
 **2** amendments from inserted decision turns are made per run. The next one
 stops at an approval wait showing the turn's deliverable path and its tail path;
 if you approve it the amendment continues as your plan, and a run that cannot
@@ -774,11 +859,14 @@ A follow-up run:
 - takes its session project from the `[Progress Session]` header of the turn that
   carries the follow-up input; nothing is carried over from the earlier run;
 - carries `--workflow`, `--decider`, `--roles` and the original launch prompt's
-  model and thinking requests (`--model` and free text alike). A model or
-  thinking request in your follow-up replaces the carried one for that run.
+  model, thinking and agent requests (`--model` and free text alike for the
+  model). A model,
+  thinking or agent request in your follow-up replaces the carried one for that
+  run.
   `selection.scope_ref` reads `carried:<original scope_ref>` for the carried
   request and `followup:<scope>` for the follow-up's own; the table shows the
-  original wording. The rule that a `--model` flag together with a free-text
+  original wording; an agent request is not part of `selection` and has no
+  `scope_ref`. The rule that a `--model` flag together with a free-text
   model request is invalid covers one launch prompt only, not a carried request
   against a follow-up's;
 - never carries `--auto`: its table is always presented and waits for your
@@ -961,12 +1049,26 @@ directory holds:
   table names a record that does not exist yet, and `validate` / `audit` run
   once it does.
 
+  The definition behind a named agent is an `agent` record in `policy.jsonl`,
+  written before the plan is shown, once per agent and scope: `name`, `scope`,
+  `effective_scope`, `project_trusted`, `source` (`user`, `project`,
+  `built-in`), `file`, `tools`, `disallowedTools`, `model`, `description`,
+  `state` (`found`, `not-found`, `tools-unknown`) and `grounds`. `tools: null`
+  means every tool is inherited and `tools: []` none; the last record for a name
+  and scope is the one used. A record holds only what the host publishes, so on
+  Claude Code every field the listing lacks is `null`.
+
   A `dispatch_plan` may also carry `agent` and, on Pi, `agent_scope`, and a
   `delegation` may carry `agent`: the agent the call is approved to name and the
   one it actually named. Absent means `general-purpose`, and a recorded run
   without them reads that way. `dispatch-check` refuses a saved call whose agent
   (Pi: `agent` and `agentScope`; Claude Code: `subagent_type`) differs from the
-  plan's, and a Pi call carrying an `agentScope` the plan did not approve.
+  plan's, a Pi call carrying an `agentScope` the plan did not approve, a turn
+  whose approved agent (other than `general-purpose`) has no usable `agent`
+  record or whose record says not found or cannot write the deliverable, and an
+  inserted turn whose agent breaks the rule in "Choosing the agent for a step".
+  `validate` and `audit` check the same, and the values of every `agent`
+  record.
 
   It is an inspection index, not a resumable scheduler. A follow-up run is a new
   run with its own index and ledger; following one piece of work means walking

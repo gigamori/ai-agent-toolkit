@@ -7,7 +7,7 @@
 //   node delegation_plan.js dispatch-check --file <...> --turn <key>
 //        --call <saved assemble_turn.js output> [same evidence flags]
 //   node delegation_plan.js audit --file <...> [same evidence flags]
-//   node delegation_plan.js plan-table --file <index.md>
+//   node delegation_plan.js plan-table --file <index.md> [--auto]
 //
 // Structures and rules: references/delegation-contract.md. This script never
 // launches a model, a CLI or an agent; it proves the integrity of the data
@@ -83,6 +83,10 @@ const CALL_SHAPES = {
 const PI_AGENT_SCOPES = ["user", "project", "both"];
 const PI_MAX_TIMEOUT_SECONDS = 2147483;
 const DEFAULT_AGENT = "general-purpose";
+const AGENT_STATES = ["found", "not-found", "tools-unknown"];
+const AGENT_SOURCES = ["user", "project", "built-in", "plugin"];
+const WRITE_TOOLS = ["write", "edit", "multiedit", "notebookedit", "bash", "powershell"];
+const NOT_FOUND_ONLY_NULL = ["source", "file", "tools", "disallowedTools", "model", "description", "effective_scope", "project_trusted"];
 const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model", "Thinking", "Route / Deadline", "Project", "Group"];
 const NO_VALUE = "\u2014";
 
@@ -134,6 +138,11 @@ const EVIDENCE_SETS = {
     permission: { required: ["record", "key", "state", "scope", "revision", "grounds"], optional: [] },
     "route-policy": { required: ["record", "key", "route", "state", "constraints", "grounds"], optional: [] },
     "env-model-setting": { required: ["record", "key", "state", "per_effort", "grounds"], optional: [] },
+    agent: {
+      required: ["record", "key", "name", "scope", "effective_scope", "project_trusted", "source", "file",
+        "tools", "disallowedTools", "model", "description", "state", "grounds"],
+      optional: [],
+    },
   },
 };
 
@@ -177,6 +186,65 @@ function isObject(v) {
 
 function isText(v) {
   return typeof v === "string" && v.trim() !== "";
+}
+
+function agentRecordProblems(entry) {
+  const problems = [];
+  const nullOrTexts = (value) => value === null || (Array.isArray(value) && value.every(isText));
+  if (!isText(entry.name)) problems.push("name must be an agent name");
+  for (const field of ["scope", "effective_scope"]) {
+    if (entry[field] !== null && !PI_AGENT_SCOPES.includes(entry[field])) {
+      problems.push(`${field} not in ${PI_AGENT_SCOPES.join("|")}|null`);
+    }
+  }
+  if (entry.project_trusted !== null && typeof entry.project_trusted !== "boolean") problems.push("project_trusted must be true, false or null");
+  if (entry.source !== null && !AGENT_SOURCES.includes(entry.source)) problems.push(`source not in ${AGENT_SOURCES.join("|")}|null`);
+  if (entry.file !== null && !isText(entry.file)) problems.push("file must be a path or null");
+  for (const field of ["tools", "disallowedTools", "model"]) {
+    if (!nullOrTexts(entry[field])) problems.push(`${field} must be a list of names or null`);
+  }
+  if (entry.description !== null && typeof entry.description !== "string") problems.push("description must be text or null");
+  if (!AGENT_STATES.includes(entry.state)) problems.push(`state not in ${AGENT_STATES.join("|")}`);
+  if (!isText(entry.grounds)) problems.push("grounds must name the evidence");
+  if (entry.state === "not-found") {
+    for (const field of NOT_FOUND_ONLY_NULL) {
+      if (entry[field] !== null) problems.push(`a not-found record carries no definition (${field} is not null)`);
+    }
+  }
+  if (entry.state === "tools-unknown" && (entry.tools !== null || entry.disallowedTools !== null)) {
+    problems.push("a tools-unknown record has null tools and disallowedTools");
+  }
+  if ((entry.source === "user" || entry.source === "project") && !isText(entry.file)) problems.push(`a ${entry.source} definition names its file`);
+  if (entry.source === "built-in" && entry.file !== null) problems.push("a built-in agent has no definition file");
+  return problems;
+}
+
+function lastAgentRecord(policy, name, scope) {
+  let found;
+  for (const { entry } of policy.entries) {
+    if (entry.record === "agent" && entry.name === name && (entry.scope ?? null) === scope) found = entry;
+  }
+  return found;
+}
+
+function agentCannotWrite(record) {
+  if (record.state !== "found") return false;
+  const bare = (entry) => entry.replace(/\(.*$/s, "").trim().toLowerCase();
+  const denied = new Set((record.disallowedTools ?? []).filter((entry) => !entry.includes("(")).map(bare));
+  const all = record.tools === null || record.tools.some((entry) => bare(entry) === "*");
+  const granted = all ? WRITE_TOOLS : record.tools.map(bare);
+  return !granted.some((tool) => WRITE_TOOLS.includes(tool) && !denied.has(tool));
+}
+
+function declaredModelNote(record, turn) {
+  if (!Array.isArray(record.model)) return null;
+  const level = new RegExp(`:(?:${THINKING_LEVELS.join("|")})$`);
+  const declared = record.model.map((entry) => entry.replace(level, "")).filter((entry) => entry !== "inherit");
+  if (declared.length === 0) return null;
+  const resolved = turn.selection.resolved_model;
+  if (typeof resolved !== "string") return `turn ${turn.key} binds its model by effort, so the declared model is not compared`;
+  if (declared.some((entry) => entry === resolved || resolved.split("/").pop() === entry)) return null;
+  return `WARNING turn ${turn.key} resolved ${resolved}, not among the declared ${declared.join(", ")}; the turn's model is used`;
 }
 
 // The harness and selection args of a saved assemble_turn.js call.
@@ -521,6 +589,62 @@ class Checker {
     }
   }
 
+  checkApprovedAgent(plan, where) {
+    if (!isObject(plan) || !this.evidence.policy) return;
+    if (plan.agent !== undefined && !isText(plan.agent)) return;
+    const name = plan.agent ?? DEFAULT_AGENT;
+    const scope = plan.agent_scope ?? null;
+    const record = lastAgentRecord(this.evidence.policy, name, scope);
+    if (record === undefined) {
+      this.check(name === DEFAULT_AGENT, where, `agent ${name} has no agent record in the policy evidence (scope ${scope ?? "omitted"})`);
+      return;
+    }
+    const problems = agentRecordProblems(record);
+    if (problems.length > 0) {
+      this.violation(where, `agent record ${record.key} for ${name} is malformed (${problems.join("; ")})`);
+      return;
+    }
+    this.check(record.state !== "not-found", where, `agent ${name} was not found (scope ${scope ?? "omitted"}): a plan using it cannot be approved or dispatched`);
+    this.check(!agentCannotWrite(record), where, `agent ${name} cannot write the turn's deliverable: its tools hold no write tool or shell`);
+  }
+
+  agents() {
+    const policy = this.evidence.policy;
+    if (!policy) return;
+    for (const { line, entry } of policy.entries) {
+      if (entry.record !== "agent") continue;
+      for (const problem of agentRecordProblems(entry)) {
+        this.violation(`${path.basename(policy.file)} line ${line} (agent ${entry.key})`, problem);
+      }
+    }
+    const superseded = new Set(this.ledger.amendments.flatMap(({ entry }) => entry.supersedes || []));
+    for (const { line, entry } of this.ledger.turns) {
+      if (!superseded.has(entry.key)) this.checkApprovedAgent(entry.dispatch_plan, `line ${line} (turn ${entry.key})`);
+    }
+  }
+
+  insertedAgents(only) {
+    const agentOf = (turn) => ({ name: turn.dispatch_plan.agent ?? DEFAULT_AGENT, scope: turn.dispatch_plan.agent_scope ?? null });
+    const show = ({ name, scope }) => `${name}${scope === null ? "" : ` [${scope}]`}`;
+    for (const { line, entry } of this.ledger.turns) {
+      if (only !== undefined && entry.key !== only) continue;
+      if (!DYNAMIC_KINDS.includes(entry.kind) || typeof entry.key !== "string" || !isObject(entry.dispatch_plan)) continue;
+      const where = `line ${line} (turn ${entry.key})`;
+      const own = agentOf(entry);
+      if (entry.kind === "recovery-debug" || entry.kind === "decision-turn") {
+        this.check(own.name === DEFAULT_AGENT, where, `an inserted ${entry.kind} turn names ${DEFAULT_AGENT} (got ${show(own)})`);
+        continue;
+      }
+      const originOf = originKey(entry.key);
+      if (originOf === entry.key) continue;
+      const origin = this.ledger.get(originOf);
+      if (origin === null || origin.record !== "turn" || !isObject(origin.dispatch_plan)) continue;
+      const inherited = agentOf(origin);
+      this.check(own.name === inherited.name && own.scope === inherited.scope, where,
+        `an inserted ${entry.kind} turn carries the agent of its origin turn ${origin.key} (${show(own)} vs ${show(inherited)})`);
+    }
+  }
+
   structure() {
     const ledger = this.ledger;
     const first = ledger.records[0];
@@ -739,6 +863,8 @@ class Checker {
           this.check(entry.role === old.role, where, "rebind keeps role");
           this.check(entry.step === old.step, where, "rebind keeps the step's own work text");
           this.check(sameJson(entry.budget_refs, old.budget_refs), where, "rebind keeps budget_refs from the origin turn");
+          this.check((entry.dispatch_plan?.agent ?? DEFAULT_AGENT) === (old.dispatch_plan?.agent ?? DEFAULT_AGENT)
+            && (entry.dispatch_plan?.agent_scope ?? null) === (old.dispatch_plan?.agent_scope ?? null), where, "rebind keeps the agent and agent scope");
           this.check(entry.plan !== old.plan, where, "a rebind's turn belongs to the new plan");
           this.check(entry.parent === this.mappedParent(old, entry), where, "rebind keeps the loop parent (mapped within the replacement tail)");
         }
@@ -1256,6 +1382,8 @@ class Checker {
     this.approvals();
     this.insertions();
     this.sources();
+    this.insertedAgents();
+    this.agents();
   }
 
   runAudit() {
@@ -1282,7 +1410,7 @@ function evidenceFromFlags(flags, snapshot = {}) {
   const evidence = {};
   if (flags.approvals) evidence.approvals = readEvidenceFile(flags.approvals, ["approval", "contingency"], "approvals", snapshot.approvals);
   if (flags.resolutions) evidence.resolutions = readEvidenceFile(flags.resolutions, ["resolution"], "resolutions", snapshot.resolutions);
-  if (flags.policy) evidence.policy = readEvidenceFile(flags.policy, ["permission", "route-policy", "env-model-setting"], "policy", snapshot.policy);
+  if (flags.policy) evidence.policy = readEvidenceFile(flags.policy, ["permission", "route-policy", "env-model-setting", "agent"], "policy", snapshot.policy);
   return evidence;
 }
 
@@ -1411,6 +1539,8 @@ function opDispatchCheck(args) {
   } else {
     checker.check(plan.agent_scope === undefined, where, `a Claude Code call carries no agentScope; the plan approved ${plan.agent_scope}`);
   }
+  checker.checkApprovedAgent(plan, where);
+  checker.insertedAgents(turnKey);
   const carriedDeadline = call.harness === "pi" ? call.deadline : flagDeadline;
   if (call.harness === "pi" && flagDeadline !== undefined) {
     checker.check(flagDeadline === call.deadline, where, `--deadline (${flagDeadline}) differs from the call's timeout (${call.deadline})`);
@@ -1565,7 +1695,9 @@ function proseValues(lines, label) {
 }
 
 function opPlanTable(args) {
-  const { flags } = parseArguments(args, ["file"]);
+  const auto = args.includes("--auto");
+  const { flags } = parseArguments(args.filter((arg) => arg !== "--auto"), ["file"]);
+  const autoStops = [];
   const index = util.absolutePath(requireFlag(flags, "file"));
   if (path.basename(index) !== "index.md") throw new UsageError("plan-table: --file must be the run's index.md");
   const refuse = (message) => { throw new Refusal(`plan-table: ${message}`); };
@@ -1638,6 +1770,25 @@ function opPlanTable(args) {
     if (!owner.has(key)) refuse(`planned turn ${key} belongs to no item of ${tableName}`);
   }
 
+  const policyFile = path.join(run, "policy.jsonl");
+  const policy = fs.existsSync(policyFile)
+    ? readEvidenceFile(policyFile, ["permission", "route-policy", "env-model-setting", "agent"], "policy") : null;
+  if (policy !== null) {
+    for (const { line, entry } of policy.entries) {
+      if (entry.record !== "agent") continue;
+      for (const problem of agentRecordProblems(entry)) refuse(`policy.jsonl line ${line} (agent ${entry.key}): ${problem}`);
+    }
+  }
+  const agentInfo = new Map(turns.map((turn) => {
+    const name = turn.dispatch_plan.agent ?? DEFAULT_AGENT;
+    const scope = turn.dispatch_plan.agent_scope ?? null;
+    const record = policy === null ? undefined : lastAgentRecord(policy, name, scope);
+    if (record === undefined && name !== DEFAULT_AGENT) {
+      refuse(`turn ${turn.key} names agent ${name} (scope ${scope ?? "omitted"}) but policy.jsonl has no agent record for it`);
+    }
+    return [turn.key, { name, scope, explicit: turn.dispatch_plan.agent !== undefined, record }];
+  }));
+
   const prose = proseLines(text);
   const exactlyOnce = (label, assigned) => {
     for (const key of byKey.keys()) {
@@ -1686,8 +1837,13 @@ function opPlanTable(args) {
     }
     const selection = turn.selection;
     const thinking = selection.thinking;
-    const agent = turn.dispatch_plan.agent === undefined ? `${DEFAULT_AGENT} (skill)` : turn.dispatch_plan.agent;
-    const scope = turn.dispatch_plan.agent_scope === undefined ? "" : ` [${turn.dispatch_plan.agent_scope}]`;
+    const info = agentInfo.get(turn.key);
+    const scope = info.scope === null ? "" : ` [${info.scope}]`;
+    const status = info.record === undefined ? ""
+      : info.record.state === "not-found" ? ` ${NO_VALUE} not found`
+        : agentCannotWrite(info.record) ? ` ${NO_VALUE} cannot write deliverable` : "";
+    const agent = `${info.name} (${info.explicit ? "runtime" : "skill"})${scope}${status}`;
+    if (status !== "") autoStops.push(`turn ${turn.key} Agent: ${agent}`);
     const model = selection.resolved_model === null
       ? `${NO_VALUE} [effort-bound: ${turn.dispatch_plan.args?.effort ?? turn.effort ?? NO_VALUE}]`
       : `${selection.resolved_model} [${selection.granularity}]`;
@@ -1698,7 +1854,7 @@ function opPlanTable(args) {
       turn.key,
       step,
       `${turn.mode} / ${turn.role ?? NO_VALUE}`,
-      `${agent}${scope}`,
+      agent,
       turn.effort === null || turn.effort === undefined ? NO_VALUE : `${turn.effort} (${turn.effort_source})`,
       `${model} \u2190 "${selection.request}" (${selection.source}, ${selection.scope_ref})`,
       thought,
@@ -1746,7 +1902,41 @@ function opPlanTable(args) {
     contingency = `allows ${record.allowed_kinds.join(", ")}; caps: ${caps}`;
   }
   lines.push(`Contingency: ${contingency}`);
-  lines.push("Agents: none");
+  const agentGroups = new Map();
+  for (const item of table.items) {
+    for (const key of item.turns) {
+      const info = agentInfo.get(key);
+      if (info.record === undefined) continue;
+      const id = `${info.name}\u0000${info.scope ?? ""}`;
+      if (!agentGroups.has(id)) agentGroups.set(id, { ...info, using: [] });
+      agentGroups.get(id).using.push(byKey.get(key));
+    }
+  }
+  const agentEntries = [...agentGroups.values()].map(({ name, scope, record, using }) => {
+    const label = `${name}${scope === null ? "" : ` [${scope}]`}`;
+    if (record.state === "not-found") return `${label}: not found (${record.grounds})`;
+    const parts = [`source ${record.source ?? "unknown"}`];
+    if (record.file !== null) parts.push(`file ${record.file}`);
+    if (record.state === "tools-unknown") {
+      parts.push("WARNING tools unknown, so a write tool cannot be checked");
+    } else {
+      if (record.tools !== null) parts.push(`tools ${record.tools.length === 0 ? "none" : record.tools.join(", ")}`);
+      if (record.disallowedTools !== null && record.disallowedTools.length > 0) {
+        parts.push(`disallowedTools ${record.disallowedTools.join(", ")}`);
+      }
+    }
+    if (record.model !== null) parts.push(`declared model ${record.model.join(", ")}`);
+    if (agentCannotWrite(record)) {
+      parts.push("WARNING no write tool or shell, so it cannot write the deliverable and this plan cannot be approved");
+    }
+    for (const turn of using) {
+      const note = declaredModelNote(record, turn);
+      if (note !== null) parts.push(note);
+      if (note !== null && note.startsWith("WARNING")) autoStops.push(note);
+    }
+    return `${label}: ${parts.join("; ")}`;
+  });
+  lines.push(`Agents: ${agentEntries.length === 0 ? "none" : agentEntries.join(" | ").replace(/\r?\n/g, " ")}`);
 
   let ignored = "none";
   const continues = proseValues(prose, "continues")[0];
@@ -1792,6 +1982,12 @@ function opPlanTable(args) {
     if (!same) refuse(`${path.basename(target)} already exists with other content: draw a changed plan in a new run directory`);
   }
   process.stdout.write(content);
+  if (auto && autoStops.length > 0) {
+    const shown = autoStops.slice(0, MAX_PRINTED_VIOLATIONS);
+    for (const stop of shown) process.stdout.write(`VIOLATION auto-stop: ${stop}\n`);
+    if (autoStops.length > shown.length) process.stdout.write(`VIOLATION ... ${autoStops.length - shown.length} more\n`);
+    return 1;
+  }
   return 0;
 }
 
@@ -1800,7 +1996,7 @@ const USAGE = [
   `       node ${SCRIPT}.js audit --file <...> [same evidence flags]`,
   `       node ${SCRIPT}.js amend-todolist --file <index.md> --input <request.json> --approvals <f> --resolutions <f> --policy <f>`,
   `       node ${SCRIPT}.js remaining-steps --file <index.md> --key <decision turn key>`,
-  `       node ${SCRIPT}.js plan-table --file <index.md>`,
+  `       node ${SCRIPT}.js plan-table --file <index.md> [--auto]`,
   `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [--deadline <seconds>, required for a Claude Code call] [same evidence flags]`,
 ];
 

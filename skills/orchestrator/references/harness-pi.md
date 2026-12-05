@@ -75,7 +75,9 @@ risks.
 ### Resolve model and thinking before approval
 
 Choose the source under the Delegation contract, then build `request` for
-`delegation_contract` `resolve`:
+`delegation_contract` `resolve`. This resolve is the turn's model binding and
+names `general-purpose` whatever agent the turn runs as (a resolution reference
+does not pin the agent); the agent has its own check below.
 
 | Model source | Runtime thinking present | No runtime thinking |
 |---|---|---|
@@ -104,18 +106,61 @@ and the opaque returned `resolutionRef` in the plan. For example, a configured
 `basic` profile and `(thinking: high)` send `{effort: "basic", thinking:
 "high"}`; do not select a candidate model yourself.
 
+When the result of this resolve holds an `agent` whose `source` is `user` or
+`project`, `general-purpose` is the user's or the project's own definition, not
+the built-in: once per run, write an `agent` record (Delegation contract §5)
+with `name: "general-purpose"` and `scope: null` (no `agentScope` was passed),
+the other fields copied as Agent existence and definition (below) says. A
+`built-in` source, or a result with no `agent`, writes no record.
+
+### Agent existence and definition (before approval)
+
+A turn whose agent is not `general-purpose` (Delegation contract §2.2) gets its
+`agent` record from `delegation_contract` `resolve`, never from reading agent
+files or settings. Once per distinct agent and scope of the plan, before the
+plan is presented, call `{"operation":"resolve"}` with `agent: <NAME>`,
+`agentScope: "both"`, and a `request` (and `requiredEffort` when classified) of
+the shape one turn that uses the agent sends for its model. `both` lets a
+project agent in only where the host judges the workspace trusted: otherwise
+the host falls back to user scope, and `scope.effective` says so. Take nothing
+from that call's `state`, `binding` or `resolutionRef`: the turn's model is
+bound by its own resolve (Resolve model and thinking), which names
+`general-purpose` with no `agentScope`, so a missing agent never decides the
+model. Record the scope you passed as the turn's `dispatch_plan.agent_scope`.
+
+Write the record (Delegation contract §5) from the outcome:
+
+- The call fails with `Unknown agent: <NAME>` → `state: "not-found"`, `scope`
+  the one passed, every other definition field `null`, `grounds` quoting the
+  failure. Any other failure is `blocked` before approval, quoting it.
+- The result holds `agent` → `state: "found"`; `agent.scope.requested`,
+  `.effective`, `.projectTrusted` become `scope`, `effective_scope`,
+  `project_trusted`; `source`, `tools`, `disallowedTools` and `model` are copied
+  as returned (`source` `built-in` has `filePath` `null`); `agent.filePath`
+  becomes `file`; `description` is `null`; `name` is the requested name.
+- The call succeeds and its result holds no `agent` (a host build that predates
+  the field) → `state: "tools-unknown"`, `source`, `file`, `model`,
+  `effective_scope` and `project_trusted` `null`, `grounds` saying the result
+  carried no agent record. The agent exists, so its tools cannot be checked and
+  the table warns.
+
+When `effective_scope` differs from `scope`, say so under `Warnings:`. The
+record has no `extensions:`: `resolve` returns none, so the `Agents:` line does
+not show an agent's extensions.
+
 ### The subagent route
 
 - One launching `subagent` call per turn, single mode (`agent` and `task`), with
   `nested: false`: generate the complete argument object using `references/turn-assembly.md`, save it, run `dispatch-check` on the saved file (Execution step 2), and pass it unchanged. `task` is the assembled prompt, the binding is the approved
   `expectedResolution` (resolve with `delegation_contract`
-  `{"operation":"resolve"}` — `agent`, `request` as above and
+  `{"operation":"resolve"}` — `agent: "general-purpose"`, `request` as above and
   `requiredEffort` when classified — approve, then pass the returned
   `resolutionRef` alone as the selection; no `model`, `effort` or `thinking`
-  on `subagent`. Give the call the same `agent` and
-  `agentScope` as the resolve; record that `agent` in the turn's
+  on `subagent`. The `subagent` call names the turn's approved agent and, when
+  the turn records one, its `agentScope`: the values its agent check passed
+  (Agent existence and definition). Record that `agent` in the turn's
   `dispatch_plan.agent` (omitted only for `general-purpose`) and any
-  `agentScope` you pass in `dispatch_plan.agent_scope` when the turn record
+  `agentScope` in `dispatch_plan.agent_scope` when the turn record
   is written, before the plan is presented (an approved turn record is never
   edited, so a scope not recorded there is not passed); `dispatch-check`
   refuses a call whose agent or scope differs from them and treats an

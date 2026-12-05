@@ -5,9 +5,10 @@
 ## 何をするか
 
 - todolist + 関連 context を含む1つのドキュメントを受け取る。
-- 各ターンは1つの責務だけを担う。**mode**（任意で **role**）を選び、その mode の NEVER/DO ルールを載せたプロンプトを組み立て、**1つの隔離 general-purpose subagent ターン**として実行する。ステップは mode、role、model、authority、deliverable が変わる箇所で分割する。複数ファイルや複数ツール呼び出しだけでは分割しない。1ターンにつき 1 mode（role は最大1つ）、混在なし。
+- 各ターンは1つの責務だけを担う。**mode**（任意で **role**）を選び、その mode の NEVER/DO ルールを載せたプロンプトを組み立て、**1つの隔離 subagent ターン**として実行する — ステップが別の agent を名指ししない限り `general-purpose`（「ステップの agent を選ぶ」を参照）。ステップは mode、role、model、agent、authority、deliverable が変わる箇所で分割する。複数ファイルや複数ツール呼び出しだけでは分割しない。1ターンにつき 1 mode（role は最大1つ）、混在なし。
 - 実行されるのは **autonomous** mode のみ。interactive mode は実行せず、ネイティブ実行の提案として提示する。その項目は plan に `not run` の行として残る。
 - 各ターンは deliverable ファイルを書き、後続ターンは先行ファイルをパスで受け取る。
+- ステップは `(agent: NAME)` で、そのターンを走らせる agent を名指しできる。plan を示す前に、スキルがその agent の存在を確かめてツールを記録し、plan の表がそれを示す。見つからない agent や、deliverable を書くツールを持たない agent は承認できない（「ステップの agent を選ぶ」を参照）。
 - 範囲を絞らない限り、最初の plan には todolist の全項目が入る。別のステップや後の run の結果を待つ作業も plan に残り、何を待つかが示され、今すぐ走れる作業の後に置かれる。
 - 互いに独立したターンは **並列グループ** として plan に示される。条件は、互いの結果を必要とせず、相手が使うファイルや共有状態に触れず、グループ内で検証・git・インストールを走らせる `execute` ターンが 1 つまで（他の `execute` は plan が名指ししたファイルの編集だけ）であること。グループは、別々の subagent 呼び出しを同時に走らせるハーネス（Claude Code のバックグラウンドターン、Pi の別々の subagent 呼び出し — Pi Studio ホストで 2026-11-28 に計測）では同時に、それ以外では順番に実行される。判断がつかなければ順番のまま。
 - `--auto` なしでは、最初の plan は、run の台帳から helper が描いた 1 つの **plan の表**として、そのまま貼って提示される（「plan の表」を参照）。
@@ -48,6 +49,8 @@ path/to/plan.md に orchestrator を使って
 | `--model=<ultra>,<pro>,<basic>` | 起動プロンプトに自由文で書ける model 要求の、短い書き方。3 つの値なら位置で（`ultra`、`pro`、`basic`）、1 つなら run 全体に当てる。「`--model` で model を指定する」を参照。デフォルト: 指定なし。 |
 | `--decider=llm` | `needs-decision` の分岐を挿入されたターンに裁定させる。デフォルトは `human` — run はステップ境界で止まり、質問を提示する。ただしモデルが書いた指示どうしの分岐は、どちらの値でも挿入されたターンが裁定する。後述の decision ループを参照。 |
 
+`--agent` フラグは無い: agent はステップごとに `(agent: NAME)` で、または起動プロンプトの自分の言葉で指定する（「ステップの agent を選ぶ」を参照）。
+
 フラグは意図的に `--` 形式を使う。`mode:` / `role:` のコロン接頭辞は使わない（role-mode フックに捕捉されるため）。
 
 後続 run は、元の起動の `--workflow`・`--decider`・`--roles` を引き継ぐ（「run の終了後 — 後続 run」を参照）。
@@ -74,7 +77,7 @@ orchestrator はどのターンを委譲する前にも、その経路が利用�
 
 番号付き todolist の各ステップには、ordinal の後の最初の物理行のどこかに
 `(model: VALUE)`、`(effort: basic|pro|ultra)`、`(thinking: LEVEL)` を各最大1つ、
-`(workflow-step: ID)` を最大1つ、`(pj: NAME|none)` を最大1つ（後述の
+`(workflow-step: ID)` を最大1つ、`(pj: NAME|none)` を最大1つ、`(agent: NAME)` を最大1つ（後述の
 「taskflow プロジェクト対応（任意）」を参照）置ける。継続行は task text である。空の値、
 重複キー、不正な effort または thinking level、active workflow に無い ID、active workflow 内の重複 ID、
 または解決できない project は、承認または delegation の前に
@@ -118,7 +121,7 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 | `#` | ターンの key。 |
 | `Step` | 項目番号と、項目の最初の行。 |
 | `Mode / Role` | ターンの mode と role（無いときは `—`）。 |
-| `Agent` | plan がそのターンに記録している agent。この版にはステップごとの agent 選択が無いので、`general-purpose (skill)` と表示される。 |
+| `Agent` | plan がそのターンに記録している agent とその出所: 名指しした agent は `NAME (runtime) [scope]`、既定は `general-purpose (skill)`。agent の記録がそう示すときは、続けて `— not found` または `— cannot write deliverable` が付く。 |
 | `Effort` | effort とその出所。 |
 | `Model` | 解決した model と粒度、要求の元の文言・ source・適用範囲。 |
 | `Thinking` | thinking の状態・値・ source・文言。 |
@@ -126,9 +129,9 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 | `Project` | ターンの project とその出所（無いときは `none (default)`）。 |
 | `Group` | 並列グループの順位。グループが記録されていなければ、ターンを 1 つずつ順に。 |
 
-表の下に helper が `Source:`（todolist の出所。セッションのタスクなら紐づけの時刻と過去の run）、`Contingency:`（run が挿入できる追加ターンとその上限）、`Agents:`（この版では `none`）、`Ignored metadata:`（前の run の deliverable にあって要求としては取らなかった記述）を書く。その下に orchestrator 自身の行として `Failure & decision policy:`、`Constraints:`、`Warnings:`、承認のしかたが続く。
+表の下に helper が `Source:`（todolist の出所。セッションのタスクなら紐づけの時刻と過去の run）、`Contingency:`（run が挿入できる追加ターンとその上限）、`Agents:`（名指しされた各 agent の定義・ツール・警告。どのターンも名指ししなければ `none`）、`Ignored metadata:`（前の run の deliverable にあって要求としては取らなかった記述）を書く。その下に orchestrator 自身の行として `Failure & decision policy:`、`Constraints:`、`Warnings:`、承認のしかたが続く。
 
-表はあなたが読むための写しである。digest は持たず、あなたの承認を plan に結び付けるものでもない。承認前に変更を求めると、変更後の plan は新しい run ディレクトリに書かれて新しい表が示される。見せた表を編集することはしない。`plan-table` が入力を拒否したとき（記録の欄の欠落、どのターンにも当たらない項目、project 行や group 行に 1 回も現れないターンや 2 回以上現れるターン）は、run は承認前に `blocked` で止まる — orchestrator が代わりに表を手で書くことはしない。`--auto` では plan を提示しない。amendment や stale plan の承認待ちは、表ではなくターンごとの一覧のまま。表を貼るのはプロンプト層の規則である: helper は自分の出力を欠落なく保つが、要約してしまうことは防げず、表の下に親が書く行も落とされうる。
+表はあなたが読むための写しである。digest は持たず、あなたの承認を plan に結び付けるものでもない。承認前に変更を求めると、変更後の plan は新しい run ディレクトリに書かれて新しい表が示される。見せた表を編集することはしない。`plan-table` が入力を拒否したとき（記録の欄の欠落、どのターンにも当たらない項目、project 行や group 行に 1 回も現れないターンや 2 回以上現れるターン、使える記録を持たない名指し済みの agent）は、run は承認前に `blocked` で止まる — orchestrator が代わりに表を手で書くことはしない。`--auto` では plan を提示しない。amendment や stale plan の承認待ちは、表ではなくターンごとの一覧のまま。表を貼るのはプロンプト層の規則である: helper は自分の出力を欠落なく保つが、要約してしまうことは防げず、表の下に親が書く行も落とされうる。
 
 ### `--model` で model を指定する
 
@@ -170,6 +173,29 @@ model 要求は、`--model` の値でも自由文でも、末尾に thinking を
 `--auto` でも model と thinking の両方が exact match でなければ実行しない。起動時の
 「深く考えて」などの自然言語や model の略称・別名・接頭辞・系列は、解決先と適用範囲を
 明示承認する必要がある。headless なら開始前に `needs-human` で停止し、解決内容を見せる。
+
+### ステップの agent を選ぶ
+
+既定ではターンの子は `general-purpose` として動く。あるステップのターンを別の agent で走らせるには、ステップの最初の物理行に他の metadata と並べて `(agent: NAME)` を書くか、起動プロンプトで run 全体またはステップ単位に agent を名指しする。空の、または重複した `(agent: …)` は承認前に run を block し、異なる agent が要るステップは別のステップにする。agent は model や thinking とは別に選ばれる。
+
+- **優先順位。** 起動プロンプトが名指しする agent、次にあなたが指定した入力文書の `(agent: NAME)`、最後に `general-purpose`。子の agent を選ぶ設定を公開するホストは無いので、その段は「absent」で、探しに行かない。`--agent` フラグは無い。
+- **承認前に確かめる。** ターンが名指しする `general-purpose` 以外の各 agent について、plan を示す前（`--auto` では何かを委譲する前）に、スキルがその存在を確かめて定義を記録する。agent と scope の組ごとに 1 回。
+  - Pi では、ホストの `delegation_contract` の `resolve` に agent を `agentScope: both` で問い合わせる。project の agent を使うのは、ホストが workspace を trusted と判断するときだけで、そうでなければホストは user の agent に落とし、plan はそれを `Warnings:` に書く。ホストは agent の出所（`user`、`project`、組み込みの `general-purpose`）、定義ファイル、`tools:` と `disallowedTools`、宣言された `model:`、trust の状態を返す。これより前のホストのビルド（pi-extensions の変更 `c87db96` より前）はどれも返さない: agent は存在するがツールが不明で、表がそれを警告する。
+  - Claude Code では、セッションの system メッセージが持つ agent 一覧（`<type>: <description> (Tools: …)`）をスキルが読む。一覧が示すのは type のツールだけで、定義の他のことは示さない。
+- **表が示すもの。** `Agent` 列は agent とその scope を示す。`Agents:` 行は agent ごとに、定義の出所とファイル、`tools`、`disallowedTools`、宣言された `model:` と、警告（ツール不明、書込ツールも shell も無い、宣言 model がそのターンの解決済み model ではない）を示す。Claude Code で分かるのはツールだけ。
+- **承認を止めるもの。** 見つからない agent、および分かっているツールに書込ツールも shell も無い agent（ターンの deliverable を書けない）。plan は理由とともに示され、承認は求めない。別の agent か既定にするかを答えると、変更後の plan が新しい run ディレクトリに書かれて再び示される。`dispatch-check` もそれらのターンを拒否する。ツールが不明な agent、または宣言 model が解決済み model と違う agent は、あなたが量る警告であり、承認は止めない。
+- **model は plan のもののまま。** 呼出しは plan が承認した model を運ぶ。どちらの harness も、agent 自身の `model:` でそれを置き換えることはしない。宣言 model を示すのは食い違いが見えるようにするためで、適用するためではない。
+- **`--auto` では。** 表を示さないので、スキル自身が `plan-table --auto` を走らせる。agent が見つからない、deliverable を書けない、またはターンの model と違う model を宣言しているとき、helper は exit 1 を返し、run は委譲の前に `needs-human` で止まる。
+- **挿入されるターン。** リカバリの `debug` ターンと decision ターンは、直前のターンがどの agent で動いていたかに関わらず `general-purpose` で動く。再 execute ターンと decision の再実行は、やり直すターンの agent と scope を引き継ぐ。restart judge は専用のテンプレートのまま。
+- **制限付き metadata。** `(agent: …)` は `(model: …)`、`(thinking: …)`、`(pj: …)` と同じ扱い: モデルが書いた decision の tail が持てるのは変更なしで写した項目だけで、後続 run の入力とする前の run の deliverable にあっても無視され、`Ignored metadata:` に出る。
+
+これが扱わないことと、Claude Code 側の、未解決の課題ではなく許容している 2 つの限界:
+
+- Claude Code では、agent の type とそのツールは `Agent` ツールの説明ではなく system メッセージの一覧から、orchestrator が読む。読んだ内容を検査するコードは無く、ホストが絞った一覧は見えるものが少ない。
+- Claude Code で子を広げる frontmatter のキー（`permissionMode`、`hooks`、`mcpServers`）は、その一覧に出ない。`Agents:` 行はそれを示せず、あなたの承認もそれをカバーしない。スキルはそれを探すために agent ファイルを読まない。
+- Pi では agent の `extensions:` は示されない: ホストの `resolve` が返さない。
+- 記録は plan を作る時点の写しである。呼出し前に定義が変わっても検出しない。
+- agent 自身の本文が出力形式を指定している（たとえば JSON ブロックだけを返す）と、status 行の契約を破ってそのターンが `aborted` になりうる。事前にそれを見る検査は無い。
 
 ## taskflow プロジェクト対応（任意）
 
@@ -265,7 +291,7 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 決定が **amendment** を伴う場合、再生成されるのは**未実行部分の turn plan だけ**（完了済みターンは不変）で、改訂後の残りは改めて Step 0 ゲートを通す。元の plan は run index に残るので、承認した内容からの drift は常に見える。差し替えの元は2つのうちのどちらかになる: あなたの回答を載せた decision record の `## Amended todolist tail` 節、または、挿入されたターンが裁定し、その `adjudication:` 行が `tail=written` なら、そのターンの tail ファイル。orchestrator は承認済みの tail を台帳ヘルパーに渡し、監査に通った場合だけ改訂を確定する。監査に失敗した場合は従来の計画と試行記録を保ち、延期されたターンも改訂候補のターンも委譲しない。
 
-新しい plan の承認は、誰が裁定したかに従う。あなたの回答がそのまま承認になる。挿入されたターンの tail には、置き換えられる plan の承認からの *derived* 承認が付き、新しい plan はその plan の contingency policy をそのまま引き継ぐので、そのターンは cap・許可するターン種別・ツール制約を広げられない。その tail の項目が `(model: …)`、`(thinking: …)`、`(pj: …)` を持てるのは、番号を除いて残りステップのファイルからそのまま写した項目に限る。モデルが書いた tail から新しい model・thinking・project の要求が生まれないようにするためで、そうでなければ run は `needs-human` で停止する。挿入された decision ターンによる amendment は **1 run につき 2 回まで**。次の 1 回は承認待ちで停止し、そのターンの deliverable のパスと tail のパスを示す。あなたが承認すれば、その amendment はあなたの plan として続き、無人では続けられない run は `needs-human` で終わる。あなた自身の回答による amendment は数えない。
+新しい plan の承認は、誰が裁定したかに従う。あなたの回答がそのまま承認になる。挿入されたターンの tail には、置き換えられる plan の承認からの *derived* 承認が付き、新しい plan はその plan の contingency policy をそのまま引き継ぐので、そのターンは cap・許可するターン種別・ツール制約を広げられない。その tail の項目が `(model: …)`、`(thinking: …)`、`(pj: …)`、`(agent: …)` を持てるのは、番号を除いて残りステップのファイルからそのまま写した項目に限る。モデルが書いた tail から新しい model・thinking・project・agent の要求が生まれないようにするためで、そうでなければ run は `needs-human` で停止する。挿入された decision ターンによる amendment は **1 run につき 2 回まで**。次の 1 回は承認待ちで停止し、そのターンの deliverable のパスと tail のパスを示す。あなたが承認すれば、その amendment はあなたの plan として続き、無人では続けられない run は `needs-human` で終わる。あなた自身の回答による amendment は数えない。
 
 ターンごとの **decision 上限**は 2 回の挿入（workflow spec で上書き可）。数えるのは**挿入されたターン**で、`--decider=llm` ではすべてのフォーク、`human` では挿入ターンに回されたフォークが対象になる — あなたが裁定するフォークは何も挿入せず、上限も存在しない（同じターンが3つ目・4つ目のフォークを持ってきても、そのつど提示される）。上限の目的は無人の run が堂々巡りで裁定し続けるのを止めることであり、毎回あなたの回答を要する run はそもそも堂々巡りできない。ここに上限を置いても安全は増えず、正当な3つ目のフォークが「上限到達」で返ってくるだけになる。上限に達したら `blocked` ではなく `needs-human` で停止する — 2回裁定しても収束しないのは判断過負荷であり、欠けているのは能力ではなくあなたの判断だから。decision 上限とリカバリのサイクル上限は**別々に**数え、どちらも接尾辞列を所有する起点ターンが持つ。**その列に加わるターンは、再実行であれ挿入された debug ターンであれ挿入された decision ターンであれ、すべて起点の残量から使う**（自分用の上限を新たに持たない）。そうでないと、ターンを1つ挿入するだけで毎回新しい上限が湧いてしまう。3つ目の数え方として、ターン単位ではなく run 単位で、挿入された decision ターンによる amendment を数える（上記）。これは前の2つとは別に数える。
 
@@ -331,7 +357,7 @@ orchestrator を起動してからセッションが終わるまで、セッシ�
 - 新しい run ディレクトリと新しい plan `r0` を持ち、前の run の台帳には何も追記しない。index に `continues: <前の run ディレクトリ>` の行を書き、この行が 2 つの run をつなぐ唯一の記録になる。前の run の deliverable はパスで渡す。
 - Step -1 の判定をやり直さない: harness、depth、child check の `scope`、workspace、helper のパスを再利用し、自分の index にも記録する。経路の利用可否はこの run のためにもう 1 回読み、model は解決し直す。
 - セッションの project は、後続の入力を運ぶターンの `[Progress Session]` ヘッダから取る。前の run からは何も引き継がない。
-- `--workflow`、`--decider`、`--roles`、元の起動プロンプトの model 要求と thinking 要求（`--model` と自由文の両方）を引き継ぐ。後続の入力に model や thinking の指定があれば、その run ではそちらで置き換える。`selection.scope_ref` は、引き継いだ要求を `carried:<元の scope_ref>`、後続自身の要求を `followup:<scope>` と書く。表には元の文言が出る。`--model` flag と自由文の model 指定が両方あれば不正とする規則は 1 つの起動プロンプトの中だけのもので、引き継いだ要求と後続の要求の間には当てない。
+- `--workflow`、`--decider`、`--roles`、元の起動プロンプトの model 要求・thinking 要求・agent 要求（model は `--model` と自由文の両方）を引き継ぐ。後続の入力に model・thinking・agent の指定があれば、その run ではそちらで置き換える。`selection.scope_ref` は、引き継いだ要求を `carried:<元の scope_ref>`、後続自身の要求を `followup:<scope>` と書く。表には元の文言が出る。agent 要求は `selection` に載らないので `scope_ref` を持たない。`--model` flag と自由文の model 指定が両方あれば不正とする規則は 1 つの起動プロンプトの中だけのもので、引き継いだ要求と後続の要求の間には当てない。
 - `--auto` を引き継がない: 表は必ず提示し、あなたの明示的な承認を待つ。
 
 todolist は、次のうち最初に当てはまるものから取る:
@@ -395,7 +421,9 @@ run ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` に run ディレクトリを
 
   初期 plan は提示の前に書かれるので、その record と証跡ファイルは承認の前に存在する。承認 record はあなたが承認したときに追記されるので、それまでは plan とその source table の `approval_ref` がまだ存在しない record を指し、`validate` / `audit` はその record ができてから実行する。
 
-  `dispatch_plan` は `agent`（Pi では `agent_scope` も）を、`delegation` は `agent` を持てる。call が名指すことを承認された agent と、実際に名指した agent である。無ければ `general-purpose` と読み、これらを持たない記録済みの run もそう読む。`dispatch-check` は、保存した call の agent（Pi は `agent` と `agentScope`、Claude Code は `subagent_type`）が plan のものと違うとき、また plan が承認していない `agentScope` を Pi の call が持っているときに拒否する。
+  名指しされた agent の定義は `policy.jsonl` の `agent` 記録にあり、plan を示す前に agent と scope の組ごとに 1 つ書く: `name`、`scope`、`effective_scope`、`project_trusted`、`source`（`user`、`project`、`built-in`）、`file`、`tools`、`disallowedTools`、`model`、`description`、`state`（`found`、`not-found`、`tools-unknown`）、`grounds`。`tools: null` は全ツールを継承、`tools: []` はツールなしを意味し、同じ name と scope の最後の記録が使われる。記録が持つのはホストが公開するものだけなので、Claude Code では一覧に無い欄はすべて `null` になる。
+
+  `dispatch_plan` は `agent`（Pi では `agent_scope` も）を、`delegation` は `agent` を持てる。call が名指すことを承認された agent と、実際に名指した agent である。無ければ `general-purpose` と読み、これらを持たない記録済みの run もそう読む。`dispatch-check` は、保存した call の agent（Pi は `agent` と `agentScope`、Claude Code は `subagent_type`）が plan のものと違うとき、plan が承認していない `agentScope` を Pi の call が持っているとき、承認済みの agent（`general-purpose` 以外）が使える `agent` 記録を持たないターンや、記録が not found または deliverable を書けないと示すターン、挿入されたターンの agent が「ステップの agent を選ぶ」の規則を破っているときに拒否する。`validate` と `audit` も同じことを検査し、すべての `agent` 記録の値も検査する。
 
   検査用インデックスであり、再開可能なスケジューラではない。後続 run は自分の index と台帳を持つ新しい run で、一連の作業を追うには `continues:` 行を辿る。以前の `adaptive-effort-v1` の run は読取り専用で保持される。
 

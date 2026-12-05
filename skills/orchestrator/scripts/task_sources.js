@@ -63,7 +63,7 @@ function derive(input) {
   return { plan, items: rows.map(({ item, text, mode }) => {
     const matches = previousGroup.get(text);
     const from = matches?.length === 1 && newGroup.get(text).length === 1 ? matches[0] : null;
-    const restricted = /\(\s*(model|pj|thinking):/.test(text.split('\n', 1)[0]);
+    const restricted = /\(\s*(model|pj|thinking|agent):/.test(text.split('\n', 1)[0]);
     if (origin === 'model' && ((modes.has(mode) && from?.mode !== mode) || (restricted && !from))) {
       fail(`model tail item ${item} requires an unchanged, unique prior item for its authority`);
     }

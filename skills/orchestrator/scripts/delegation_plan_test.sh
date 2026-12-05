@@ -515,6 +515,24 @@ function deepCopy(v) {
   return JSON.parse(JSON.stringify(v));
 }
 
+let agentSeq = 0;
+
+function agentRecord(fields) {
+  agentSeq += 1;
+  return {
+    record: "agent", key: `ag${agentSeq}`, name: "reviewer", scope: null, effective_scope: null, project_trusted: null,
+    source: "user", file: "/a/agent.md", tools: null, disallowedTools: null, model: null, description: null,
+    state: "found", grounds: "resolve result agent", ...fields,
+  };
+}
+
+function notFoundRecord(fields) {
+  return agentRecord({
+    source: null, file: null, effective_scope: null, project_trusted: null, state: "not-found",
+    grounds: "resolve failed: Unknown agent", ...fields,
+  });
+}
+
 function findRecord(built, record, keyField, keyValue) {
   return built.ledger.find((r) => r.record === record && r[keyField] === keyValue);
 }
@@ -1457,6 +1475,8 @@ const scenarios = {
     const scoped = findTurn(built.ledger, "03").dispatch_plan;
     scoped.agent = "reviewer";
     scoped.agent_scope = "user";
+    built.evidence.policy.push(agentRecord({ scope: "user", effective_scope: "user", project_trusted: true, tools: ["read", "write"] }),
+      agentRecord({ tools: ["read", "write"] }));
     emit(built);
     const pi = piCall("host-ref-x");
     const cc = ccCall("sonnet");
@@ -1474,21 +1494,139 @@ const scenarios = {
     const built = buildBase();
     const plan = findTurn(built.ledger, "02").dispatch_plan;
     const delegation = findRecord(built, "delegation", "id", "d2");
-    if (variant === "match") { plan.agent = "reviewer"; delegation.agent = "reviewer"; }
-    if (variant === "pi-scope") { plan.agent = "reviewer"; plan.agent_scope = "project"; delegation.agent = "reviewer"; }
+    const reviewer = (scope) => built.evidence.policy.push(agentRecord({ scope, effective_scope: scope, tools: ["read", "write"] }));
+    if (variant === "match") { plan.agent = "reviewer"; delegation.agent = "reviewer"; reviewer(null); }
+    if (variant === "pi-scope") { plan.agent = "reviewer"; plan.agent_scope = "project"; delegation.agent = "reviewer"; reviewer("project"); }
     if (variant === "legacy-default") delegation.agent = "general-purpose";
-    if (variant === "mismatch") { plan.agent = "reviewer"; delegation.agent = "general-purpose"; }
-    if (variant === "delegation-omits") plan.agent = "reviewer";
-    if (variant === "delegation-other") delegation.agent = "reviewer";
+    if (variant === "mismatch") { plan.agent = "reviewer"; delegation.agent = "general-purpose"; reviewer(null); }
+    if (variant === "delegation-omits") { plan.agent = "reviewer"; reviewer(null); }
+    if (variant === "delegation-other") { delegation.agent = "reviewer"; reviewer(null); }
     if (variant === "bad-plan-agent") plan.agent = "";
     if (variant === "bad-scope") plan.agent_scope = "global";
     if (variant === "bad-delegation-agent") delegation.agent = "";
     emit(built);
   },
+  "agent-status"() {
+    const variant = process.argv[3];
+    const built = buildBase();
+    const plan = findTurn(built.ledger, "02").dispatch_plan;
+    const delegation = findRecord(built, "delegation", "id", "d2");
+    const named = !variant.startsWith("default-");
+    if (named) { plan.agent = "reviewer"; delegation.agent = "reviewer"; }
+    const write = ["write", "edit", "multiedit", "notebookedit", "bash", "powershell"];
+    const records = {
+      found: () => [agentRecord({ tools: ["read", "write"] })],
+      "tools-inherited": () => [agentRecord({})],
+      "star-tools": () => [agentRecord({ tools: ["*"] })],
+      "shell-with-specifier": () => [agentRecord({ tools: ["read", "Bash(git:*)"] })],
+      "specifier-denial": () => [agentRecord({ tools: ["Bash"], disallowedTools: ["Bash(rm:*)"] })],
+      "tools-unknown": () => [agentRecord({ state: "tools-unknown" })],
+      "last-found": () => [notFoundRecord({}), agentRecord({ tools: ["read", "write"] })],
+      "not-found": () => [notFoundRecord({})],
+      "last-not-found": () => [agentRecord({ tools: ["read", "write"] }), notFoundRecord({})],
+      "read-only": () => [agentRecord({ tools: ["read", "grep"] })],
+      "empty-tools": () => [agentRecord({ tools: [] })],
+      "denied-write": () => [agentRecord({ tools: ["Bash", "Edit"], disallowedTools: ["bash", "edit"] })],
+      "extension-write": () => [agentRecord({ tools: ["read", "wiki_write"] })],
+      "inherited-all-denied": () => [agentRecord({ disallowedTools: write })],
+      "no-record": () => [],
+      "default-read-only": () => [agentRecord({ name: "general-purpose", tools: ["read"] })],
+      "default-found": () => [agentRecord({ name: "general-purpose", source: "built-in", file: null })],
+      "bad-source": () => [agentRecord({ source: "registry" })],
+      "bad-tools": () => [agentRecord({ tools: "read" })],
+      "bad-model": () => [agentRecord({ model: [""] })],
+      "bad-state": () => [agentRecord({ state: "lost" })],
+      "bad-scope": () => [agentRecord({ scope: "global" })],
+      "bad-trusted": () => [agentRecord({ project_trusted: "yes" })],
+      "bad-description": () => [agentRecord({ description: 5 })],
+      "user-without-file": () => [agentRecord({ file: null })],
+      "builtin-with-file": () => [agentRecord({ source: "built-in" })],
+      "not-found-with-tools": () => [notFoundRecord({ tools: ["read"] })],
+      "unknown-with-tools": () => [agentRecord({ state: "tools-unknown", tools: ["read"] })],
+      "missing-grounds": () => { const r = agentRecord({}); delete r.grounds; return [r]; },
+      "extra-key": () => [agentRecord({ digest: "x" })],
+      "duplicate-key": () => [agentRecord({ key: "agx" }), agentRecord({ key: "agx" })],
+    }[variant];
+    built.evidence.policy.push(...records());
+    emit(built);
+    const pi = piCall("host-ref-x");
+    const cc = ccCall("sonnet");
+    fs.writeFileSync("pi-reviewer.json", JSON.stringify({ ...pi, agent: "reviewer" }));
+    fs.writeFileSync("cc-reviewer.json", JSON.stringify({ ...cc, subagent_type: "reviewer" }));
+  },
+  "agent-superseded"() {
+    const built = buildRebind();
+    findTurn(built.ledger, "03").dispatch_plan.agent = "reviewer";
+    Object.assign(findTurn(built.ledger, "03b"), { rebinds: null, budget_refs: { recovery_owner: "03b", decision_owner: "03b", restart_owner: "03b" } });
+    built.evidence.policy.push(notFoundRecord({}));
+    emit(built, { model: "opus" });
+  },
+  "rebind-agent"() {
+    const variant = process.argv[3];
+    const built = buildRebind();
+    const old = findTurn(built.ledger, "03").dispatch_plan;
+    const replacement = findTurn(built.ledger, "03b").dispatch_plan;
+    const reviewer = (scope) => built.evidence.policy.push(agentRecord({ scope, effective_scope: scope, tools: ["read", "write"] }));
+    if (variant === "kept") {
+      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
+      Object.assign(replacement, { agent: "reviewer", agent_scope: "user" });
+      reviewer("user");
+    }
+    if (variant === "kept-default") replacement.agent = "general-purpose";
+    if (variant === "changed") {
+      replacement.agent = "reviewer";
+      reviewer(null);
+    }
+    if (variant === "dropped") {
+      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
+      reviewer("user");
+    }
+    if (variant === "scope-changed") {
+      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
+      Object.assign(replacement, { agent: "reviewer", agent_scope: "both" });
+      reviewer("user");
+      reviewer("both");
+    }
+    emit(built, { model: "opus" });
+  },
+  "inserted-agents"() {
+    const variant = process.argv[3];
+    const built = buildDecisionAmend(true);
+    const plan = (key) => findTurn(built.ledger, key).dispatch_plan;
+    const delegate = (id, agent) => { findRecord(built, "delegation", "id", id).agent = agent; };
+    built.evidence.policy.push(agentRecord({ tools: ["read", "write"] }),
+      agentRecord({ scope: "user", effective_scope: "user", tools: ["read", "write"] }));
+    if (variant === "inherited") {
+      plan("02").agent = "reviewer"; plan("02b").agent = "reviewer"; delegate("d2", "reviewer"); delegate("d6", "reviewer");
+    }
+    if (variant === "inherited-scope") {
+      Object.assign(plan("02"), { agent: "reviewer", agent_scope: "user" });
+      Object.assign(plan("02b"), { agent: "reviewer", agent_scope: "user" });
+      delegate("d2", "reviewer"); delegate("d6", "reviewer");
+    }
+    if (variant === "rerun-default") { plan("02").agent = "reviewer"; delegate("d2", "reviewer"); }
+    if (variant === "rerun-scope") {
+      Object.assign(plan("02"), { agent: "reviewer", agent_scope: "user" });
+      plan("02b").agent = "reviewer";
+      delegate("d2", "reviewer"); delegate("d6", "reviewer");
+    }
+    if (variant === "decision-turn-agent") { plan("02a").agent = "reviewer"; delegate("d5", "reviewer"); }
+    if (variant === "debug-agent" || variant === "debug-default") {
+      const template = findTurn(built.ledger, "02a");
+      built.ledger.push({
+        ...deepCopy(template), key: "02c", kind: "recovery-debug", step: "debug the failure", parent: "02", inputs: ["02"],
+        budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: "02c" },
+        selection: { ...deepCopy(template.selection), resolution_ref: "res-02c" },
+        dispatch_plan: { route: "native-subagent", args: { model: "sonnet" }, ...variant === "debug-agent" && { agent: "reviewer" } },
+      });
+      built.evidence.resolutions.push({ ...deepCopy(built.evidence.resolutions.find((r) => r.key === "res-02a")), key: "res-02c", turn: "02c" });
+    }
+    emit(built);
+  },
   "plan-table"() {
     const variant = process.argv[3] || "default";
     const here = process.cwd().split(path.sep).join("/");
-    for (const name of ["r0-table.md", "next-steps.json", "expected.md"]) fs.rmSync(name, { force: true });
+    for (const name of ["r0-table.md", "next-steps.json", "expected.md", "policy.jsonl"]) fs.rmSync(name, { force: true });
     fs.rmSync("prior", { recursive: true, force: true });
     const built = buildBase();
     const turn = (key) => findTurn(built.ledger, key);
@@ -1538,12 +1676,85 @@ const scenarios = {
       rows = [cellsOf("01", "1: survey the module layout"), cellsOf("02", "1: survey the module layout"), interactiveRow,
         cellsOf("03", "3: review the change")];
     }
-    if (variant === "agents") {
+    let agents = "none";
+    let policyRecords = null;
+    const reviewerBase = { name: "reviewer", scope: "user", effective_scope: "user", project_trusted: true, file: "/a/reviewer.md", tools: ["read", "write"] };
+    const reviewer2Base = { name: "reviewer2", source: "project", file: "/p/reviewer2.md" };
+    const reviewerLine = "reviewer [user]: source user; file /a/reviewer.md; tools read, write";
+    const reviewer2Line = "reviewer2: source project; file /p/reviewer2.md";
+    const namesReviewer = () => {
       turn("02").dispatch_plan.agent = "reviewer";
       turn("02").dispatch_plan.agent_scope = "user";
+      rows[2][3] = "reviewer (runtime) [user]";
+    };
+    const namesReviewer2 = () => {
       turn("03").dispatch_plan.agent = "reviewer2";
-      rows[2][3] = "reviewer [user]";
-      rows[3][3] = "reviewer2";
+      rows[3][3] = "reviewer2 (runtime)";
+    };
+    const unwritable = ` ${dash} cannot write deliverable`;
+    const cannotWrite = "WARNING no write tool or shell, so it cannot write the deliverable and this plan cannot be approved";
+    if (variant === "agents") {
+      namesReviewer(); namesReviewer2();
+      policyRecords = [agentRecord({ ...reviewerBase, disallowedTools: ["bash"], model: ["sonnet"] }), agentRecord(reviewer2Base)];
+      agents = `${reviewerLine}; disallowedTools bash; declared model sonnet | ${reviewer2Line}`;
+    }
+    if (variant === "agents-model") {
+      namesReviewer(); namesReviewer2();
+      policyRecords = [agentRecord({ ...reviewerBase, disallowedTools: ["bash"], model: ["opus"] }), agentRecord({ ...reviewer2Base, model: ["haiku"] })];
+      agents = `${reviewerLine}; disallowedTools bash; declared model opus; WARNING turn 02 resolved sonnet, not among the declared opus; the turn's model is used`
+        + ` | ${reviewer2Line}; declared model haiku; turn 03 binds its model by effort, so the declared model is not compared`;
+    }
+    if (variant === "agents-model-level") {
+      namesReviewer(); namesReviewer2();
+      policyRecords = [agentRecord({ ...reviewerBase, model: ["sonnet:high"] }), agentRecord({ ...reviewer2Base, model: ["inherit"] })];
+      agents = `${reviewerLine}; declared model sonnet:high | ${reviewer2Line}; declared model inherit`;
+    }
+    if (variant === "agents-not-found") {
+      namesReviewer();
+      policyRecords = [notFoundRecord({ name: "reviewer", scope: "user", grounds: "resolve failed: Unknown agent: reviewer" })];
+      rows[2][3] += ` ${dash} not found`;
+      agents = "reviewer [user]: not found (resolve failed: Unknown agent: reviewer)";
+    }
+    if (variant === "agents-cannot-write") {
+      namesReviewer();
+      policyRecords = [agentRecord({ ...reviewerBase, tools: ["read", "grep"] })];
+      rows[2][3] += unwritable;
+      agents = `reviewer [user]: source user; file /a/reviewer.md; tools read, grep; ${cannotWrite}`;
+    }
+    if (variant === "agents-tools-empty") {
+      namesReviewer();
+      policyRecords = [agentRecord({ ...reviewerBase, tools: [] })];
+      rows[2][3] += unwritable;
+      agents = `reviewer [user]: source user; file /a/reviewer.md; tools none; ${cannotWrite}`;
+    }
+    if (variant === "agents-tools-unknown") {
+      namesReviewer();
+      policyRecords = [agentRecord({ ...reviewerBase, tools: null, state: "tools-unknown" })];
+      agents = "reviewer [user]: source user; file /a/reviewer.md; WARNING tools unknown, so a write tool cannot be checked";
+    }
+    if (variant === "agents-default-record") {
+      policyRecords = [agentRecord({ name: "general-purpose", source: "built-in", file: null })];
+      agents = "general-purpose: source built-in";
+    }
+    if (variant === "agents-last-wins") {
+      namesReviewer();
+      policyRecords = [notFoundRecord({ name: "reviewer", scope: "user" }), agentRecord(reviewerBase)];
+      agents = reviewerLine;
+    }
+    if (variant === "agent-no-policy") namesReviewer();
+    if (variant === "agent-no-record") {
+      namesReviewer();
+      policyRecords = [agentRecord({ ...reviewerBase, scope: null })];
+    }
+    if (variant === "agent-bad-record") {
+      namesReviewer();
+      policyRecords = [agentRecord({ ...reviewerBase, state: "lost" })];
+    }
+    if (variant === "agent-incomplete-record") {
+      namesReviewer();
+      const record = agentRecord(reviewerBase);
+      delete record.grounds;
+      policyRecords = [record];
     }
     if (variant === "thinking") {
       turn("01").selection.thinking = { state: "fixed", value: "high", source: "runtime", request: "think high" };
@@ -1623,8 +1834,9 @@ const scenarios = {
       "| # | Step | Mode / Role | Agent | Effort | Model | Thinking | Route / Deadline | Project | Group |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
       ...rows.map((cells) => `| ${cells.join(" | ")} |`), "",
-      `Source: ${origin}`, `Contingency: ${contingency}`, "Agents: none", `Ignored metadata: ${ignored}`,
+      `Source: ${origin}`, `Contingency: ${contingency}`, `Agents: ${agents}`, `Ignored metadata: ${ignored}`,
     ];
+    if (policyRecords !== null) writeJsonl("policy.jsonl", policyRecords);
     fs.writeFileSync("expected.md", lines.join("\n") + "\n");
   },
   "md-v2-index"() {
@@ -1763,6 +1975,25 @@ expect_table() {
   pass=$((pass + 1))
 }
 
+expect_auto_stop() {
+  local label=$1 expected=$2 count=$3; shift 3
+  local status violations
+  set +e
+    (cd "$tmp" && node "$script" "$@" > out.txt 2> err.txt)
+    status=$?
+  set -e
+  violations=$(grep -c '^VIOLATION auto-stop: ' "$tmp/out.txt" || true)
+  if [[ $status -ne 1 || -s "$tmp/err.txt" || "$violations" != "$count" ]] || ! grep -qF "VIOLATION auto-stop: $expected" "$tmp/out.txt"; then
+    printf 'FAIL %s: expected exit 1 with %s auto-stop line(s) including %s (exit %s, %s found): %s\n' "$label" "$count" "$expected" "$status" "$violations" "$(cat "$tmp/out.txt" "$tmp/err.txt")" >&2
+    exit 1
+  fi
+  if ! head -c "$(wc -c < "$tmp/expected.md")" "$tmp/out.txt" | cmp -s - "$tmp/expected.md" || ! cmp -s "$tmp/r0-table.md" "$tmp/expected.md"; then
+    printf 'FAIL %s: the table before the auto-stop lines differs from the expected one\n' "$label" >&2
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
 with_calls() {
   local helper=$1 label=$2 expected=$3 turn=$4; shift 4
   "$helper" "$label: Pi call" "$expected" dispatch-check --file ledger.jsonl --turn "$turn" --call pi.json "$@"
@@ -1869,6 +2100,89 @@ bad-scope|validate|dispatch_plan.agent_scope not in user|project|both
 bad-delegation-agent|validate|delegation.agent must be an agent name
 CASES
 
+for variant in found tools-inherited star-tools shell-with-specifier specifier-denial tools-unknown last-found; do
+  build agent-status "$variant"
+  expect_ok "agent-status $variant: validate accepts the agent record" validate --file ledger.jsonl "${EV[@]}"
+  expect_ok "agent-status $variant: audit accepts the agent record" audit --file ledger.jsonl "${EV[@]}"
+  expect_ok "agent-status $variant: dispatch-check passes a Pi call naming the agent" dispatch-check --file ledger.jsonl --turn 02 --call pi-reviewer.json "${EV[@]}"
+  expect_ok "agent-status $variant: dispatch-check passes a Claude Code call naming the agent" dispatch-check --file ledger.jsonl --turn 02 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+done
+build agent-status default-found
+expect_ok "a recorded built-in general-purpose passes validate" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "a recorded built-in general-purpose passes dispatch-check" dispatch-check --file ledger.jsonl --turn 02 --call pi.json "${EV[@]}"
+while IFS='|' read -r variant reason; do
+  build agent-status "$variant"
+  expect_violation "agent-status $variant: validate rejects the plan" "$reason" validate --file ledger.jsonl "${EV[@]}"
+  expect_violation "agent-status $variant: audit rejects the plan" "$reason" audit --file ledger.jsonl "${EV[@]}"
+  expect_violation "agent-status $variant: dispatch-check rejects a Pi call" "$reason" dispatch-check --file ledger.jsonl --turn 02 --call pi-reviewer.json "${EV[@]}"
+  expect_violation "agent-status $variant: dispatch-check rejects a Claude Code call" "$reason" dispatch-check --file ledger.jsonl --turn 02 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+done <<'CASES'
+not-found|agent reviewer was not found (scope omitted): a plan using it cannot be approved or dispatched
+last-not-found|agent reviewer was not found (scope omitted): a plan using it cannot be approved or dispatched
+no-record|agent reviewer has no agent record in the policy evidence (scope omitted)
+read-only|agent reviewer cannot write the turn's deliverable: its tools hold no write tool or shell
+empty-tools|agent reviewer cannot write the turn's deliverable: its tools hold no write tool or shell
+denied-write|agent reviewer cannot write the turn's deliverable: its tools hold no write tool or shell
+extension-write|agent reviewer cannot write the turn's deliverable: its tools hold no write tool or shell
+inherited-all-denied|agent reviewer cannot write the turn's deliverable: its tools hold no write tool or shell
+CASES
+build agent-status default-read-only
+with_calls expect_violation "a user general-purpose definition without a write tool is rejected like any other agent" "agent general-purpose cannot write the turn's deliverable" 02 "${EV[@]}"
+while IFS='|' read -r variant reason; do
+  build agent-status "$variant"
+  expect_violation "agent-status $variant: validate rejects the record" "$reason" validate --file ledger.jsonl "${EV[@]}"
+  expect_violation "agent-status $variant: audit rejects the record" "$reason" audit --file ledger.jsonl "${EV[@]}"
+done <<'CASES'
+bad-source|source not in user|project|built-in|plugin|null
+bad-tools|tools must be a list of names or null
+bad-model|model must be a list of names or null
+bad-state|state not in found|not-found|tools-unknown
+bad-scope|scope not in user|project|both|null
+bad-trusted|project_trusted must be true, false or null
+bad-description|description must be text or null
+user-without-file|a user definition names its file
+builtin-with-file|a built-in agent has no definition file
+not-found-with-tools|a not-found record carries no definition (tools is not null)
+unknown-with-tools|a tools-unknown record has null tools and disallowedTools
+CASES
+while IFS='|' read -r variant reason; do
+  build agent-status "$variant"
+  expect_refused "agent-status $variant: validate refuses the evidence file" "$reason" validate --file ledger.jsonl "${EV[@]}"
+done <<'CASES'
+missing-grounds|agent misses grounds
+extra-key|agent has unlisted keys: digest
+duplicate-key|duplicate agent key at line 3: agx
+CASES
+build agent-superseded
+expect_ok "a superseded turn that names a not-found agent does not fail the audit" audit --file ledger.jsonl "${EV[@]}"
+
+for variant in kept kept-default; do
+  build rebind-agent "$variant"
+  expect_ok "rebind-agent $variant: a rebind that keeps the agent and scope passes the audit" audit --file ledger.jsonl "${EV[@]}"
+done
+for variant in changed dropped scope-changed; do
+  build rebind-agent "$variant"
+  expect_violation "rebind-agent $variant: a rebind that changes the agent or scope is rejected" "rebind keeps the agent and agent scope" audit --file ledger.jsonl "${EV[@]}"
+done
+
+for variant in plain inherited inherited-scope debug-default; do
+  build inserted-agents "$variant"
+  expect_ok "inserted-agents $variant: validate accepts the inserted turns' agents" validate --file ledger.jsonl "${EV[@]}"
+  expect_ok "inserted-agents $variant: audit accepts the inserted turns' agents" audit --file ledger.jsonl "${EV[@]}"
+done
+while IFS='|' read -r variant reason; do
+  build inserted-agents "$variant"
+  expect_violation "inserted-agents $variant: validate rejects it" "$reason" validate --file ledger.jsonl "${EV[@]}"
+  expect_violation "inserted-agents $variant: audit rejects it" "$reason" audit --file ledger.jsonl "${EV[@]}"
+done <<'CASES'
+rerun-default|an inserted decision-rerun turn carries the agent of its origin turn 02 (general-purpose vs reviewer)
+rerun-scope|an inserted decision-rerun turn carries the agent of its origin turn 02 (reviewer vs reviewer [user])
+decision-turn-agent|an inserted decision-turn turn names general-purpose (got reviewer)
+debug-agent|an inserted recovery-debug turn names general-purpose (got reviewer)
+CASES
+build inserted-agents rerun-default
+expect_violation "dispatch-check rejects an inserted rerun whose agent is not its origin turn's" "an inserted decision-rerun turn carries the agent of its origin turn 02" dispatch-check --file ledger.jsonl --turn 02b --call pi.json "${EV[@]}"
+
 mutant_dir="$tmp/mutant"
 mkdir -p "$mutant_dir"
 for name in delegation_plan gate_util amend_todolist task_sources taskflow_pj; do
@@ -1893,6 +2207,26 @@ done <<'CASES'
 agent|checker.check(call.agent === approvedAgent,|checker.check(true,|pi-default-user.json||dispatch agent differs from the approved one (general-purpose vs reviewer)
 agentScope|checker.check(call.agentScope === plan.agent_scope,|checker.check(true,|pi-reviewer-both.json||dispatch agentScope differs from the approved one (both vs user)
 CASES
+while IFS='|' read -r label original replacement variant turn call reason; do
+  cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+  (cd "$tmp" && node -e '
+    const fs = require("fs");
+    const [file, original, replacement] = process.argv.slice(1);
+    const source = fs.readFileSync(file, "utf8");
+    if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+    fs.writeFileSync(file, source.replace(original, replacement));
+  ' "$mutant_dir/delegation_plan.js" "$original" "$replacement")
+  build $variant
+  script="$mutant_dir/delegation_plan.js"
+  expect_ok "control: a dispatch-check without the $label check passes $call" dispatch-check --file ledger.jsonl --turn "$turn" --call "$call" "${EV[@]}"
+  script=$real_script
+  expect_violation "the revised dispatch-check rejects $call" "$reason" dispatch-check --file ledger.jsonl --turn "$turn" --call "$call" "${EV[@]}"
+done <<'CASES'
+not-found agent|this.check(record.state !== "not-found",|this.check(true,|agent-status not-found|02|pi-reviewer.json|agent reviewer was not found
+unwritable agent|this.check(!agentCannotWrite(record),|this.check(true,|agent-status read-only|02|pi-reviewer.json|agent reviewer cannot write the turn's deliverable
+missing agent record|this.check(name === DEFAULT_AGENT, where, `agent ${name} has no agent record|this.check(true, where, `agent ${name} has no agent record|agent-status no-record|02|pi-reviewer.json|agent reviewer has no agent record
+inserted agent|this.check(own.name === inherited.name && own.scope === inherited.scope,|this.check(true,|inserted-agents rerun-default|02b|pi.json|an inserted decision-rerun turn carries the agent of its origin turn 02
+CASES
 build "dispatch-calls"
 cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
 (cd "$tmp" && node -e '
@@ -1905,6 +2239,22 @@ cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
 ' "$mutant_dir/delegation_plan.js")
 script="$mutant_dir/delegation_plan.js"
 expect_ok "control: a dispatch-check without the agent comparison passes a Pi call naming another agent than the legacy plan's" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-other-agent.json "${EV[@]}"
+script=$real_script
+
+build rebind-agent changed
+cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+(cd "$tmp" && node -e '
+  const fs = require("fs");
+  const file = process.argv[1];
+  const source = fs.readFileSync(file, "utf8");
+  const original = "this.check((entry.dispatch_plan?.agent ?? DEFAULT_AGENT) === (old.dispatch_plan?.agent ?? DEFAULT_AGENT)";
+  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+  fs.writeFileSync(file, source.replace(original, "this.check(true || (entry.dispatch_plan?.agent ?? DEFAULT_AGENT) === (old.dispatch_plan?.agent ?? DEFAULT_AGENT)"));
+' "$mutant_dir/delegation_plan.js")
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the agent" audit --file ledger.jsonl "${EV[@]}"
+build rebind-agent scope-changed
+expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the scope" audit --file ledger.jsonl "${EV[@]}"
 script=$real_script
 
 build "v1-ledger"
@@ -2592,7 +2942,7 @@ stale-table|does not name plan r1
 all-done|no remaining step
 CASES
 
-for variant in default pj split agents thinking crlf next-steps next-steps-prior ignored ignored-other-file contingency; do
+for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins thinking crlf next-steps next-steps-prior ignored ignored-other-file contingency; do
   build plan-table "$variant"
   expect_table "plan-table draws the $variant plan before any approval record exists" plan-table --file index.md
   expect_table "plan-table draws the $variant plan again with the same bytes" plan-table --file index.md
@@ -2605,6 +2955,32 @@ if cmp -s "$tmp/r0-table.md" "$tmp/altered.md" || ! cmp -s "$tmp/r0-table.md" "$
   exit 1
 fi
 pass=$((pass + 1))
+
+for variant in default agents agents-model-level agents-tools-unknown agents-default-record agents-last-wins; do
+  build plan-table "$variant"
+  expect_table "plan-table --auto draws the $variant plan and stops nothing" plan-table --file index.md --auto
+done
+build plan-table agents-model
+expect_auto_stop "plan-table --auto stops on a declared model the turn did not resolve, and not on an effort-bound one" "WARNING turn 02 resolved sonnet, not among the declared opus" 1 plan-table --file index.md --auto
+build plan-table agents-not-found
+expect_auto_stop "plan-table --auto stops on a not-found agent" "turn 02 Agent: reviewer (runtime) [user] — not found" 1 plan-table --file index.md --auto
+build plan-table agents-cannot-write
+expect_auto_stop "plan-table --auto stops on an agent without a write tool" "turn 02 Agent: reviewer (runtime) [user] — cannot write deliverable" 1 plan-table --file index.md --auto
+build plan-table agents-tools-empty
+expect_auto_stop "plan-table --auto stops on an agent with no tools" "turn 02 Agent: reviewer (runtime) [user] — cannot write deliverable" 1 plan-table --file index.md --auto
+build plan-table agents-not-found
+cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+(cd "$tmp" && node -e '
+  const fs = require("fs");
+  const file = process.argv[1];
+  const source = fs.readFileSync(file, "utf8");
+  const original = "if (auto && autoStops.length > 0) {";
+  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+  fs.writeFileSync(file, source.replace(original, "if (false && autoStops.length > 0) {"));
+' "$mutant_dir/delegation_plan.js")
+script="$mutant_dir/delegation_plan.js"
+expect_table "control: a plan-table without the auto-stop passes a plan naming a not-found agent under --auto" plan-table --file index.md --auto
+script=$real_script
 
 while IFS='|' read -r variant reason; do
   build plan-table "$variant"
@@ -2638,6 +3014,10 @@ no-table|r0-task-sources.json is missing or unreadable
 foreign-table|r0-task-sources.json does not name plan r0
 table-no-items|r0-task-sources.json lacks items
 two-plans|the ledger must hold the initial plan alone
+agent-no-policy|turn 02 names agent reviewer (scope user) but policy.jsonl has no agent record for it
+agent-no-record|turn 02 names agent reviewer (scope user) but policy.jsonl has no agent record for it
+agent-bad-record|state not in found|not-found|tools-unknown
+agent-incomplete-record|agent misses grounds
 contingency-missing|contingency policy cp9 is not a contingency record
 contingency-no-file|cannot read approvals.jsonl
 next-steps-missing|next-steps.json is missing or unreadable
@@ -2648,6 +3028,9 @@ if ! grep -q "other content" "$tmp/r0-table.md"; then
   printf 'FAIL table-exists: a refused plan-table replaced the existing table\n' >&2
   exit 1
 fi
+build plan-table agent-no-record
+expect_refused "plan-table --auto refuses what plan-table refuses" "turn 02 names agent reviewer (scope user) but policy.jsonl has no agent record for it" plan-table --file index.md --auto
+expect_usage "plan-table --auto still needs --file" "--file is required" plan-table --auto
 expect_usage "plan-table needs --file" "--file is required" plan-table
 expect_usage "plan-table needs the run's index.md" "--file must be the run's index.md" plan-table --file ledger.jsonl
 

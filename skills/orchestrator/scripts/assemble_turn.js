@@ -177,7 +177,8 @@ function main() {
   } else if (input.harness === "cc") {
     text(input.description, "description");
     if (!["sonnet", "opus", "haiku", "fable"].includes(input.model)) fail("model: invalid Claude Code binding");
-    result = { description: input.description, prompt: task, subagent_type: "general-purpose", model: input.model, run_in_background: true };
+    const type = input.agent == null ? "general-purpose" : text(input.agent, "agent");
+    result = { description: input.description, prompt: task, subagent_type: type, model: input.model, run_in_background: true };
   } else fail("harness: expected pi or cc");
   process.stdout.write(JSON.stringify(result) + "\n");
 }

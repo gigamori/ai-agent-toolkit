@@ -144,6 +144,14 @@ if (process.argv[3] === '--negative-control') {
     const o = args({harness:'cc', description:'Inspect example source', model:'sonnet'});
     assert.deepEqual(o,{description:'Inspect example source',prompt:args({}).task,subagent_type:'general-purpose',model:'sonnet',run_in_background:true});
   });
+  test('Claude Code names the approved agent as subagent_type and general-purpose when none is approved', () => {
+    const cc = {harness:'cc', description:'Inspect example source', model:'sonnet'};
+    assert.equal(args({...cc, agent:'reviewer'}).subagent_type, 'reviewer');
+    assert.equal(args({...cc, agent:'llm-wiki:wiki-lint'}).subagent_type, 'llm-wiki:wiki-lint');
+    assert.equal(args({...cc, agent:undefined}).subagent_type, 'general-purpose');
+    assert.equal(args({...cc, agent:null}).subagent_type, 'general-purpose');
+    assert.deepEqual(Object.keys(args({...cc, agent:'reviewer'})).sort(), ['description','model','prompt','run_in_background','subagent_type']);
+  });
   test('planned split, amendment, recovery, decision and rerun preserve their contracts', () => {
     const cases = [['planned','execute','ok|failed|blocked|needs-human|needs-decision'],['planned','review-doc','ok|blocked|needs-human|needs-decision'],
       ['recovery-debug','debug','ok|blocked|needs-human|needs-decision'],['recovery-reexecute','execute','ok|failed|blocked|needs-human|needs-decision'],
@@ -227,6 +235,7 @@ if (process.argv[3] === '--negative-control') {
     ['a string timeout', {timeout:'60'}, /timeout: expected integer/],
     ['a timeout above the Pi limit', {timeout:2147484}, /timeout: expected integer/],
     ['an unknown agent scope', {agentScope:'global'}, /agentScope: invalid/],
+    ['a blank Claude Code agent', {harness:'cc', description:'d', model:'sonnet', agent:' '}, /agent: expected non-empty string/],
     ['a missing Claude Code description', {harness:'cc', model:'sonnet'}, /description: expected non-empty string/],
     ['an unknown Claude Code model', {harness:'cc', description:'d', model:'gpt'}, /model: invalid Claude Code binding/],
     ['a missing Claude Code model', {harness:'cc', description:'d'}, /model: invalid Claude Code binding/],
