@@ -198,6 +198,18 @@ code, so an editor keeps these true for cc and pi alike:
     take this lock, so a run-llm step and a batch run of the same run dir are
     not kept apart.
 
+## Base directory and run-dir allocation
+
+**I5** (2026-12-06): relative paths resolve against one base directory on every backend, and a run dir is never reused by default. Rulings: base is the directory of the XML (a `<replan>` continuation uses the original's); the old premise "orchestrator cwd = subagent cwd" is withdrawn; `new-run-dir` is adopted; an explicit `--run-dir` is unchanged.
+
+- **One computation of the base.** `llmgate.workflow_base_dir` / `load_workflow` are the only place run-llm commands derive it: the XML's directory, or for a continuation the `base_dir` the builder attempt recorded in `<id>_replan.json` (`admit_replan` writes it). A continuation whose entry has no `base_dir` is an error, not a fallback. A command that takes the XML from the orchestrator and needs agents, rules, expect-file or a judgment cwd goes through them.
+- **expect-file has no cwd branch.** `stepio._missing_expected`, `record_result`, `adjudicate_answer` and `apply_result` take `base_dir` as a required keyword; a new caller that cannot name one is the defect, not a reason to default.
+- **The base line is run-llm only.** `stepio.WORKING_DIRECTORY` goes into a step prompt that has a `result_path` and into the `<replan>` builder prompt that has one. run-cc and run-pi prompts do not carry it (their children run in the base). The decider has no wfrun-built prompt, so it does not get the line either; run-cc's decider runs in the base, run-llm's does not.
+- **The `-llm` tail is load-bearing.** The `vars.json` hook in `references/run-llm.md` ("Enforcement boundaries") matches `-llm/vars.json`. `new-run-dir --llm` puts the serial number before the tail (`<name>_<ts>-2-llm`); a change to allocation keeps the tail last.
+- **Allocation is `os.mkdir` without `exist_ok`.** `state.allocate_run_dir` takes the first free of `stem`, `stem-2`, ...; the workflow name goes through `state.sanitize_name` first. `--run-dir` still creates with `exist_ok` and relies on `run.lock` (I4).
+- **Multi-facet judgment.** All three facets are touched; run-cc / run-pi behavior is unchanged except the default run dir name (serial suffix, `run dir:` line on stderr, sanitized name). `references/run-cc.md`, `references/run-llm.md` (step 6, the `ask=` line) and `references/spec.md` were updated; `references/run-pi.md` does not mention either and needs no edit. `references/run-llm.md` sits just under the one-Pi-read byte limit (`tests/test_reference_read_size.py`): run that test after editing it.
+- **Not covered by tests.** Whether a child follows the base line, and whether a subshell `cd` leaves the orchestrator's cwd alone, were not measured on any harness.
+
 ## Test knowledge gate
 
 The test files under `scripts/tests/` carry no comments and no docstrings — they are read by

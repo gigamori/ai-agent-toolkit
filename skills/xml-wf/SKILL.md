@@ -30,7 +30,7 @@ The canonical spec is `references/spec.md`.
 Always invoke the runner as (`${CLAUDE_SKILL_DIR}` resolves to this skill's directory):
 ```bash
 WFRUN="env PYTHONPATH=${CLAUDE_SKILL_DIR}/scripts uv run python -m wfrun"
-$WFRUN {validate|run|resume|plan|viz|prompt|record|decide|models|poll|stop|judge|dispatch|wait|interp|eval|ask} ...
+$WFRUN {validate|run|resume|plan|viz|new-run-dir|prompt|record|decide|models|poll|stop|judge|dispatch|wait|interp|eval|ask} ...
 ```
 
 ## Mode dispatch (decide from the arguments)

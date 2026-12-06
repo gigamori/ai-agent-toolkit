@@ -10,9 +10,50 @@ guarantee the same path up to that point.
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
 import time
 from pathlib import Path
+
+MAX_RUN_DIR_ATTEMPTS = 1000
+
+_UNSAFE_NAME_CHARS = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
+
+
+class RunDirError(Exception):
+    """No run directory could be created (nothing was made under that name)."""
+
+
+def sanitize_name(name: str) -> str:
+    """One path element from a workflow name: unsafe characters become `_`,
+    surrounding whitespace and dots go, and an empty result is `wf`."""
+    cleaned = _UNSAFE_NAME_CHARS.sub("_", name).strip(" \t\r\n.")
+    return cleaned or "wf"
+
+
+def allocate_run_dir(root: str | Path, stem: str, tail: str = "") -> Path:
+    """Create a new run directory under `root` and return it. The name is
+    `stem`, then `stem-2`, `stem-3`, ... (each followed by `tail`); an
+    existing directory is never reused or written to."""
+    root = Path(root)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise RunDirError(f"cannot create runs root {root}: {e}") from e
+    for n in range(1, MAX_RUN_DIR_ATTEMPTS + 1):
+        name = (stem if n == 1 else f"{stem}-{n}") + tail
+        path = root / name
+        try:
+            os.mkdir(path)
+        except FileExistsError:
+            continue
+        except OSError as e:
+            raise RunDirError(f"cannot create run dir {path}: {e}") from e
+        return path
+    raise RunDirError(
+        f"no free run dir name for {stem}{tail} under {root} after "
+        f"{MAX_RUN_DIR_ATTEMPTS} tries")
 
 
 class RunState:

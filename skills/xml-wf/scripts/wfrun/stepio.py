@@ -44,20 +44,17 @@ def write_text_atomic(path: str | Path, text: str) -> None:
 
 
 def _missing_expected(expect_file: str, variables: dict, step_id: str,
-                      base_dir: str | Path | None) -> list[str]:
+                      base_dir: str | Path) -> list[str]:
     """expect-file paths (comma-separated, {var}-interpolated) that do not
-    exist. Relative paths resolve against `base_dir` when given -- the same
-    directory the step's subprocess ran in -- mirroring
-    executor._missing_expected. With base_dir=None they resolve against the
-    caller's cwd (run-llm's documented "orchestrator cwd = subagent
-    cwd" premise)."""
+    exist. Relative paths resolve against `base_dir`, the workflow's base
+    directory on every backend -- mirroring executor._missing_expected."""
     paths = interpolate(expect_file, variables)
     missing = []
     for part in (p.strip() for p in paths.split(",")):
         if not part:
             continue
         path = Path(part)
-        if not path.is_absolute() and base_dir is not None:
+        if not path.is_absolute():
             path = Path(base_dir) / path
         if not path.is_file():
             missing.append(part)
@@ -162,6 +159,18 @@ nothing after it: {sentinel}
 Your reply to the caller must be a single line starting with "OK {step_id}" \
 or "ERROR:". A DECISION: request is a final response like any other: write \
 it to the file above and reply "OK {step_id}"."""
+
+WORKING_DIRECTORY = """\
+## Working directory
+Relative paths in this prompt are relative to {base}. Use them as absolute
+paths under {base}, and do not change directory. A command that must run in
+{base} may run in a subshell: (cd "{base}" && <command>). When you return a
+path, return it as the task writes it."""
+
+
+def working_directory_block(base_dir: str | Path) -> str:
+    return WORKING_DIRECTORY.format(base=Path(base_dir).resolve().as_posix())
+
 
 DECISION_RESOLVED_HEADER = """\
 ## Decisions resolved
@@ -373,6 +382,7 @@ def build_step_prompt_parts(wf: model.Workflow, step: model.Step, variables: dic
         user_parts.append(RESULT_PROTOCOL.format(
             result_path=result_path, step_id=step.id,
             sentinel=sentinel or sentinel_line(step.id)))
+        user_parts.append(working_directory_block(base_dir))
     user_parts.append(GUARDRAILS)
     if value_output_rule_applies(step):
         user_parts.append(VALUE_LINE_RULE)
@@ -414,7 +424,9 @@ def build_replan_prompt_parts(node, variables: dict,
                               agents_cache: dict[str, AgentDef],
                               fix: str | None = None,
                               result_path: str | None = None,
-                              constraint: str | None = None) -> tuple[str, str]:
+                              constraint: str | None = None,
+                              base_dir: str | Path | None = None
+                              ) -> tuple[str, str]:
     """(system_text, user_text) for a replan builder call: role in the system
     part, the planning contract + variables + task in the user part.
 
@@ -425,7 +437,13 @@ def build_replan_prompt_parts(node, variables: dict,
     `constraint` is one extra contract bullet the caller knows about and this
     builder does not — today only the pi Executor's REPLAN_PI_CONSTRAINT.
     Omitted, the prompt carries no such bullet, which
-    is what the cc path and `wfrun prompt` (run-llm) send."""
+    is what the cc path and `wfrun prompt` (run-llm) send.
+
+    `base_dir` is the workflow's base directory; with `result_path` (run-llm,
+    where the builder does not run in it) it is stated in the prompt."""
+    if result_path and base_dir is None:
+        raise StepIOError(f"replan '{node.id}': base_dir is required with "
+                          "result_path")
     try:
         task = interpolate(node.task, variables)
     except InterpError as e:
@@ -459,6 +477,8 @@ def build_replan_prompt_parts(node, variables: dict,
         output_contract=(REPLAN_OUTPUT_FILE.format(result_path=result_path)
                          if result_path else REPLAN_OUTPUT_INLINE),
     )
+    if result_path:
+        user += "\n\n" + working_directory_block(base_dir)
     system = "" if role_body is None else f"<role>\n{role_body}\n</role>"
     return system, user
 
@@ -466,9 +486,11 @@ def build_replan_prompt_parts(node, variables: dict,
 def build_replan_prompt(node, variables: dict,
                         agents_cache: dict[str, AgentDef],
                         fix: str | None = None,
-                        result_path: str | None = None) -> str:
+                        result_path: str | None = None,
+                        base_dir: str | Path | None = None) -> str:
     system, user = build_replan_prompt_parts(node, variables, agents_cache,
-                                             fix=fix, result_path=result_path)
+                                             fix=fix, result_path=result_path,
+                                             base_dir=base_dir)
     return f"{system}\n\n{user}" if system else user
 
 
@@ -753,7 +775,7 @@ def apply_result(step: model.Step, res, vars_path: str | Path,
                  log_path: str | Path | None = None,
                  result_path: str | Path = "<result>",
                  outputs_dir: str | Path | None = None,
-                 base_dir: str | Path | None = None,
+                 *, base_dir: str | Path,
                  decisions_dir: str | Path | None = None,
                  decision_prefix: str | None = None) -> tuple[str, str]:
     """The second half of `wfrun wait`, parallel to run-llm's `record_result`:
@@ -776,12 +798,10 @@ def apply_result(step: model.Step, res, vars_path: str | Path,
     default off the result path and the bare step id, as run-llm's
     `_record_file` does.
 
-    `base_dir` resolves relative `expect-file` paths. `wait` MUST pass
-    the same directory `dispatch` gave the wrapper as cwd (the XML's parent):
-    unlike run-llm -- where the orchestrator and the subagent share a
-    cwd by construction -- `wait` can be invoked from anywhere,
-    so checking expect-file against the caller's cwd would report a
-    correctly-written artifact as missing.
+    `base_dir` resolves relative `expect-file` paths. `wait` passes the
+    same directory `dispatch` gave the wrapper as cwd (the XML's parent):
+    `wait` can be invoked from anywhere, so checking expect-file against
+    the caller's cwd would report a correctly-written artifact as missing.
 
     Returns (status, message) like record_result -- including "decision",
     whose class `classify_result()` already assigned ("aborted" is decided
@@ -870,8 +890,13 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
                       decisions_dir: str | Path | None = None,
                       decision_prefix: str | None = None,
                       decider: str = model.DECIDER_HUMAN,
-                      expect_request: str | None = None) -> tuple[str, str]:
+                      expect_request: str | None = None,
+                      *, base_dir: str | Path) -> tuple[str, str]:
     """Settle the step's open decision request (`record --answer`).
+
+    `base_dir` is the workflow's base directory, where form (a) looks for
+    the step's expect-file.
+
 
     Returns ("ok", msg) for form (a) -- the payload's own output becomes the
     step's value and nothing re-runs -- or ("rerun", msg) for form (b), where
@@ -945,7 +970,8 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
             f"decision {rid} ({answer_file}): {'; '.join(answer_errors)}; "
             f"the request lists {len(payload.options)} option(s) in {request_file}")
 
-    b_reason = _decision_b_reason(step, payload, vars_path, result_path)
+    b_reason = _decision_b_reason(step, payload, vars_path, result_path,
+                                  base_dir)
     if not b_reason:
         b_reason = decision_mod.answer_b_reason(answer, payload.recommendation)
     verdict = "b" if b_reason else "a"
@@ -1000,13 +1026,12 @@ def adjudicate_answer(step: model.Step, result_path: str | Path,
     return status, message
 
 
-def _decision_b_reason(step: model.Step, payload, vars_path, result_path
-                       ) -> str | None:
+def _decision_b_reason(step: model.Step, payload, vars_path, result_path,
+                       base_dir: str | Path) -> str | None:
     """Why this ruling must re-run the step, or None if (a) is still open.
 
     Mirrors the batch predicate on the inputs run-llm actually has;
-    expect-file resolves against the caller's cwd, run-llm's standing
-    "orchestrator cwd = subagent cwd" premise.
+    expect-file resolves against the workflow's base directory.
     """
     if not payload.work_complete:
         return decision_mod.B_REASON_WORK_STATE_STOPPED
@@ -1027,7 +1052,8 @@ def _decision_b_reason(step: model.Step, payload, vars_path, result_path
     except (OSError, json.JSONDecodeError) as e:
         raise StepIOError(f"cannot load vars file {vars_path}: {e}")
     try:
-        missing = _missing_expected(step.expect_file, variables, step.id, None)
+        missing = _missing_expected(step.expect_file, variables, step.id,
+                                    base_dir)
     except InterpError as e:
         raise StepIOError(f"step '{step.id}' expect-file: {e}")
     return decision_mod.B_REASON_MISSING_FILE if missing else None
@@ -1065,7 +1091,8 @@ def _reply_claim(reply: str | None) -> str | None:
 
 def record_result(step: model.Step, result_path: str | Path,
                   vars_path: str | Path, log_path: str | Path | None = None,
-                  reply: str | None = None) -> tuple[str, str]:
+                  reply: str | None = None,
+                  *, base_dir: str | Path) -> tuple[str, str]:
     """Read a subagent's result file, update the vars file, append the log.
 
     Returns (status, message): status is "ok" / "error" / "aborted" /
@@ -1085,8 +1112,8 @@ def record_result(step: model.Step, result_path: str | Path,
     all) apart from one that finished but never touched the file (reply
     claims ok).
 
-    expect-file paths are checked here too (relative paths resolve against the
-    orchestrator's cwd — where the subagent also ran).
+    expect-file paths are checked here too (relative paths resolve against
+    `base_dir`, the workflow's base directory).
 
     On Claude Code the step subagent's transcript is checked for refused tool
     calls first (ccdeny): one found makes the step `error: denied` whatever
@@ -1110,7 +1137,7 @@ def record_result(step: model.Step, result_path: str | Path,
         return "error", f"error: denied (details: {check.transcript})"
     deny_check = None if check.verdict == ccdeny.NOT_APPLICABLE else check.label
     status, message = _record_file(step, result_path, vars_path, log_path,
-                                   reply, handle, deny_check)
+                                   reply, handle, deny_check, base_dir)
     if check.verdict == ccdeny.NO_TRANSCRIPT:
         # Its own line: a decision verdict ends in the answer path the
         # orchestrator copies into its next command.
@@ -1120,7 +1147,8 @@ def record_result(step: model.Step, result_path: str | Path,
 
 def _record_file(step: model.Step, result_path: Path, vars_path: str | Path,
                  log_path: str | Path | None, reply: str | None,
-                 handle: dict | None, deny_check: str | None) -> tuple[str, str]:
+                 handle: dict | None, deny_check: str | None,
+                 base_dir: str | Path) -> tuple[str, str]:
     """`record_result`'s decision table over the result file and the reply."""
     claim = _reply_claim(reply)
 
@@ -1189,11 +1217,8 @@ def _record_file(step: model.Step, result_path: Path, vars_path: str | Path,
     else:
         if step.expect_file:
             try:
-                # base_dir=None: cwd-relative, per run-llm's documented
-                # "orchestrator cwd = subagent cwd" premise (see the
-                # docstring above and apply_result's base_dir note).
                 missing = _missing_expected(step.expect_file, variables,
-                                            step.id, None)
+                                            step.id, base_dir)
             except InterpError as e:
                 status, message = "error", f"error: step '{step.id}' expect-file: {e}"
                 _append_log(log_path, step, status, result_path, deny_check=deny_check)

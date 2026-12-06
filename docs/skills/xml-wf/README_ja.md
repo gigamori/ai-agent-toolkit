@@ -307,6 +307,12 @@ wfrun viz      <wf.xml> [--out FILE]    # 制御フローの mermaid フロー�
 run ディレクトリに記録された backend を使い再判定しないため、1つの run が2つの CLI に
 またがることはない。
 
+`--run-dir` を省くと、`run` は新しいディレクトリ `<runs-root>/<name>_<ts>` を作り
+（`<name>` は workflow 名を 1 つのパス要素にしたもので、ファイル名に使えない文字は `_`
+になる）、既存のものは再利用しない。名前が使われていれば `<ts>` の後ろに `-2`、`-3`、…が
+付く。名前を推測できなくなるため、`run` は開始前に `run dir: <path>` を stderr に出す。
+明示した `--run-dir` はそのまま使う。
+
 `validate --backend llm` は `run-llm` が渡す指定。XML 自体を検査するだけで CLI は
 起動せず、モデル名を catalog と照合することもない。`run-llm` はモデルを
 オーケストレータ自身の subagent 機能を通して解決するため。
@@ -326,6 +332,7 @@ run 開始時に `note:` 行で列挙される。`resume` は backend と同じ�
 経由しない）:
 
 ```
+wfrun new-run-dir <wf.xml> --runs-root DIR [--llm]   # 新しい run ディレクトリを作りパスを表示。--llm は名前を -llm で終える
 wfrun prompt <wf.xml> <id> --vars V --out PROMPT [--result RESULT] [--fix TEXT] [--new-cycle] [--redispatch JUDGE_REPLY]
 wfrun record <wf.xml> <id> --result RESULT --vars V [--log LOG] [--reply LINE] [--answer FILE] [--debug-reply LINE] [--decider human|llm]
 wfrun poll   <handle.json> [--wait]     # done(0) / running(10) / deadline-exceeded(11)
@@ -388,8 +395,11 @@ wfrun wait     <handle.json> --max SEC --vars V [--log LOG]
 ```
 wfrun interp <text> --vars V            # {var} 参照を補間
 wfrun eval   <expr> --vars V            # test= 式を評価 → true/false
-wfrun ask    <question> [--vars V] [--model basic] [--backend auto|cc|pi] [--quiet] [--log LOG]
+wfrun ask    <question> [--vars V] [--model basic] [--backend auto|cc|pi] [--base-dir D | --xml XML] [--quiet] [--log LOG]
 ```
+
+`--xml XML` は、その workflow の base ディレクトリ（replan の continuation なら元の
+workflow のもの）で判定を実行する。`--base-dir` とは併用できない。
 
 `--backend`（既定 `auto`）: 判定を `claude` CLI（`cc`）または `pi` CLI（`pi`）の
 どちらへ dispatch するかを指定する。`auto` は `CLAUDE_CODE_SESSION_ID`（非空なら
@@ -402,8 +412,10 @@ wfrun ask    <question> [--vars V] [--model basic] [--backend auto|cc|pi] [--qui
 - `--permission-mode` は、解決後のツールが書き込み可能なステップにのみ転送される。
   survey/review ステップには読み取り専用の `tools=` を与え、広げた権限が届かない
   ようにする。
-- 名前付きロールの解決・rules 相対パス・サブプロセス cwd はすべて **XML ファイルを
-  含むディレクトリ** を基準とする。そのディレクトリは Claude の config tree
+- 名前付きロールの解決・rules 相対パス・expect-file・サブプロセス cwd はすべて
+  **XML ファイルを含むディレクトリ**（replan の continuation では元の workflow の
+  もの）を基準とする。どの backend でも同じで、`run-llm` ではプロンプトがそれを伝える。
+  そのディレクトリは Claude の config tree
   （`~/.claude`、および設定時は `$CLAUDE_CONFIG_DIR` — 両方が保護対象）配下に
   あってはならない。
 

@@ -161,9 +161,11 @@ cannot give — the Deliverable-file principle below is that route.
 **Deliverable-file principle**: when the agent itself writes files
 (recommended), name the output path in the task body and use
 `output-type="value"` + "return only the file path as your final response" to
-pass the path downstream. Write paths **relative to the current directory**
-and make sure agents do not absolutize them (the subprocess cwd is the
-directory containing the XML file). Set `expect-file=` on such steps: the
+pass the path downstream. Write paths **relative to the base directory** (the
+directory containing the XML file; a `<replan>` continuation uses the original
+workflow's) and make sure agents do not absolutize them. run-cc and run-pi run
+each step with the base as its cwd; run-llm cannot, so its prompt states the
+base and expect-file is checked against it. Set `expect-file=` on such steps: the
 ERROR:/[BLOCKED: protocols only catch *compliant* failure reports, while
 expect-file verifies the deliverable itself.
 
@@ -344,6 +346,7 @@ system channel (run-cc: --append-system-prompt)
 user channel
   task body ({var}-substituted)    ← interpolation failure = undefined reference = immediate error
   response protocol (run-llm only)
+  working directory line (run-llm only; states the base for relative paths)
   guardrails (fixed text)
 ```
 
@@ -652,8 +655,8 @@ wfrun viz <wf.xml> [--out FILE]                         # mermaid flowchart of t
   files usually need `acceptEdits` (the default follows the permissions in the
   project's `.claude/settings.json`). Give survey/review steps a read-only
   `tools=` so the widened permission never reaches them
-- Named-role resolution, rules-relative paths, and the subprocess cwd are all
-  based on **the directory containing the XML file**
+- Named-role resolution, rules-relative paths, expect-file and the subprocess
+  cwd are all based on **the directory containing the XML file** (the base)
 - That directory must not be inside Claude's config tree — `~/.claude`, or the
   `$CLAUDE_CONFIG_DIR` dir when set (both protected) — the CLI demands
   interactive write approval under its own config tree, so file-writing steps

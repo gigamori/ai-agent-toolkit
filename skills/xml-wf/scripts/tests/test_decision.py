@@ -1092,6 +1092,8 @@ class RunLlmAdjudicationTestCase(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self._cwd = os.getcwd()
         os.chdir(self.root)
+        self.base = self.root / "xml"
+        self.base.mkdir()
         (self.root / "steps").mkdir()
         self.vars = self.root / "vars.json"
         self.vars.write_text("{}", encoding="utf-8")
@@ -1112,13 +1114,14 @@ class RunLlmAdjudicationTestCase(unittest.TestCase):
 
     def record(self, text):
         self.result.write_text(text, encoding="utf-8")
-        return stepio.record_result(self.step, self.result, self.vars, self.log)
+        return stepio.record_result(self.step, self.result, self.vars, self.log,
+                                    base_dir=self.base)
 
     def answer(self, body):
         path = self.root / "ans.md"
         path.write_text(body, encoding="utf-8")
         return stepio.adjudicate_answer(self.step, self.result, self.vars,
-                                        path, self.log)
+                                        path, self.log, base_dir=self.base)
 
 
 class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
@@ -1132,7 +1135,7 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
         self.assertIn("DECISION:", filed.read_text(encoding="utf-8"))
 
     def test_form_a_sets_the_var_without_re_running(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.record(payload())
         status, message = self.answer("option: 1\ngo with A")
         self.assertEqual(status, "ok")
@@ -1147,7 +1150,7 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
         self.assertIn(decision_mod.B_REASON_WORK_STATE_STOPPED, message)
 
     def test_complete_without_output_re_runs_instead_of_failing(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         status, _ = self.record(payload(output=None))
         self.assertEqual(status, "decision")
         status, message = self.answer("option: 1\ngo with A")
@@ -1162,14 +1165,14 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
         self.assertNotIn("at-resume", message)
 
     def test_unlisted_option_forces_a_re_run(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.record(payload())
         status, message = self.answer("option: none\ndo something else")
         self.assertEqual(status, "rerun")
         self.assertIn(decision_mod.B_REASON_UNLISTED_OPTION, message)
 
     def test_option_other_than_the_recommendation_forces_a_re_run(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.record(payload(recommendation="2"))
         status, message = self.answer("option: 1\nI disagree with the step")
         self.assertEqual(status, "rerun")
@@ -1180,7 +1183,7 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
         self.assertEqual(json.loads(self.vars.read_text(encoding="utf-8")), {})
 
     def test_agreeing_with_the_recommendation_still_reaches_form_a(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.record(payload(recommendation="2"))
         status, message = self.answer("option: 2\nagreed")
         self.assertEqual(status, "ok")
@@ -1189,14 +1192,14 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
                          "art.txt")
 
     def test_a_payload_recommending_none_never_reaches_form_a(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.record(payload(recommendation="none"))
         status, message = self.answer("option: 1\npick the first")
         self.assertEqual(status, "rerun")
         self.assertIn(decision_mod.B_REASON_OPTION_NOT_RECOMMENDED, message)
 
     def seed_layer_a_decision(self, text):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         (self.root / "steps" / "s1_c01_handle.json").write_text(
             json.dumps({"cycle": 1}), encoding="utf-8")
         ledger = [{"seq": 1, "class": "decision", "ended_at": 1}]
@@ -1221,7 +1224,7 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
                          "a form (b) re-run stays in the same cycle")
 
     def test_second_answer_is_refused(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.record(payload())
         self.answer("option: 1\nfirst")
         with self.assertRaises(stepio.StepIOError) as ctx:
@@ -1319,7 +1322,7 @@ class TestRunLlmAdjudication(RunLlmAdjudicationTestCase):
                         error="DECISION: ...")
         status, message = stepio.apply_result(
             self.step, res, self.vars, log_path=self.log,
-            result_path=self.result, base_dir=self.root,
+            result_path=self.result, base_dir=self.base,
             decisions_dir=self.dec, decision_prefix="s1_c02")
         self.assertEqual(status, "decision")
         filed = self.dec / "s1_c02_d01_request.md"
@@ -1338,7 +1341,7 @@ class TestRunLlmValueOutput(RunLlmAdjudicationTestCase):
         self.step = stepio.find_step(wf, "s1")
 
     def test_value_typed_step_re_runs(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.retype('output="v" output-type="value"')
         self.record(payload(output="the figure is undecided"))
         status, message = self.answer("option: 1\ngo with A")
@@ -1349,7 +1352,7 @@ class TestRunLlmValueOutput(RunLlmAdjudicationTestCase):
         self.assertNotIn("v", json.loads(self.vars.read_text(encoding="utf-8")))
 
     def test_step_with_no_output_keeps_form_a(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         self.retype("")
         self.record(payload(output=None))
         status, _ = self.answer("option: 1\ngo with A")
@@ -1430,7 +1433,7 @@ class TestRecordVerdict(unittest.TestCase):
         result.write_text(text, encoding="utf-8")
         vars_path = Path(tmp) / "vars.json"
         vars_path.write_text("{}", encoding="utf-8")
-        return stepio.record_result(step, result, vars_path)
+        return stepio.record_result(step, result, vars_path, base_dir=tmp)
 
     def test_valid_and_malformed_both_report_decision(self):
         import tempfile
@@ -1454,7 +1457,8 @@ class TestRunLlmDeciderLedger(RunLlmAdjudicationTestCase):
         path = self.root / "ans.md"
         path.write_text(body, encoding="utf-8")
         return stepio.adjudicate_answer(self.step, self.result, self.vars,
-                                        path, self.log, decider=decider)
+                                        path, self.log, decider=decider,
+                                        base_dir=self.base)
 
     def marker(self, rid="s1_d01"):
         return json.loads((self.dec / f"{rid}_verdict.json")
@@ -1496,7 +1500,7 @@ class TestRunLlmDeciderLedger(RunLlmAdjudicationTestCase):
         with self.assertRaises(stepio.StepIOError):
             stepio.adjudicate_answer(self.step, self.result, self.vars,
                                      self.root / "never-written.md", self.log,
-                                     decider="llm")
+                                     decider="llm", base_dir=self.base)
         self.assertFalse((self.dec / "s1_d01_verdict.json").exists())
         self.assertEqual(json.loads(self.vars.read_text(encoding="utf-8")), {})
         self.assertEqual(decision_mod.llm_adjudications(self.dec, "s1"), 0)
@@ -1671,7 +1675,7 @@ class TestPreambleAnchoring(DecisionExecutorTestCase):
 
 class TestRunLlmPreamble(RunLlmAdjudicationTestCase):
     def test_preambled_payload_is_filed_anchored_and_answerable(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         status, _ = self.record(preambled(payload()))
         self.assertEqual(status, "decision")
         filed = self.dec / "s1_d01_request.md"
@@ -1682,7 +1686,7 @@ class TestRunLlmPreamble(RunLlmAdjudicationTestCase):
                          "art.txt")
 
     def test_stray_token_warns_in_the_ok_message(self):
-        (self.root / "art.txt").write_text("deliverable", encoding="utf-8")
+        (self.base / "art.txt").write_text("deliverable", encoding="utf-8")
         status, message = self.record(
             "wrote art.txt\nERROR: quoted line\nDECISION: no fields follow")
         self.assertEqual(status, "ok")

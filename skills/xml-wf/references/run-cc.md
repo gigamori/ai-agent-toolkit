@@ -39,7 +39,14 @@ $WFRUN run <xml> -p key=value ... --permission-mode acceptEdits --inherit-model 
   default" rather than this session's model, and a `note:` line at run start
   names which step(s) did
 - Start the run in the background and report progress by watching
-  `status` / `step_count` / `cost_usd` in `runs/<name>_<ts>/state.json`
+  `status` / `step_count` / `cost_usd` in `runs/<name>_<ts>/state.json`.
+  A run dir is never reused: when the name is taken, `-2`, `-3`, ... follow
+  `<ts>`. Read the path from the `run dir:` line wfrun prints to stderr at
+  start
+  - Each check is one call that returns as soon as the wfrun process has
+    exited, and otherwise on its own before the call's deadline (e.g. a loop
+    that rereads state.json every few seconds); never a fixed-length sleep,
+    which keeps waiting after the run has finished
   - While that process is alive it holds `runs/<name>_<ts>/run.lock`. A second
     `run --run-dir` or `resume` of the same run dir exits 2 (`error: run dir …
     is in use by another wfrun process`) before it writes or launches

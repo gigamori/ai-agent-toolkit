@@ -795,7 +795,8 @@ class TestContinuationMax(RunLlmCase):
         entry = {"node_id": "r1", "cycle": 1, "attempt": 1,
                  "output": self.child, "dispatched_at": 0, "timeout": 100,
                  "caps": {"parent_max": 10, "max_steps": 5,
-                          "log_base": log_base}}
+                          "log_base": log_base},
+                 "base_dir": self.root.as_posix()}
         (self.run_dir / "replans" / "r1_replan.json").write_text(
             json.dumps([entry]), encoding="utf-8")
 

@@ -325,6 +325,13 @@ mostly inert, translated `tools=` names, and argument specifiers such as
 matching). `resume` takes the backend recorded in the run dir and never
 re-detects, so one run never spans two CLIs.
 
+Without `--run-dir`, `run` creates a new directory `<runs-root>/<name>_<ts>`
+(`<name>` is the workflow name as one path element: characters unsafe in a
+file name become `_`) and never reuses one: when the name is taken, `-2`,
+`-3`, ... follow `<ts>`. Because the name can no longer be guessed, `run`
+prints `run dir: <path>` to stderr before it starts. An explicit `--run-dir` is
+used as given.
+
 `validate --backend llm` is what `run-llm` passes. It checks the XML itself and
 starts no CLI: no model name is matched against a catalog, because `run-llm`
 resolves models through the orchestrator's own subagent facility.
@@ -346,6 +353,7 @@ Helper subcommands for `run-llm` orchestration (task content never passes
 through the caller):
 
 ```
+wfrun new-run-dir <wf.xml> --runs-root DIR [--llm]   # create a fresh run dir, print its path; --llm ends the name in -llm
 wfrun prompt <wf.xml> <id> --vars V --out PROMPT [--result RESULT] [--fix TEXT] [--new-cycle] [--redispatch JUDGE_REPLY]
 wfrun record <wf.xml> <id> --result RESULT --vars V [--log LOG] [--reply LINE] [--answer FILE] [--debug-reply LINE] [--decider human|llm]
 wfrun poll   <handle.json> [--wait]     # done(0) / running(10) / deadline-exceeded(11)
@@ -414,8 +422,12 @@ says what to do instead. `--fix` is accepted only right after `wait` printed
 ```
 wfrun interp <text> --vars V            # interpolate {var} references
 wfrun eval   <expr> --vars V            # evaluate a test= expression → true/false
-wfrun ask    <question> [--vars V] [--model basic] [--backend auto|cc|pi] [--quiet] [--log LOG]
+wfrun ask    <question> [--vars V] [--model basic] [--backend auto|cc|pi] [--base-dir D | --xml XML] [--quiet] [--log LOG]
 ```
+
+`--xml XML` runs the judgment in that workflow's base directory (a replan
+continuation's is the original workflow's); it cannot be combined with
+`--base-dir`.
 
 `--backend` (default `auto`): dispatches the judgment through the `claude` CLI
 (`cc`) or the `pi` CLI (`pi`). `auto` detects the running harness from
@@ -429,8 +441,10 @@ Notes:
 - `--permission-mode` is forwarded only to steps whose resolved tools can write.
   Give survey/review steps a read-only `tools=` so the widened permission never
   reaches them.
-- Named-role resolution, rules-relative paths, and the subprocess cwd are all
-  based on **the directory containing the XML file**. That directory must not be
+- Named-role resolution, rules-relative paths, expect-file and the subprocess
+  cwd are all based on **the directory containing the XML file** (a replan
+  continuation uses the original workflow's), on every backend; under
+  `run-llm` the prompt states it. That directory must not be
   inside Claude's config tree (`~/.claude`, or the `$CLAUDE_CONFIG_DIR` dir
   when set — both are protected).
 
