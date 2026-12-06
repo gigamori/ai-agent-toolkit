@@ -197,6 +197,19 @@ Seconds one qmd query of the per-turn project-notes push may take. Default: `6`.
 
 The cold case is not hypothetical. On the reference machine one query measured 8.83 s against 2.7–2.8 s for every other call in the same run (one observation) — it was the first call of a freshly started process, and what makes that call slow was not identified. A session started 16 s after its harness launched degraded its first turn and recovered on the next. Raise the value if losing the vector layer on turn 1 matters. The notice names the budget that expired — `qmd timeout after 6s` — so a timeout is distinguishable from the other degrade causes.
 
+### `TASKFLOW_READONLY` and `TASKFLOW_STATE_DIR`
+
+`TASKFLOW_READONLY=1` puts every hook in read-only mode, for a user who may read a project but not advance it (e.g. a guest on a shared host). Any other value, or none, leaves taskflow unchanged. In read-only mode:
+
+- No hook writes under any `_projects/` tree: no state json, ledger, sidecar, lock, task log, `progress.md` rebuild, `plans/` / `memory/` copy or stale-marker sweep.
+- The injected context keeps the read side — the project index, `rules.md`, the In Progress digest, the `project-notes (index rows):` block, the router and leading-line instructions, and the `Loading` / `Overview` sections of the guidelines — and drops every instruction to write (task and note authoring, AUTOSAVE, `/progress`, `/pj-rules`, the scaffold banner). A short `[taskflow read-only]` notice asks the model to propose task or note changes in the chat instead.
+- The Stop hooks never block and never call the capture agent; PreCompact flushes nothing; the `project-notes/` index-sync reminder is not emitted.
+- The notes push never spawns qmd (its index lives under `project-notes/.qmd/`); the topic layer is the lexical rank. `TASKFLOW_NOTES_PUSH=off` still means off.
+
+State that carries the session across turns (the assigned project, the injection flags, the `.reads` / `.touched` ledgers) goes to `TASKFLOW_STATE_DIR`, a directory the host provides. That variable is read only in read-only mode; normal mode always uses `_projects/_state/`. When it is unset, or names a path with a `_projects` component, the session keeps no state: give the project with `pj:<name>` on every turn, every turn is injected as a first turn, and the `[Progress Session]` header carries `state_file=-`.
+
+Scripts run by skills (`/progress`, `/pj-rules`, `rebuild_progress.py`) do not read `TASKFLOW_READONLY`; a host offering read-only mode should refuse those skills.
+
 ## Usage
 
 ### Specifying a project

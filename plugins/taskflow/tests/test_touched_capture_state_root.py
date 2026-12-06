@@ -81,6 +81,7 @@ def make_variants(dest: Path) -> tuple[Path, Path]:
                 f"source by substitution, and a stale copy would make its arm vacuous")
     prefix = dest / "prefix.py"
     rootonly = dest / "rootonly.py"
+    shutil.copy(HOOK.parent / "readonly.py", dest / "readonly.py")
     io.open(prefix, "w", encoding="utf-8").write(
         src.replace(FIXED_STATE_ROOT, PREFIX_STATE_ROOT, 1))
     io.open(rootonly, "w", encoding="utf-8").write(

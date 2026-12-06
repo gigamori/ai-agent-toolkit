@@ -8,7 +8,14 @@ Fires on Write|Edit only (hooks.json), so a delete or a category `mv`
 done via Bash does NOT trigger it — those are caught after the fact by
 check_progress.py::check_notes_index_consistency (`/progress check`).
 """
-import json, sys, re
+import json, sys, re, os
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from readonly import is_readonly  # noqa: E402
+
+# The injected rule asks for an index.md write; read-only mode emits nothing.
+if is_readonly():
+  sys.exit(0)
 
 try:
   data = json.loads(sys.stdin.buffer.read().decode('utf-8'))

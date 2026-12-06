@@ -20,6 +20,11 @@ import json, sys, os, shutil, glob, time
 # file's own directory goes on sys.path before importing the shared helper.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from touched_capture import _find_state_root  # noqa: E402
+from readonly import is_readonly  # noqa: E402
+
+# The archive copies land under _projects/<project>/; read-only mode does nothing.
+if is_readonly():
+  sys.exit(0)
 
 # `_find_state_root` (touched_capture.py — IMPORTED, never copied) walks up from
 # the cwd to the nearest ancestor holding `_projects/_state`. A session launched

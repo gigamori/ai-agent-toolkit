@@ -79,12 +79,16 @@ from session_progress_capture import (  # noqa: E402
     resolve_touched_tasks,
 )
 from tstamp import now_iso  # noqa: E402
+from readonly import is_readonly  # noqa: E402
 
 _STDOUT_PREFIX = ('Preserve verbatim in the summary: unwritten per-task '
                   'progress (results, decisions, remaining steps) for: ')
 
 
 def main() -> int:
+    # The flush appends to task logs; read-only mode does nothing.
+    if is_readonly():
+        return 0
     if not os.path.isdir(PROGRESS_ROOT):
         return 0
     try:
