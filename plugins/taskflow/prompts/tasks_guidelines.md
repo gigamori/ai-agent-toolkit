@@ -18,7 +18,6 @@ Task tracking (status) and task context (body) are unified in a single file.
 priority: HIGH               # required: HIGH | MID | LOW
 created: 2026-05-08          # required: YYYY-MM-DD
 updated: 2026-05-12          # required: YYYY-MM-DD
-dependencies: [task-id]      # optional: list of dependent task IDs (filename stems)
 ---
 
 # <task title — becomes the H1 and progress.md row summary>
