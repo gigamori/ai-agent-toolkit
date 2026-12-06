@@ -116,11 +116,9 @@ ok/error, and true/false**. All content flows through wfrun and files:
    path of the directory you were started in, even when that is a worktree —
    never one created later for this run. Every `<ws>` below means that path,
    wherever you work afterwards
-6. Create the run dir `<ws>/tmp/runs/<name>_<ts>-llm/`. Below, `<run>` is its
-   absolute path, and every run file is written under it. Keep the `-llm`
-   suffix: the `vars.json` hook under "Enforcement boundaries" matches it. If
-   that directory already exists, do not reuse it: take a fresh `<ts>`. Run
-   `git -C <ws> check-ignore -q <run>`; if it is not ignored, say so in your
+6. Create the run dir: `$WFRUN new-run-dir <xml> --runs-root <ws>/tmp/runs
+   --llm` prints its absolute path, `<run>` below; every run file is written
+   under it. Run `git -C <ws> check-ignore -q <run>`; if it is not ignored, say so in your
    first report and leave `.gitignore` alone. Write `<run>/vars.json` with the
    resolved `<param>` values (ask the user for missing required ones) — the
    single moment you write values
@@ -395,7 +393,7 @@ sequence. Do not delegate more than one step's subagent before that step's
 
 - `test=` : `$WFRUN eval "<expr>" --vars <run>/vars.json` — branch only on the
   literal `true`/`false` it prints
-- `ask=` : `$WFRUN ask "<question>" --vars <run>/vars.json --quiet --log <run>/steps.log` —
+- `ask=` : `$WFRUN ask "<question>" --vars <run>/vars.json --xml <xml> --quiet --log <run>/steps.log` —
   same (the reason goes straight to the log file; you do not see it). The
   dispatch string above stays fixed — do not add `--backend`: `ask` detects
   the running harness on its own (`CLAUDE_CODE_SESSION_ID` set → the claude

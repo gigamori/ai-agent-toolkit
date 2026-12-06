@@ -25,7 +25,8 @@ from . import lint as lint_mod
 from . import llmgate, model, modelmap, parser, runlock, stepio, viz
 from .ccdirs import claude_config_dirs
 from .executor import DecisionRequested, Executor, WorkflowFailure, decision_tables
-from .state import RunState, load_events
+from .state import (RunDirError, RunState, allocate_run_dir, load_events,
+                    sanitize_name)
 
 
 def _parse_params(pairs: list[str]) -> dict[str, str]:
@@ -38,9 +39,19 @@ def _parse_params(pairs: list[str]) -> dict[str, str]:
     return params
 
 
+def _load_wf(path: str) -> tuple[model.Workflow, Path]:
+    """(workflow, base directory) for the XML an LLM orchestrator passes; a
+    continuation recorded by an older wfrun is a usage error (exit 2)."""
+    try:
+        return llmgate.load_workflow(path)
+    except llmgate.BaseDirError as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
+
+
 def cmd_validate(args) -> int:
     try:
-        wf = parser.parse_file(args.workflow)
+        wf, base_dir = _load_wf(args.workflow)
     except parser.ParseError as e:
         if args.json:
             print(json.dumps({"errors": [str(e)], "warnings": []}, ensure_ascii=False))
@@ -48,7 +59,7 @@ def cmd_validate(args) -> int:
             print(f"[ERROR] parse: {e}")
         return 1
     defined = set(_load_vars(args.defined_vars)) if args.defined_vars else None
-    findings = lint_mod.lint(wf, base_dir=Path(args.workflow).parent,
+    findings = lint_mod.lint(wf, base_dir=base_dir,
                              check_roles=not args.no_role_check,
                              as_child=args.as_child, defined_vars=defined,
                              backend=_resolve_backend(args.backend, quiet=True))
@@ -217,6 +228,26 @@ def _lock_run_dir(run_dir: Path):
     return outcome
 
 
+def _run_stem(wf: model.Workflow) -> str:
+    return f"{sanitize_name(wf.name)}_{time.strftime('%Y%m%d-%H%M%S')}"
+
+
+def cmd_new_run_dir(args) -> int:
+    try:
+        wf, _ = _load_wf(args.workflow)
+    except (parser.ParseError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        run_dir = allocate_run_dir(args.runs_root, _run_stem(wf),
+                                   "-llm" if args.llm else "")
+    except RunDirError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(run_dir.resolve().as_posix())
+    return 0
+
+
 def cmd_run(args) -> int:
     # Backend first: validation's model-name checks are backend-specific, so a
     # pi run must be linted as pi (an unavailable model is an error there).
@@ -236,10 +267,14 @@ def cmd_run(args) -> int:
 
     if args.run_dir:
         run_dir = Path(args.run_dir)
+        run_dir.mkdir(parents=True, exist_ok=True)
     else:
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        run_dir = Path(args.runs_root) / f"{wf.name}_{stamp}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            run_dir = allocate_run_dir(args.runs_root, _run_stem(wf))
+        except RunDirError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return EXIT_RUN_UNTOUCHED
+        print(f"run dir: {run_dir.resolve().as_posix()}", file=sys.stderr)
     lock = _lock_run_dir(run_dir)
     if lock is _LOCK_CONTENDED:
         return EXIT_RUN_UNTOUCHED
@@ -625,6 +660,18 @@ def cmd_ask(args) -> int:
             print(f"error: {e}", file=sys.stderr)
             return 2
 
+    if args.xml and args.base_dir:
+        print("error: --xml and --base-dir both set the judgment's cwd; "
+              "give one", file=sys.stderr)
+        return 2
+    ask_cwd = args.base_dir
+    if args.xml:
+        try:
+            ask_cwd = str(llmgate.workflow_base_dir(args.xml))
+        except llmgate.BaseDirError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+
     backend = _resolve_backend(args.backend)
 
     try:  # "cc" table for the claude CLI, "llm" table for everything else.
@@ -638,10 +685,10 @@ def cmd_ask(args) -> int:
 
     if backend == "cc":
         from .claude_cli import ask_llm  # deferred: needs claude CLI only here
-        answer, reason, cost = ask_llm(question, model=ask_model, cwd=args.base_dir)
+        answer, reason, cost = ask_llm(question, model=ask_model, cwd=ask_cwd)
     else:
         from .pi_cli import ask_llm_pi  # deferred: needs pi CLI only here
-        answer, reason, cost = ask_llm_pi(question, model=ask_model, cwd=args.base_dir)
+        answer, reason, cost = ask_llm_pi(question, model=ask_model, cwd=ask_cwd)
 
     if answer is None:
         print(f"error: ask judgment failed: {reason}", file=sys.stderr)
@@ -706,9 +753,8 @@ def cmd_prompt(args) -> int:
         print("error: --new-cycle and --redispatch need --result: they choose "
               "the next attempt, and only --result has attempts", file=sys.stderr)
         return 2
-    wf = parser.parse_file(args.workflow)
+    wf, base_dir = _load_wf(args.workflow)
     variables = _load_vars(args.vars)
-    base_dir = Path(args.workflow).resolve().parent
     agents_cache = discover_agents(base_dir)
     try:
         step = stepio.find_step(wf, args.step_id)
@@ -723,7 +769,7 @@ def cmd_prompt(args) -> int:
     if args.result:
         now = time.time()
         if is_replan:
-            attempt = _admit_replan_attempt(wf, step, args, now)
+            attempt = _admit_replan_attempt(wf, step, args, now, base_dir)
         else:
             attempt = _admit_step_attempt(wf, step, args, now)
         if isinstance(attempt, str):
@@ -734,7 +780,8 @@ def cmd_prompt(args) -> int:
         if is_replan:
             prompt = stepio.build_replan_prompt(
                 step, variables, agents_cache, fix=args.fix,
-                result_path=attempt["output"] if attempt else None)
+                result_path=attempt["output"] if attempt else None,
+                base_dir=base_dir)
         else:
             # Settled rulings are enumerated from the decisions ledger, never
             # passed in: the orchestrator carries no memory of them, so it
@@ -803,7 +850,8 @@ def cmd_prompt(args) -> int:
     return 0
 
 
-def _admit_replan_attempt(wf, step: model.Replan, args, now: float) -> dict | str:
+def _admit_replan_attempt(wf, step: model.Replan, args, now: float,
+                          base_dir: Path) -> dict | str:
     """The next builder attempt of `step`, or why none may start. A builder
     is not delegated from inside a continuation (a <replan> there would take
     its `max` for the parent's), nor once the run has spent the parent's
@@ -820,7 +868,7 @@ def _admit_replan_attempt(wf, step: model.Replan, args, now: float) -> dict | st
         return (f"workflow max={wf.max} step executions reached "
                 f"({executed} recorded in {log_path}) -- stop and report")
     return llmgate.admit_replan(step, result_base, args.fix, now,
-                                wf.max, executed)
+                                wf.max, executed, base_dir)
 
 
 def _continuation_caps(workflow: str, run_dir: Path) -> dict | None | str:
@@ -986,7 +1034,7 @@ RECORD_EXIT_CODES = {"ok": 0, "error": 1, "aborted": 3, "decision": 4,
 def cmd_record(args) -> int:
     if _declined_run(stepio.decisions_dir_for_result(args.result)):
         return 2
-    wf = parser.parse_file(args.workflow)
+    wf, base_dir = _load_wf(args.workflow)
     try:
         step = stepio.find_step(wf, args.step_id)
     except stepio.StepIOError as e:
@@ -1010,7 +1058,8 @@ def cmd_record(args) -> int:
                 step, args.result, args.vars, args.answer, args.log,
                 expect_request=args.expect_request,
                 decider=(model.DECIDER_HUMAN if args.decider == "human"
-                         else declared))
+                         else declared),
+                base_dir=base_dir)
         except stepio.StepIOError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -1029,7 +1078,8 @@ def cmd_record(args) -> int:
             print(_record_stopped(step, stopped, args.log))
             return RECORD_EXIT_CODES["aborted"]
         status, message = stepio.record_result(step, args.result, args.vars,
-                                               args.log, reply=args.reply)
+                                               args.log, reply=args.reply,
+                                               base_dir=base_dir)
     print(message)
     return RECORD_EXIT_CODES[status]
 
@@ -1044,7 +1094,7 @@ def cmd_decide(args) -> int:
     record it, then print the paths and description to delegate with. A
     request is delegated once. Whether that delegation replied, ruled, or
     vanished, a second one is refused: the request goes to a person."""
-    wf = parser.parse_file(args.workflow)
+    wf, _ = _load_wf(args.workflow)
     try:
         step = stepio.find_step(wf, args.step_id)
     except stepio.StepIOError as e:
@@ -1144,8 +1194,8 @@ def cmd_models(args) -> int:
     the request their dispatch lines will make. A step without a model has no
     row."""
     from .agents import discover_agents
-    wf = parser.parse_file(args.workflow)
-    agents_cache = discover_agents(Path(args.workflow).resolve().parent)
+    wf, base_dir = _load_wf(args.workflow)
+    agents_cache = discover_agents(base_dir)
     rows: dict[tuple[str | None, str], list[str]] = {}
 
     def add(tier: str | None, name: str, site: str) -> None:
@@ -1428,7 +1478,7 @@ def cmd_judge(args) -> int:
     paths and dispatch facts to delegate it with. Prints no content."""
     if _declined_run(stepio.decisions_dir_for_result(args.result)):
         return 2
-    wf = parser.parse_file(args.workflow)
+    wf, _ = _load_wf(args.workflow)
     try:
         step = stepio.find_step(wf, args.step_id)
     except stepio.StepIOError as e:
@@ -2712,7 +2762,7 @@ def _finish_wait(handle: dict, args, exit_data: dict) -> int:
 
 
 def cmd_plan(args) -> int:
-    wf = parser.parse_file(args.workflow)
+    wf, _ = _load_wf(args.workflow)
     steps = list(wf.iter_steps())
     print(f"workflow: {wf.name} (max={wf.max}"
           + (f", budget-usd={wf.budget_usd}" if wf.budget_usd else "") + ")")
@@ -2793,6 +2843,15 @@ def main(argv=None) -> int:
                             "it calls a default")
     p_run.set_defaults(func=cmd_run)
 
+    p_nrd = sub.add_parser(
+        "new-run-dir", help="run-llm: create a fresh run directory under "
+                            "--runs-root and print its path")
+    p_nrd.add_argument("workflow")
+    p_nrd.add_argument("--runs-root", required=True, metavar="DIR")
+    p_nrd.add_argument("--llm", action="store_true",
+                       help="end the name in -llm (the vars.json hook keys on it)")
+    p_nrd.set_defaults(func=cmd_new_run_dir)
+
     p_res = sub.add_parser("resume", help="resume a failed run (skips recorded successes)")
     p_res.add_argument("run_dir")
     p_res.add_argument("--base-dir", help="project dir for agents/rules (default: cwd)")
@@ -2846,6 +2905,10 @@ def main(argv=None) -> int:
                        help="dispatch CLI; auto detects from CLAUDE_CODE_SESSION_ID "
                             "(default: auto)")
     p_ask.add_argument("--base-dir", help="cwd for the judgment agent (file reads)")
+    p_ask.add_argument("--xml", metavar="XML",
+                       help="cwd for the judgment agent is this workflow's base "
+                            "directory (a continuation's is the original's); "
+                            "not with --base-dir")
     p_ask.add_argument("--quiet", action="store_true",
                        help="print only true/false (keeps reason out of the caller)")
     p_ask.add_argument("--log", metavar="FILE",

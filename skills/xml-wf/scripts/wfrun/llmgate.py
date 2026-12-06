@@ -43,7 +43,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import ccdeny, modes, stepio
+from . import ccdeny, modes, parser, stepio
 from .guardrails import JUDGE_PROMPT
 
 # Observing a stop is bounded: a stop that is not confirmed within this many
@@ -523,7 +523,8 @@ def _well_formed(path: str | Path | None) -> bool:
 
 
 def admit_replan(node, result_base: str | Path, fix: str | None,
-                 now: float, parent_max: int, log_base: int) -> dict | str:
+                 now: float, parent_max: int, log_base: int,
+                 base_dir: str | Path) -> dict | str:
     """The next builder attempt of a <replan>, or why it is refused.
 
     A replan has no sentinel: its output being well-formed XML is what says
@@ -536,7 +537,10 @@ def admit_replan(node, result_base: str | Path, fix: str | None,
     as the parent's XML states them now, and `log_base`, the steps.log
     executions recorded when the builder was delegated (the builder writes
     none, and a run-llm run is sequential, so that is where the child's own
-    steps start). A child's `prompt` reads them back (`continuation_caps`)."""
+    steps start). A child's `prompt` reads them back (`continuation_caps`).
+    It also carries `base_dir`, the parent workflow's base directory, which
+    the continuation resolves its relative paths against
+    (`workflow_base_dir`)."""
     entries = [e for e in stepio.load_attempts(
         replan_ledger_path(result_base, node.id)) if isinstance(e, dict)]
     if not entries:
@@ -567,26 +571,77 @@ def admit_replan(node, result_base: str | Path, fix: str | None,
             "output": str(output), "dispatched_at": now,
             "timeout": node.timeout,
             "caps": {"parent_max": parent_max, "max_steps": node.max_steps,
-                     "log_base": log_base}}
+                     "log_base": log_base},
+            "base_dir": Path(base_dir).resolve().as_posix()}
+
+
+class BaseDirError(Exception):
+    pass
+
+
+def _continuation_entry(workflow_path: str | Path) -> dict | None:
+    """The ledger entry of the <replan> attempt that wrote `workflow_path`, or
+    None when no ledger beside it names that file as an output. Matched by
+    file name: the ledger sits in the output's directory, and `--result` may
+    have been given relative."""
+    path = Path(workflow_path)
+    for ledger in sorted(path.parent.glob("*_replan.json")):
+        for e in stepio.load_attempts(ledger):
+            if isinstance(e, dict) and Path(str(e.get("output"))).name == path.name:
+                return e
+    return None
 
 
 def continuation_caps(workflow_path: str | Path) -> dict | None:
     """The `caps` of the <replan> attempt that wrote `workflow_path`, or None
     when no ledger beside it names that file as an output or the entry holds
-    no integer caps. Matched by file name: the ledger sits in the output's
-    directory, and `--result` may have been given relative."""
-    path = Path(workflow_path)
-    for ledger in sorted(path.parent.glob("*_replan.json")):
-        for e in stepio.load_attempts(ledger):
-            if not isinstance(e, dict) or Path(str(e.get("output"))).name != path.name:
-                continue
-            caps = e.get("caps")
-            if isinstance(caps, dict) and all(
-                    isinstance(caps.get(k), int)
-                    for k in ("parent_max", "max_steps", "log_base")):
-                return caps
-            return None
+    no integer caps."""
+    e = _continuation_entry(workflow_path)
+    if e is None:
+        return None
+    caps = e.get("caps")
+    if isinstance(caps, dict) and all(
+            isinstance(caps.get(k), int)
+            for k in ("parent_max", "max_steps", "log_base")):
+        return caps
     return None
+
+
+def _entry_base(entry: dict, path: Path) -> Path:
+    base = entry.get("base_dir")
+    if not isinstance(base, str) or not base:
+        raise BaseDirError(
+            f"{path}: the <replan> attempt that wrote this continuation "
+            "recorded no base_dir (an older wfrun wrote it); start a new run")
+    return Path(base)
+
+
+def workflow_base_dir(xml: str | Path) -> Path:
+    """The directory relative paths of the workflow at `xml` resolve against:
+    its own directory, or, for a <replan> continuation, the original
+    workflow's (recorded in the attempt's ledger entry)."""
+    path = Path(xml).resolve()
+    entry = _continuation_entry(path)
+    if entry is None:
+        return path.parent
+    return _entry_base(entry, path)
+
+
+def load_workflow(xml: str | Path):
+    """(workflow, base directory) of the file at `xml`. A top-level workflow is
+    read by path, as `parser.parse_file` does; a continuation is read as text
+    against the original base, so its `schema="@..."` paths resolve where the
+    original run's did."""
+    path = Path(xml).resolve()
+    entry = _continuation_entry(path)
+    if entry is None:
+        return parser.parse_file(xml), path.parent
+    base = _entry_base(entry, path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise parser.ParseError(f"{path}: cannot read: {e}") from e
+    return parser.parse_string(text, base_dir=base), base
 
 
 def record_replan(result_base: str | Path, entry: dict) -> None:
