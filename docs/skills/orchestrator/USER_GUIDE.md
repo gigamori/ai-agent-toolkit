@@ -41,12 +41,18 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
   in order.
 - Without `--auto`, the first plan is shown as one **plan table**, drawn by a
   helper from the run's ledger and pasted unchanged (see "The plan table").
-- After a run ends, this session does no work on the target itself: a request
-  for more work starts a new run with its own table and approval (see "After a
-  run ends: follow-up runs").
+- The last turn of every plan is a **close**, which a helper appends. A run ends
+  only after the close has reported, for each item, whether it is done, and the
+  session has dealt with every point the close left open (see "How a run ends").
+  Afterwards, a request for an autonomous mode's work starts a new run with its
+  own table and approval; anything else the session does as it would without the
+  skill (see "After a run ends: follow-up runs").
 
 It does **not** decompose an unstructured task from scratch — the todolist must
-already be in the input. The one exception is a follow-up run, which may draft
+already be in the input. An instruction with no list line at all (a short request,
+say) is one step, kept as written; its turns are split from it by the usual rules.
+A text that has bullet lines but no numbered line is refused: number the steps. The
+one exception is a follow-up run, which may draft
 a todolist from an active workflow spec when you ask for work and nothing you
 gave carries a step list.
 
@@ -107,7 +113,7 @@ at once.
 | Flag | Effect |
 |---|---|
 | _(none)_ | Present the turn plan and wait for your approval before executing. |
-| `--auto` | Skip the approval gate; run all turns without per-plan confirmation — for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. A follow-up run never carries `--auto`. |
+| `--auto` | Skip the approval gate; run all turns without per-plan confirmation — for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. An approved run of the same todolist under `<ws>/tmp/runs/`, finished or not, stops it `needs-human` before the first turn (run it interactively, or from another workspace). A follow-up run never carries `--auto`. |
 | `--roles` / `--roles=always` | Infer and attach a fitting role to every turn. Default: no inferred roles, but a role explicitly stated in the todolist is honored. |
 | `--workflow=<name>` | Load a workflow spec (`workflows/<name>.md`) as task-type guidance. A spec name declared inside the todolist is honored the same way. Default: no spec — run exactly as the todolist dictates. A follow-up run may also draft its todolist from the spec's recommended sequence. |
 | `--model=<ultra>,<pro>,<basic>` | A shorter way to write the model request you could give in the launch prompt as free text: three values by position (`ultra`, `pro`, `basic`), or one value for the whole run. See "Setting models with `--model`". Default: not given. |
@@ -117,7 +123,11 @@ There is no `--agent` flag: name an agent per step with `(agent: NAME)`, or in
 the launch prompt's own words (see "Choosing the agent for a step").
 
 Flags use the `--` form on purpose — never `mode:` / `role:` colon-prefixes,
-which the role-mode hook would capture.
+which the role-mode hook would capture. A `mode:<autonomous mode>` token in your
+launch message is not a flag: it asks the session to do that work itself (see
+"After a run ends: follow-up runs"), which a launch that asks for delegated
+turns cannot carry, so the run stops `blocked` before the plan is approved and
+quotes the token.
 
 A follow-up run carries `--workflow`, `--decider` and `--roles` over from the
 original launch (see "After a run ends: follow-up runs").
@@ -154,11 +164,11 @@ quotes the host's reason. No permission state is read: a child is not given
 more authority than the parent because the route carries the host's guards
 into it, and a refusal at a call is classified afterwards (`blocked`).
 
-A numbered todolist step may carry at most one `(model: VALUE)`, one
+A todolist step may carry at most one `(model: VALUE)`, one
 `(effort: basic|pro|ultra)`, one `(thinking: LEVEL)`, one `(workflow-step: ID)`,
 one `(pj: NAME|none)`, and one `(agent: NAME)`
 (see "Taskflow project context (optional)" below) anywhere on its first
-physical line after the ordinal. Continuation lines are task text. Empty values,
+physical line, after the ordinal if it has one. Continuation lines are task text. Empty values,
 duplicate keys, an invalid effort or thinking level, an ID absent from the active workflow block,
 a duplicate active workflow ID, or a project that cannot be resolved block the
 run before approval or delegation. Recognized metadata is removed before the
@@ -208,7 +218,11 @@ orchestrator pastes that output unchanged — no summary, no reordering, no
 rewording of a cell.
 
 There is one row per turn; a split step repeats its number. An interactive item
-is a row with `—` for the turn and `<mode> / not run`. The columns are:
+is a row with `—` for the turn and `<mode> / not run`. A step that is no
+autonomous mode's work may be one the session does itself where its context calls
+for it (a **parent step**): its row reads `— / —` for mode and role and
+`parent / —` under `Route / Deadline`, and the plan's approval covers it. The last
+row is always the **close** (see "How a run ends"). The columns are:
 
 | Column | Content |
 |---|---|
@@ -224,17 +238,46 @@ is a row with `—` for the turn and `<mode> / not run`. The columns are:
 | `Group` | The parallel group's position; with no groups recorded, one turn after another. |
 
 Below the table the helper writes `Source:` (where the todolist came from; for a
-session task, the link time and earlier runs), `Contingency:` (the extra turns a
+session task, the link time and earlier runs), `Same todolist:` (other run
+directories under `<ws>/tmp/runs/` whose approved plan has the same todolist
+text, or `none`; approving the plan with them listed is your go-ahead despite
+them), `Contingency:` (the extra turns a
 run may insert, and their caps), `Agents:` (each named agent's definition, tools
 and warnings; `none` when no turn names one) and
 `Ignored metadata:` (marks in an earlier run's deliverable that were not taken
 as requests). The orchestrator then writes its own lines: `Failure & decision
-policy:`, `Constraints:`, `Warnings:` and how to approve.
+policy:`, `Constraints:`, `Warnings:` and how to approve. `Warnings:` also names
+a step that reports or records the result of a step that runs after it; the
+step's text and number do not change, and the plan may place it later in the
+`Group` column, which the table shows. `Warnings:` never says that part of what
+a step asks for will not be done. If the plan cannot meet that part (a
+permission, an input or a premise is missing), the part gets a step of its own,
+or the orchestrator asks you about that one point before it shows the table.
+
+`Same todolist:` compares the todolist's exact text, so the same work in other
+words, the same Next Steps entered once as a named task file and once as the
+session's task, or a run under another workspace, is not listed, and it does not say
+whether a listed run is still going. If another run of the same todolist is
+approved after the table was drawn (a concurrent session), the run stops
+`needs-human` before its first turn and names that run; invoke again with the
+same document to see it in the table.
 
 The table is a copy for you to read. It carries no digest and does not bind
 your approval to the plan. If you ask for a change before approving, the
 changed plan is written into a new run directory and a new table is shown; the
-one you saw is not edited. If `plan-table` refuses its input (a missing record
+one you saw is not edited. If the same message also approves ("run 2 and 3 in
+parallel, otherwise approved"), the new table is shown with one sentence on what
+changed and the run starts in the same reply, as long as the steps and their
+text are the ones you saw and the only differences are the change you asked for
+and what follows from it (turn numbers, groups, per-turn constraints); any other
+difference — a new warning, a new run on the `Same todolist:` line, a model or
+thinking choice that is not an exact match, a row or cell you did not ask for —
+is shown and the run waits for you. A change to the steps themselves (merging,
+splitting, rewording, dropping or reordering them) is the one case where the
+orchestrator writes step text, because you asked for it (otherwise it never
+does): the new text is shown in full, written to `revised-todolist.md` in the
+new run directory, and always waits for your next message, even if the same message approves; this
+costs one more round trip. If `plan-table` refuses its input (a missing record
 field, an item that matches no turn, a turn that appears on none or on more
 than one project or group line, a named agent with no usable record), the run
 stops `blocked` before approval — the
@@ -418,7 +461,7 @@ it came from. Every turn's project is fixed when the plan is built: the plan tab
 `session`, or `default`), and the run index carries `taskflow-pj:` prose lines
 above its JSONL block, written when the initial plan is written (an amendment's,
 when it is approved). If the session's project changes mid-run, the plan does not change; the run
-notes the change in the index and in its final summary. To change a turn's project,
+notes the change in the index and in the report of the run's end. To change a turn's project,
 ask for a plan change (an amendment).
 
 Name a project only by its name: letters, digits, `_` and `-`, the characters
@@ -486,12 +529,15 @@ rejected at the Step 0 gate as before.
   otherwise `--auto` works as usual. A run records this (a `taskflow-task:` prose
   line above its JSONL block) only once its plan is approved, so a run you
   stopped at the presented plan does not count, and neither does a run you
-  started by passing the task file as a document.
-- The run never writes the body of the task file. It may append one line to the
-  task's `@log` — `- <time> [s:<sid>]: <summary>`, with the time and session id
-  copied from the `[Progress Session]` header — and it proposes `## Next Steps`
-  text in its closing report, writing it only when you instruct it to. Finding
-  the task runs `scripts/taskflow_pj.js --next-steps` on `node`.
+  started by passing the task file as a document. The earlier runs `Source:`
+  names also appear on `Same todolist:`, except one too old to have a source
+  table (`<plan id>-task-sources.json`).
+- Finding the task runs `scripts/taskflow_pj.js --next-steps` on `node`. The
+  skill itself says nothing about writing to the task file — its body, its
+  `@log` or its `## Next Steps`: what the session records there follows your
+  taskflow rules and the context the session holds, as it would without the
+  skill. A turn does not receive those rules; its prompt says only that the
+  project's tasks, progress and notes are kept by the session.
 - A follow-up run does not take its todolist from the task's Next Steps by
   itself; name the task file to use it (see "After a run ends: follow-up
   runs").
@@ -673,22 +719,24 @@ If the decision carries an **amendment**, only the not-yet-run part of the turn
 plan is regenerated — finished turns are untouched — and the revised remainder
 must still pass the Step 0 gate. The original plan stays in the run index, so
 the drift from what you approved stays visible. The replacement comes from one
-of two places: the `## Amended todolist tail` section of the decision record
-that carries your answer, or, where an inserted turn decided and its
-`adjudication:` line reads `tail=written`, that turn's tail file. The
+of three places: the `## Amended todolist tail` section of the decision record
+that carries your answer; where an inserted turn decided and its
+`adjudication:` line reads `tail=written`, that turn's tail file; or the close's
+tail file, where its `close:` line reads `tail=written` (see "How a run ends"). The
 orchestrator passes the approved tail to the ledger helper, which publishes the
 replacement only after a full audit. If validation fails, the prior plan and
 attempts remain recorded, and neither the deferred turn nor the proposed tail
 is dispatched.
 
 The new plan's approval follows who decided. Your answer is its approval. An
-inserted turn's tail gets a *derived* approval from the approval of the plan it
-replaces, and the new plan keeps that plan's contingency policy, so the turn
+inserted turn's or a close's tail gets a *derived* approval from the approval of
+the plan it replaces, and the new plan keeps that plan's contingency policy, so the turn
 cannot widen a cap, an allowed turn kind or a tool constraint. An item in its tail may carry
 `(model: …)`, `(thinking: …)`, `(pj: …)` or `(agent: …)` only if it was copied unchanged, apart from its
 number, from the remaining-steps file, so a model's tail cannot start a new
-model, project or agent requirement; otherwise the run stops as `needs-human`. At most
-**2** amendments from inserted decision turns are made per run. The next one
+model, project or agent requirement (a close's tail carries none of them);
+otherwise the run stops as `needs-human`. At most
+**2** amendments from inserted decision turns and closes are made per run. The next one
 stops at an approval wait showing the turn's deliverable path and its tail path;
 if you approve it the amendment continues as your plan, and a run that cannot
 continue unattended ends as `needs-human`. An amendment from your own answer is
@@ -709,8 +757,8 @@ turn that owns a lettered sequence carries both counts, and **every turn added
 to that sequence — a re-run, an inserted debug turn, an inserted decision turn
 — spends from it rather than opening its own**. Without that a loop could mint
 fresh budget every round simply by inserting a turn. A third count, per run
-rather than per turn, bounds the amendments inserted decision turns make (see
-above); it is separate from both.
+rather than per turn, bounds the amendments inserted decision turns and closes
+make (see above); it is separate from both.
 
 A fork can also be raised by an *inserted* turn — a debug turn that finds
 several candidate fixes, say. When that happens and the continuation is form
@@ -723,9 +771,12 @@ the fork was routed to an inserted turn.
 `--auto` does **not** override `--decider=human`: it skips only the initial
 turn-plan approval, so a human-decided run still waits at its forks.
 
-Answering a fork shown to you continues the same run. A request for new work
-after a run is not an answer to a fork: it is a follow-up run (see "After a run
-ends: follow-up runs").
+Answering a fork shown to you continues the same run, and the session then does
+what your answer asks of it in its own context before going on — the decision
+record defers none of it. A request for a new autonomous mode's work after a run
+is not an answer to a fork: it is a follow-up run (see "After a run ends:
+follow-up runs"). The close's undecided points are put to you as a fork the same
+way (see "How a run ends").
 
 A permission denial is never a decision. A turn that reports `needs-decision`
 after being denied is corrected to `blocked` by the same machine check that
@@ -797,37 +848,123 @@ step into smaller steps, each fitting its deadline.
 The watchdog bounds time, not correctness. It can tell you a turn ran too long;
 it cannot tell you a turn did the wrong thing.
 
+## How a run ends
+
+Every plan ends with one more turn, the **close**. A helper appends it after the
+last turn and the last parent step, so you do not write it, and it is the last
+row of the plan table. It runs at effort `pro` and reads the todolist and what
+the run produced. For each item it judges whether everything the item asked for
+is done, and it writes a final report that lists, as numbered **open points**,
+what is not done, what a turn left for the session, and what nobody has decided.
+It writes nothing else of its own, apart from a tail file for open work a turn
+can still do (below). A run that stopped `needs-human` or `blocked` never
+reaches its close and is never continued through it.
+
+The report starts with two sections that a helper reads:
+
+```
+## Items
+- 1: done
+- 4: open
+## Open
+- O1 [item 4] <what is not done> (evidence: <path>)
+- O2 [handed 04] <what turn 04 left for the session> (evidence: <path>)
+- O3 [undecided] <what nobody has decided>
+```
+
+Each item is `done`, `open`, or `not-run` (an interactive-mode item). An item of
+the todolist you gave is named by its number (`1`); an item of a tail the run
+applied later is named by its plan and number (`r1.1`), and an earlier item
+that a tail restates is listed once, as the tail's item. So the last close
+judges everything the run was approved to do, not only the last tail. The
+helper (`close-check`) accepts the report only when every such item appears
+once, every `open` item has at least one `[item N]` point, and the point ids are
+unique. Otherwise the close runs once more; a second report that fails too stops
+the run `needs-human`. The helper checks the form, not whether an item marked
+`done` is done, and it cannot see a point the close left out.
+
+The session then reads that report, and nothing else of the run, and deals with
+every open point in one of three ways:
+
+- **The session does it**, when it is not an autonomous mode's work and the
+  session's context calls for it (a note or a record the rules you gave it ask
+  for, for one). It wraps the work in `parent_step.js` and records the point as
+  handled (`dispose`).
+- **A turn does it**, when it is an autonomous mode's work on the target that an
+  approved item left undone. The close writes a tail file for it, and the session
+  applies it as an amendment of the plan under a derived approval from the plan
+  you approved: no new table, no new approval. These amendments share their cap
+  with the ones a decision turn makes, 2 per run; at the cap, the point comes to
+  you. After the amendment a new close follows, and this step starts again.
+- **You decide**, for every `undecided` point and for anything neither way
+  settles. A point that a decision you already gave in this run settles is
+  recorded against that decision, with no new wait. For the rest, the session
+  puts them to you together, in one wait, as it puts a decision request (see
+  "Decision loop"); your answer is transcribed into the close's decision
+  record, and the session does what the answer asks. If you ask for an
+  autonomous mode's work, it runs as a tail amendment under your answer as its
+  approval, which the cap does not count.
+
+A second helper, `end-check`, passes only when every point of the last close has
+exactly one disposition whose reference exists (a recorded direct action, or your
+decision record); a close with no points needs none. The session reports that the
+run has ended only after `OK end-check`. The end report gives each item's result
+as the close reported it, what the session did for the open points and what
+became of any worktree the run owns. It holds no list of remaining work and no
+draft of work to come.
+
+This holds at the prompt layer in part. Nothing stops a session from reporting an
+end without running `end-check`, or from doing work it did not wrap in
+`parent_step.js`.
+
 ## After a run ends: follow-up runs
 
-From the moment you invoke the orchestrator until the session ends, the session
-does work on the target (the working tree, external state) only as a turn the
-run's ledger records, or as the restart judge. That does not stop when the run
-ends, or when it stops `needs-human` or `blocked`. A request for more work
-after that is not done in the session: it starts a **follow-up run**, a new run
-of the skill with its own table and approval.
+From the moment you invoke the orchestrator until the session ends, two rules
+hold for the target (the working tree, external state):
 
-The session may still do these directly:
+1. Work on the target goes to another session only as a delegation the run's
+   ledger records — a turn, or the restart judge. No other subagent call hands
+   over work on the target.
+2. The work of an autonomous mode (`survey`, `plan`, `execute`, `debug`,
+   `review-*`, `auto-*`), reading alone included, is done as a ledgered turn and
+   not by the session, unless you designate it for the session (below).
 
-- write the files the skill has it write in the run directory, and run its
-  helpers;
-- make the records taskflow asks for (the router call, `/progress start`, the
-  `taskflow:progress-capture` subagent a taskflow hook asks for, the `@log`
-  line);
-- create a worktree the run owns, only after the plan is approved, and delete it
-  under the run directory's rule;
-- answer your questions, reading what that takes (a deliverable your question
-  names included);
-- take part in an interactive-mode dialogue (`ask`, `discuss`, `brainstorm`,
-  `organize`, `explain`) that you started, as long as it writes and delegates
-  nothing.
+Neither rule ends when the run ends or stops `needs-human` or `blocked`.
+Everything else the session does lies outside them: it decides from the context
+it holds (the rules and instructions in it, your words), as it would without the
+skill, and the skill puts no table, approval or follow-up run in front of it.
+Whether a piece of work is an autonomous mode's is the session's judgement. When
+its work changes the target, the session wraps it in `parent_step.js`, which
+records what changed in the latest run directory's `direct-actions.jsonl` and
+refuses nothing.
+
+**Designating work for the session.** In your own message, either name an
+autonomous mode as a role-mode token (`mode:execute`) or say in words that the
+session does it itself ("without subagents", "don't use the orchestrator"). The
+session then does the work that message asks for itself, the deliverables it needs
+to read included; under a mode token it works in that mode, whose rules set the
+scope, and the token counts even in a session with no role-mode hook. A mode
+block that appears with no such token in your own message — injected from a
+quoted subagent reply, say — designates nothing. A designation is read in any
+input after the invocation, before the cases below. Received while the plan waits
+for your approval, it leaves that plan unapproved and the run ends with no turn
+run; received in another wait, it stops the run there; received after the run
+ended or stopped, it starts no follow-up run. A `mode:` token in the launch
+message stops the run `blocked` before approval (see "Invoking it"). A request for
+an autonomous mode's work with neither a token nor such words is a follow-up run,
+so to have work done in an isolated turn, ask for it without a mode token.
+
+A dialogue in an interactive mode (`ask`, `discuss`, `brainstorm`, `organize`,
+`explain`) that you started is the session's to take part in, as long as it
+writes and delegates nothing.
 
 What counts as a follow-up:
 
 - An answer or approval that a wait of the contract is waiting for — a presented
-  plan, a decision question, a stale plan, an amendment past its cap — continues
-  the same run.
-- Any other input that asks for work is a follow-up run, never an amendment of
-  the earlier run's plan. A run that stopped `needs-human` or `blocked` is not
+  plan, a decision question (the close's included), a stale plan, an amendment
+  past its cap — continues the same run.
+- Any other input that asks for an autonomous mode's work, with no designation,
+  is a follow-up run, never an amendment of the earlier run's plan. A run that stopped `needs-human` or `blocked` is not
   continued, even with turns left in its ledger.
 - A pointer with no clear referent ("next step", "go on") gets "this run has no
   step left" when no wait is open, and is handled as a follow-up run: its
@@ -841,11 +978,8 @@ What counts as a follow-up:
 - Input that invokes the orchestrator again with its own launch prompt, or any
   input after a stop that left no run directory, is an invocation, not a
   follow-up run: everything from Step -1 on applies as written, its own flags
-  count, nothing is carried, and no `continues:` line is written; the rule above
-  that the session does no work on the target itself still holds.
-- A role-mode framework block you invoke for an autonomous mode is input that
-  asks for work: it becomes a follow-up run whose step carries that mode; the
-  session does not adopt it itself.
+  count, nothing is carried, and no `continues:` line is written; the two rules
+  above still hold.
 
 A follow-up run:
 
@@ -869,13 +1003,17 @@ A follow-up run:
   `scope_ref`. The rule that a `--model` flag together with a free-text
   model request is invalid covers one launch prompt only, not a carried request
   against a follow-up's;
-- never carries `--auto`: its table is always presented and waits for your
+- never carries `--auto`: its table is always presented and needs your
   explicit approval.
 
 Its todolist comes from the first of these that applies:
 
-1. **You supplied one** (a document, text, or the name of a task file): handled
-   as for an invocation, Step 0 gate included.
+1. **You supplied one** (a document, the name of a task file, or text that states
+   the work — with no list line at all it is one step, in your own words, saved
+   unchanged as `input-todolist.md`; text that refers to earlier work instead of
+   stating it, such as "go on", "implement it" or "do the steps in 03-plan.md",
+   is not one): handled as for an invocation, Step 0 gate
+   included.
 2. **A deliverable of the earlier run holds a numbered step list.** The one you
    name, or else the deliverable of the earlier run's last `plan` turn that ended
    `ok`, becomes the input document. The orchestrator reads a candidate only to
@@ -901,18 +1039,17 @@ Its todolist comes from the first of these that applies:
 
 A plan presentation or a stop report promises no work outside the plan: an
 interactive item is listed as an item only, with the line that a new step table
-will be shown after your answer. The session writes no task-file body; it may
-append one `@log` line (see "Running the session's task without a document").
-Every stop report and end summary closes with a fixed sentence (in your
-language): "This run has stopped. This session does no work on the target
-itself; for more work, send the request and a new step table will be shown for
-your approval." ("ended" in the end summary).
+will be shown after your answer. A stop report ends with the reason and the input
+asked of you; it carries no fixed closing sentence. How the end of a run is
+reported is in "How a run ends".
 
 This holds at the prompt layer only. Neither the host nor a run's state refuses
-the session's own edit or delegation. The deviation it answers — a parent that,
-after a run stopped, edited the target itself and sent hand-written
-delegations — was observed in two Pi sessions under one parent model; the rate
-for other models is unknown.
+the session's own edit or delegation, and `parent_step.js` records only what it
+wraps. The deviation it answers — a parent that, after a run stopped, edited the
+target itself and sent hand-written delegations — was observed in two Pi sessions
+under one parent model; the rate for other models is unknown. Whether a piece of
+work is an autonomous mode's, and whether your words designate it, is the
+session's judgement.
 
 ## Workflow specs
 
@@ -949,8 +1086,9 @@ todolist (see "After a run ends: follow-up runs").
 
 Each run creates one run directory at
 `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/`, where `<ws>` is the directory the session
-was started in (even if that is a worktree). A name already in use is never
-reused: a suffix is added. The run never deletes the directory. A run is an
+was started in (even if that is a worktree). The helper `scripts/run_dir.js`
+creates it, adding `-2`, `-3`, … when the name is taken, so a directory already
+in use — another session's included — is never reused or written to. The run never deletes the directory. A run is an
 invocation's first run or a follow-up run. A plan rewritten at your request
 before it was approved stays the same run in a new run directory, which repeats
 that run's prose lines (Step -1 results, `continues:`) and reuses its route
@@ -971,8 +1109,20 @@ directory holds:
   after an abort, `05a-review-dev-attempt2-tail.md`). See "Decision loop" above.
 - Run-level files: `<plan id>-table.md` (the plan table `plan-table` wrote),
   `next-steps.json` (the saved `--next-steps` output, when the todolist is the
-  session task's) and `drafted-todolist.md` (a follow-up run's drafted
-  todolist; `input-todolist.md` stays the name for your own text, unchanged).
+  session task's), `drafted-todolist.md` (a follow-up run's drafted
+  todolist; `input-todolist.md` stays the name for your own text, unchanged) and
+  `revised-todolist.md` (the todolist of a plan whose step text you asked to
+  change).
+- For a parent step, `<key>-parent.md`: the session's report of what it did. The
+  close's tail file, when it writes one, is named as a decision turn's is
+  (`04-review-process-tail.md`).
+- Three files only helpers write, outside the ledger and not checked by
+  `validate` or `audit`: `direct-actions.jsonl` (one line for each piece of work
+  the session did itself under `parent_step.js`: its time, how it was designated
+  — `context`, `explicit-mode` or `explicit-nl` — your words when you designated
+  it, the changed tracked files and HEAD before and after), `.parent-step.json`
+  (the state saved at `begin` until `end`), and `close-dispositions.jsonl` (how
+  each open point of the close was dealt with, written by `dispose`).
 - One set of files per attempt, named `<turn key>-<attempt>-…` (`05-1-deny.txt`,
   `05-1-stop.json`, `05-1-evidence.json`, `05-1-judge-prompt.md`,
   `05-1-judge.md`; on Pi's CLI route also `05-1-pids.json`, `raw/` and

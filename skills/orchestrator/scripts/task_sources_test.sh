@@ -35,9 +35,9 @@ const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('h
 const slashed = (p) => p.split(path.sep).join('/');
 const rowsOf = (n) => Array.from({ length: n }, (_, i) => ({ mode: 'auto-execute', turns: [`0${i + 1}`] }));
 
-function stage(doc, { heading = 0, count = 1, rows, input } = {}) {
+function stage(doc, { heading = 0, count = 1, rows, input, name = 'source.md' } = {}) {
   const dir = workdir();
-  const file = path.join(dir, 'source.md');
+  const file = path.join(dir, name);
   fs.writeFileSync(file, doc);
   const base = {
     plan: 'r0', approvalRef: 'ap1', origin: 'initial',
@@ -46,10 +46,10 @@ function stage(doc, { heading = 0, count = 1, rows, input } = {}) {
   return { dir, file, payload: input ? input(base) : base };
 }
 
-function execute(dir, payload, { cwd = dir, name = 'input.json', plan = 'r0' } = {}) {
+function execute(dir, payload, { cwd = dir, name = 'input.json', plan = 'r0', bin = script } = {}) {
   const inputFile = path.join(dir, name);
   fs.writeFileSync(inputFile, typeof payload === 'string' ? payload : JSON.stringify(payload));
-  const done = spawnSync(process.execPath, [script, inputFile], { cwd, encoding: 'utf8' });
+  const done = spawnSync(process.execPath, [bin, inputFile], { cwd, encoding: 'utf8' });
   return { status: done.status, out: done.stdout, err: done.stderr, dir, output: path.join(dir, `${plan}-task-sources.json`) };
 }
 
@@ -274,9 +274,10 @@ const stateCases = [
   ['a heading_line beyond the end of the file', lf('# Plan', '1. a'), { heading: 99, count: 1 }, /heading_line 99 is not an ATX heading/],
   ['a heading_line on a heading-looking line inside a fence', lf('# Plan', '1. a', '```', '# in fence', '```'), { heading: 4, count: 1 }, /heading_line 4 is not an ATX heading outside a code fence/],
   ['a heading_line on a fence delimiter line', lf('# Plan', '1. a', '```', '```'), { heading: 3, count: 1 }, /heading_line 3 is not an ATX heading/],
-  ['fewer item rows than the source holds', lf('# Plan', '1. a', '2. b'), { heading: 1, count: 1 }, /items has 1 entries but the source holds 2 numbered items/],
-  ['more item rows than the source holds', lf('# Plan', '1. a', '2. b'), { heading: 1, count: 3 }, /items has 3 entries but the source holds 2 numbered items/],
-  ['a source with no numbered item', lf('# Plan', 'just prose'), { heading: 1, count: 1 }, /items has 1 entries but the source holds 0 numbered items/],
+  ['fewer item rows than the source holds', lf('# Plan', '1. a', '2. b'), { heading: 1, count: 1 }, /items has 1 entries but the source holds 2 items \(a source with no numbered line is one item\)/],
+  ['more item rows than the source holds', lf('# Plan', '1. a', '2. b'), { heading: 1, count: 3 }, /items has 3 entries but the source holds 2 items \(a source with no numbered line is one item\)/],
+  ['a source with no text at all', lf('# Plan', '', '  '), { heading: 1, count: 1 }, /items has 1 entries but the source holds 0 items \(a source with no numbered line is one item\)/],
+  ['two item rows for a source without numbered lines', lf('Check the notes, then apply them.'), { count: 2 }, /items has 2 entries but the source holds 1 items \(a source with no numbered line is one item\)/],
   ['a source file that does not exist', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, file: path.join(base.source.file, 'missing.md') } }) }, /cannot read source file/],
 ];
 
@@ -572,7 +573,7 @@ test('a CRLF copy of a task file gives the same items and sha256 for taskflow-ne
 
 test('taskflow-next-steps refuses a count that differs from the Next Steps items', () => {
   const { report } = flowRoot(stepsTask);
-  refuse(flowRun(report.task, 3), /items has 3 entries but the source holds 4 numbered items/);
+  refuse(flowRun(report.task, 3), /items has 3 entries but the source holds 4 items \(a source with no numbered line is one item\)/);
 });
 
 test('taskflow-next-steps refuses a task file without a Next Steps section', () => {
@@ -662,6 +663,15 @@ test('an interactive item is a row with an empty turns array beside rows that ke
   assert.deepEqual([t.items[1].text, t.items[1].source, t.items[1].evidence], ['discuss the options', 'user', { approvalRef: 'ap1' }]);
 });
 
+test('an item only route-parent turns carry has a null mode and keeps its turns', () => {
+  const staged = stage(lf('# Plan', '1. build it', '2. commit it'), { heading: 1, rows: [{ mode: 'execute', turns: ['01'] }, { mode: null, turns: ['02'] }] });
+  assert.deepEqual(ok(execute(staged.dir, staged.payload)).items.map((row) => [row.mode, row.turns]), [['execute', ['01']], [null, ['02']]]);
+});
+
+test('a null-mode item still needs its turns', () => {
+  reject(drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode: null, turns: [] }] }), /item 1 needs a non-empty turns array/);
+});
+
 test('a source table of interactive items only is accepted', () => {
   const staged = stage(lf('# Plan', '1. ask about it', '2. explain it'), { heading: 1, rows: [{ mode: 'ask', turns: [] }, { mode: 'explain', turns: [] }] });
   assert.deepEqual(ok(execute(staged.dir, staged.payload)).items.map((row) => row.turns), [[], []]);
@@ -685,6 +695,127 @@ for (const mode of autonomousModes) {
     reject(drive(lf('# Plan', '1. a'), { heading: 1, rows: [{ mode, turns: [] }] }), /item 1 needs a non-empty turns array/);
   });
 }
+
+function mutantScript(original, replacement) {
+  const dir = workdir();
+  for (const name of ['task_sources.js', 'gate_util.js', 'taskflow_pj.js']) {
+    fs.copyFileSync(path.join(path.dirname(script), name), path.join(dir, name));
+  }
+  const file = path.join(dir, 'task_sources.js');
+  const source = fs.readFileSync(file, 'utf8');
+  assert.equal(source.includes(original), true, 'the mutation target is absent from task_sources.js');
+  fs.writeFileSync(file, source.replace(original, replacement));
+  return file;
+}
+
+const request = lf('Check the rollout notes, and if they pass,', '  apply the changes to the design note.');
+const requestText = 'Check the rollout notes, and if they pass,\n  apply the changes to the design note.';
+
+test('a source with no numbered line is one item holding its text', () => {
+  const t = ok(drive(request));
+  assert.deepEqual(texts(t), [requestText]);
+  assert.equal(t.source.sha256, sha(request));
+  assert.deepEqual(t.items[0], { item: 1, text: requestText, mode: 'auto-execute', turns: ['01'], source: 'user', evidence: { approvalRef: 'ap1' } });
+});
+
+test('the one item of a source without numbered lines is the same for CRLF text', () => {
+  assert.deepEqual(texts(ok(drive(crlf(request)))), [requestText]);
+});
+
+test('blank lines around the text of a source without numbered lines are not part of the item', () => {
+  assert.deepEqual(texts(ok(drive(lf('', '  ', 'one request', '', '  ')))), ['one request']);
+});
+
+test('a fenced block of a source without numbered lines stays in the item verbatim', () => {
+  const doc = lf('Run this', '```', '1. not an item', '```');
+  assert.deepEqual(texts(ok(drive(doc))), ['Run this\n```\n1. not an item\n```']);
+});
+
+test('a heading-scoped source without numbered lines is one item holding the text under the heading', () => {
+  const t = ok(drive(lf('# Other', '1. unrelated', '# Request', 'one request', '# After', '2. unrelated'), { heading: 3 }));
+  assert.deepEqual(texts(t), ['one request']);
+});
+
+test('a source with numbered lines still holds only its numbered items, whatever prose precedes them', () => {
+  assert.deepEqual(texts(ok(drive(lf('prose before the steps', '1. a', '2. b'), { count: 2 }))), ['a', 'b']);
+});
+
+test('a taskflow Next Steps section without numbered steps is still refused', () => {
+  const dir = workdir();
+  const task = path.join(dir, 'task.md');
+  fs.writeFileSync(task, lf('# Task', '', '## Next Steps', '', 'a request in prose', ''));
+  const payload = { plan: 'r0', approvalRef: 'ap1', origin: 'initial', source: { kind: 'taskflow-next-steps', file: task }, items: rowsOf(1) };
+  refuse(execute(dir, payload), /the task file has no usable Next Steps \(empty-next-steps\)/);
+});
+
+test('control: without the whole-text rule a source without numbered lines is refused', () => {
+  const bin = mutantScript('if (items.length === 0 && !bulleted) {', 'if (false) {');
+  const staged = stage(request);
+  refuse(execute(staged.dir, staged.payload, { bin }), /items has 1 entries but the source holds 0 items \(a source with no numbered line is one item\)/);
+});
+
+const bulletedRequest = lf('Fix these:', '- the first', '- the second');
+const bulletRefusal = /the source has list lines but no numbered line: number the steps/;
+
+test('a source with bullet lines and no numbered line is refused, whatever the item row count', () => {
+  refuse(drive(bulletedRequest), bulletRefusal);
+  refuse(drive(bulletedRequest, { count: 2 }), bulletRefusal);
+});
+
+test('a heading-scoped source with bullet lines and no numbered line is refused', () => {
+  const staged = stage(lf('# Request', '* one', '# After'), { heading: 1 });
+  refuse(execute(staged.dir, staged.payload), bulletRefusal);
+});
+
+test('bullet lines inside a fenced block do not stop a source from being one item', () => {
+  const doc = lf('Run this', '```', '- not a list', '```');
+  assert.deepEqual(texts(ok(drive(doc))), ['Run this\n```\n- not a list\n```']);
+});
+
+test('a rule line and a dash without a space after it are not list lines', () => {
+  assert.deepEqual(texts(ok(drive(lf('One request', '---', '-no space', '+1 more')))), ['One request\n---\n-no space\n+1 more']);
+});
+
+test('a source with bullet lines and numbered lines keeps only its numbered items', () => {
+  assert.deepEqual(texts(ok(drive(lf('- context', '1. a', '2. b'), { count: 2 }))), ['a', 'b']);
+});
+
+test('control: without the list-line condition a bulleted source is one item', () => {
+  const bin = mutantScript('if (!marks[i].fenced && LIST_LINE_RE.test(lines[i].text)) bulleted = true;', 'if (false) bulleted = true;');
+  const staged = stage(bulletedRequest);
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
+});
+
+const skeleton = lf('1. build it (workflow-step: build)', '2. check it (workflow-step: review)');
+const draftedCases = [
+  ['an item without the marker', lf('1. build it (workflow-step: build)', '2. check it'), 2, /drafted-todolist\.md item 2 has no \(workflow-step: ID\)/],
+  ['a request without numbered lines', request, 1, /drafted-todolist\.md item 1 has no \(workflow-step: ID\)/],
+  ['a marker only on a continuation line', lf('1. build it', '   (workflow-step: build)'), 1, /drafted-todolist\.md item 1 has no \(workflow-step: ID\)/],
+  ['a marker with an empty ID', lf('1. build it (workflow-step: )'), 1, /drafted-todolist\.md item 1 has no \(workflow-step: ID\)/],
+];
+
+test('a drafted-todolist.md whose items each carry a workflow-step marker is accepted', () => {
+  const t = ok(drive(skeleton, { count: 2 }));
+  assert.equal(t.items.length, 2);
+  const staged = stage(skeleton, { count: 2, name: 'drafted-todolist.md' });
+  assert.equal(ok(execute(staged.dir, staged.payload)).items.length, 2);
+});
+
+for (const [label, doc, count, pattern] of draftedCases) {
+  test(`a drafted-todolist.md with ${label} is refused`, () => {
+    const staged = stage(doc, { count, name: 'drafted-todolist.md' });
+    refuse(execute(staged.dir, staged.payload), pattern);
+  });
+  test(`the same text under another file name with ${label} is accepted`, () => {
+    assert.equal(ok(drive(doc, { count })).items.length, count);
+  });
+}
+
+test('control: without the drafted-todolist.md rule a request is accepted under that file name', () => {
+  const bin = mutantScript("if (document && path.basename(source.file).toLowerCase() === DRAFTED_FILE) {", 'if (false) {');
+  const staged = stage(request, { name: 'drafted-todolist.md' });
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
+});
 
 test('a turn key still counts as owned when an interactive row sits between its two owners', () => {
   const staged = stage(lf('# Plan', '1. a', '2. discuss', '3. b'), {
