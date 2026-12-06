@@ -21,6 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from touched_capture import _find_state_root  # noqa: E402
 from pj_context import parse_prompt, split_frontmatter  # noqa: E402
+from readonly import READONLY_NOTICE, is_readonly  # noqa: E402
 
 
 def read_text(path):
@@ -51,14 +52,21 @@ def build_context(prompt, cwd):
   if index_raw is None and rules_raw is None:
     return ''
 
+  # Read-only mode (readonly.py) drops the "unless your task asks" licence and
+  # carries the read-only notice instead.
+  ownership = (
+    'The parent session owns the project\'s tasks, progress and notes; leave '
+    'them alone unless your task asks. '
+  ) if not is_readonly() else ''
   parts = [
     f'[Project Context: {project}] This session\'s prompt names the taskflow '
     f'project {project}. The index and rules below are reference for your task. '
-    f'The parent session owns the project\'s tasks, progress and notes; leave '
-    f'them alone unless your task asks. Where a rule conflicts with your task, '
+    f'{ownership}Where a rule conflicts with your task, '
     f'follow the rule and report the conflict in your result. A mode contract '
     f'in your prompt still governs the actions it covers.'
   ]
+  if is_readonly():
+    parts.append(READONLY_NOTICE)
   if index_raw is not None:
     parts.append(f'[Project Index: {project}]\n{index_raw}')
   if rules_raw is not None:

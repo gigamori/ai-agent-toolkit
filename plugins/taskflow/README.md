@@ -205,6 +205,7 @@ The cold case is not hypothetical. On the reference machine one query measured 8
 - The injected context keeps the read side — the project index, `rules.md`, the In Progress digest, the `project-notes (index rows):` block, the router and leading-line instructions, and the `Loading` / `Overview` sections of the guidelines — and drops every instruction to write (task and note authoring, AUTOSAVE, `/progress`, `/pj-rules`, the scaffold banner). A short `[taskflow read-only]` notice asks the model to propose task or note changes in the chat instead.
 - The Stop hooks never block and never call the capture agent; PreCompact flushes nothing; the `project-notes/` index-sync reminder is not emitted.
 - The notes push never spawns qmd (its index lives under `project-notes/.qmd/`); the topic layer is the lexical rank. `TASKFLOW_NOTES_PUSH=off` still means off.
+- The child-session context (`hooks/child_context.py`, called only by the Pi adapter) carries the same notice instead of letting the child change the project's tasks when its task asks.
 
 State that carries the session across turns (the assigned project, the injection flags, the `.reads` / `.touched` ledgers) goes to `TASKFLOW_STATE_DIR`, a directory the host provides. That variable is read only in read-only mode; normal mode always uses `_projects/_state/`. When it is unset, or names a path with a `_projects` component, the session keeps no state: give the project with `pj:<name>` on every turn, every turn is injected as a first turn, and the `[Progress Session]` header carries `state_file=-`.
 

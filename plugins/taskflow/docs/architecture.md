@@ -705,6 +705,7 @@ When a session does task work whose result lands OUTSIDE the task's own `tasks/<
 | `session_compact_reset.py` | Resets the flags in the read-only state dir's json, if any. |
 | `notes_index_reminder.py`, `task_rebuild_progress.py`, `precompact_flush.py`, `session_sync.py`, `session_progress_capture.py` | Exit 0 before doing anything (no sweep, no block, no capture agent). |
 | `notes_scan_gate.py` | Unchanged: it guards a read route and writes nothing. |
+| `child_context.py` (adapter-only) | Writes nothing in either mode; in read-only mode its preamble drops "leave them alone unless your task asks" and appends `READONLY_NOTICE`. |
 
 The allowlists are matched against exact heading text and labels; `tests/test_readonly_mode.py` fails when one no longer names an existing section, and checks that every `hooks.json` hook leaves a fixture `_projects/` byte-identical in read-only mode while the same run without it changes the fixture.
 

@@ -204,6 +204,7 @@ cold のケースは机上の話ではない。参照 machine では、同一 ru
 - 注入する文は読む側だけを残す。project index、`rules.md`、In Progress の digest、`project-notes (index rows):` block、router と leading line の指示、guidelines の `Loading` / `Overview` 節は注入し、書くことを求める指示（タスクと note の作成・更新、AUTOSAVE、`/progress`、`/pj-rules`、scaffold の banner）は外す。代わりに、タスクや note の変更はチャットで提案するよう求める短い `[taskflow read-only]` の告知を注入する。
 - Stop hook はターンの終了を止めず、capture agent も呼ばない。PreCompact は何も flush しない。`project-notes/` の index 同期の reminder も出さない。
 - notes push は qmd を起動しない（qmd の index は `project-notes/.qmd/` の下にある）。topic 層は lexical rank だけになる。`TASKFLOW_NOTES_PUSH=off` なら今まで通り off。
+- 子セッション向けの文（`hooks/child_context.py`、Pi の adapter だけが呼ぶ）も同じ告知を載せ、「タスクが求めれば project のタスクを変えてよい」という文は外す。
 
 ターンをまたいでセッションを続けるための状態（割り当て中の project、注入フラグ、`.reads` / `.touched` ledger）は、host が用意するディレクトリ `TASKFLOW_STATE_DIR` に置く。この変数を読むのは読み取り専用モードのときだけで、通常モードは常に `_projects/_state/` を使う。未設定、または `_projects` という要素を含むパスを指すときは、状態を持たない。毎ターン `pj:<name>` で project を与える必要があり、毎ターン初回ターンとして注入し、`[Progress Session]` header は `state_file=-` になる。
 

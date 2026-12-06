@@ -325,6 +325,21 @@ def arm_readonly_stateless(root: Path, label: str, extra: dict[str, str]) -> Non
     check_silent_side_hooks(first, f"{label} turn 1")
 
 
+def arm_child_context(root: Path) -> None:
+    print("--- child_context.py (adapter-only hook, not in hooks.json) ---")
+    ws, cfg = build_ws(root)
+    payload = {"prompt": f"pj:{PROJECT} do the subtask", "cwd": str(ws)}
+    before = snapshot(ws)
+    ro = run_hook(ws, arm_env(cfg, {"TASKFLOW_READONLY": "1"}), "child_context.py", payload)
+    normal = run_hook(ws, arm_env(cfg, {}), "child_context.py", payload)
+    check(not diff(before, snapshot(ws)), "child_context writes nothing under _projects in either mode")
+    ro_ctx, normal_ctx = context_of(ro), context_of(normal)
+    check(readonly.READONLY_NOTICE in ro_ctx and "unless your task asks" not in ro_ctx,
+          "read-only child context carries the notice and drops the licence to change tasks")
+    check("unless your task asks" in normal_ctx and readonly.READONLY_NOTICE not in normal_ctx,
+          "normal child context keeps its wording and carries no notice")
+
+
 def arm_control(root: Path) -> None:
     print("--- arm C: control, TASKFLOW_READONLY=0 with TASKFLOW_STATE_DIR set ---")
     ws, cfg = build_ws(root)
@@ -356,7 +371,7 @@ def main() -> int:
                 lambda r: arm_readonly_stateless(r, "R-b", {}),
                 lambda r: arm_readonly_stateless(
                     r, "R-c", {"TASKFLOW_STATE_DIR": str(r / "ws" / "_projects" / "_state")}),
-                arm_control):
+                arm_child_context, arm_control):
         root = Path(tempfile.mkdtemp(prefix="tf-readonly-"))
         assert_isolated(root)
         arm(root)
