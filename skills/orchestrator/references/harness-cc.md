@@ -120,6 +120,9 @@ such a suffix is a model request only.
   session model.
 - The subagent writes `NN-<mode>.md` in the run directory and returns a
   ≤3-line gist plus the reply-contract status line.
+- A child starts in the session's current working directory, which a `cd` in
+  an earlier Bash call moves: never `cd`, and give every command absolute
+  paths, so that a child's relative paths resolve under `<ws>`.
 - `<S>`, the attempt's stem, is `<run dir>/<turn key>-<attempt>` (`05-1`,
   `05a-2`). It names the attempt's own files — its denial check, its stop and
   judge records — so no attempt's files are overwritten by another attempt's.

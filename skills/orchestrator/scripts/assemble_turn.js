@@ -11,7 +11,8 @@ const EXIT_INTERNAL = 70;
 let fragments;
 
 const modes = new Set(["survey", "plan", "execute", "auto-survey", "auto-plan", "auto-execute", "debug", "review-process", "review-dev", "review-doc"]);
-const kinds = new Set(["planned", "recovery-debug", "recovery-reexecute", "decision-turn", "decision-rerun"]);
+const kinds = new Set(["planned", "close", "recovery-debug", "recovery-reexecute", "decision-turn", "decision-rerun"]);
+const CLOSE_MODE = "review-process";
 const control = /[\x00-\x1f\x7f\u2028\u2029]/u;
 const absolute = (p) => typeof p === "string" && !control.test(p) && (path.posix.isAbsolute(p) || path.win32.isAbsolute(p));
 // fail: the input JSON is wrong (exit 64). refuse: approved text is rejected (exit 1).
@@ -104,17 +105,26 @@ function prompt(input) {
   if (hasAsk && !["user", "model"].includes(input.taskSource)) fail("taskSource: expected user or model");
   if (!kinds.has(kind)) fail("kind: invalid turn kind");
   if (kind === "decision-turn" && mode !== "review-dev") fail("decision-turn requires review-dev");
+  const close = kind === "close";
+  if (close) {
+    if (mode !== CLOSE_MODE) fail(`close requires ${CLOSE_MODE}`);
+    if (task != null) fail("task: a close turn's Task line is fixed; pass no task");
+    if (part != null) fail("part: a close turn is not split");
+    if (role != null) fail("role: a close turn has no role");
+  }
   if (role != null && (typeof role !== "string" || !role.trim() || control.test(role))) fail("role: expected single line");
   checkBody(role, "role", false);
-  checkBody(task, "task");
-  checkBody(part, "part");
-  text(task, "task");
+  if (!close) {
+    checkBody(task, "task");
+    checkBody(part, "part");
+    text(task, "task");
+  }
   if (!Array.isArray(inputs) || inputs.some((p) => !absolute(p))) fail("inputs: expected absolute paths");
   absolutePath(deliverable, "deliverable");
   const readMode = (name) => fs.readFileSync(path.join(__dirname, "..", "modes", name + ".md"), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
   const pieces = [readMode(role ? "_meta_role" : "_meta")];
   if (role) pieces.push(`role: ${role}`);
-  pieces.push(`mode: ${mode}`, readMode(mode), readMode("_common"), `Task: ${task}`);
+  pieces.push(`mode: ${mode}`, readMode(mode), readMode("_common"), `Task: ${close ? fragments.closeTask : task}`);
   if (part != null) pieces.push(`Part: ${part}`);
   if (hasAsk) pieces.push(input.taskSource === "user" ? fragments.approvedTask : fragments.modelTask);
   if (inputs.length) pieces.push(`Context to read: ${inputs.join(", ")}`);
@@ -143,12 +153,14 @@ function prompt(input) {
     absolutePath(remaining, "remaining");
     pieces.push(fragments.decision.replaceAll("<remaining path>", () => remaining));
     if (routedModelFork === true) pieces.push("Every side of this fork is an instruction a model wrote; if it rests on one a human wrote, return needs-human.");
+  } else if (close) {
+    pieces.push(fragments.close);
   } else if (base.startsWith("review-")) {
     pieces.push("Any finding that leaves more than one acceptable option open must name exactly one recommended option, with the reason.");
   }
   if (mode === "execute") pieces.push(fragments.equivalentReadings);
   if (hasAsk) pieces.push(fragments.askRouting);
-  let reply = kind === "decision-turn" ? fragments.inserted : base === "execute" ? fragments.execute : fragments.other;
+  let reply = kind === "decision-turn" ? fragments.inserted : close ? fragments.closeReply : base === "execute" ? fragments.execute : fragments.other;
   reply = reply.replace("<the `## Decision request` clause above, verbatim>", fragments.decisionRequest)
     .replace("<the placement rules above, verbatim>", fragments.placement);
   pieces.push(reply);

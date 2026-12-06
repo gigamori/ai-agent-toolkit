@@ -8,6 +8,10 @@
 //        --call <saved assemble_turn.js output> [same evidence flags]
 //   node delegation_plan.js audit --file <...> [same evidence flags]
 //   node delegation_plan.js plan-table --file <index.md> [--auto]
+//   node delegation_plan.js append-close --file <index.md> --input <request.json>
+//   node delegation_plan.js close-check --file <index.md> --line <the close's close: line>
+//   node delegation_plan.js dispose --file <index.md> --open <id> --by parent|user --ref <ref>
+//   node delegation_plan.js end-check --file <index.md>
 //
 // Structures and rules: references/delegation-contract.md. This script never
 // launches a model, a CLI or an agent; it proves the integrity of the data
@@ -37,14 +41,31 @@ const V2 = "mo-delegation-v2";
 
 const CONTRACT_FIRST = "contract";
 
-const KINDS = [
-  "planned",
+const DYNAMIC_KINDS = [
   "recovery-debug",
   "recovery-reexecute",
   "decision-turn",
   "decision-rerun",
 ];
-const DYNAMIC_KINDS = KINDS.filter((k) => k !== "planned");
+const KINDS = ["planned", "close"].concat(DYNAMIC_KINDS);
+
+const PARENT_ROUTE = "parent";
+const PARENT_NULL_FIELDS = ["mode", "effort", "effort_source", "selection", "deadline"];
+const PARENT_ATTEMPT_STATUS = ["ok", "failed", "blocked", "needs-human"];
+const CLOSE_MODE = "review-process";
+const CLOSE_EFFORT = "pro";
+const CLOSE_EFFORT_SOURCE = "policy-effort";
+const CLOSE_REQUEST_FIELDS = ["selection", "dispatch_plan", "deadline"];
+const CLOSE_STEP_CELL = "close: final report, each item done or open";
+const CLOSE_LINE = /^close: open=([0-9]+); tail=(written|none)$/;
+const CLOSE_ITEM_LINE = /^- ((?:r[0-9]+\.)?[1-9][0-9]*): (done|open|not-run)[ \t]*$/;
+const CLOSE_OPEN_LINE = /^- (O[1-9][0-9]*) \[(?:item ((?:r[0-9]+\.)?[1-9][0-9]*)|handed ([0-9]{2,}[a-z]*)|(undecided))\] (\S.*)$/;
+const CLOSE_NONE_LINE = /^- none[ \t]*$/;
+const DISPOSITIONS = "close-dispositions.jsonl";
+const DIRECT_ACTIONS = "direct-actions.jsonl";
+const DISPOSITION_FIELDS = ["record", "close", "open", "by", "ref"];
+const DISPOSERS = ["parent", "user"];
+const DECISION_KEY = /^[0-9]{2,}[a-z]+$/;
 
 const EFFORTS = ["basic", "pro", "ultra"];
 const EFFORT_SOURCES = [
@@ -165,6 +186,277 @@ function canonicalJson(value) {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+function isParentTurn(turn) {
+  return isObject(turn) && isObject(turn.dispatch_plan) && turn.dispatch_plan.route === PARENT_ROUTE;
+}
+
+// The planned turns a close reads: every planned turn recorded before it that
+// no amendment before it superseded, in ledger order.
+function closeInputs(entries) {
+  const superseded = new Set();
+  const keys = [];
+  for (const entry of entries) {
+    if (entry.record === "amendment" && Array.isArray(entry.supersedes)) entry.supersedes.forEach((key) => superseded.add(key));
+    if (entry.record === "turn" && entry.kind === "planned") keys.push(entry.key);
+  }
+  return keys.filter((key) => !superseded.has(key));
+}
+
+// The number after the highest numbered turn key, at least two digits wide.
+function nextCloseKey(entries) {
+  let highest = 0;
+  let width = 2;
+  for (const entry of entries) {
+    const match = entry.record === "turn" && typeof entry.key === "string" ? /^([0-9]+)/.exec(entry.key) : null;
+    if (match === null) continue;
+    highest = Math.max(highest, Number(match[1]));
+    width = Math.max(width, match[1].length);
+  }
+  return String(highest + 1).padStart(width, "0");
+}
+
+function closeRecord(plan, key, inputs, request) {
+  return {
+    record: "turn", plan, key, kind: "close", step: null, parent: null, inherits: null, inputs,
+    mode: CLOSE_MODE, effort: CLOSE_EFFORT, effort_source: CLOSE_EFFORT_SOURCE,
+    budget_refs: { recovery_owner: key, decision_owner: key, restart_owner: key },
+    rebinds: null, amendment_ref: null,
+    selection: request.selection, dispatch_plan: request.dispatch_plan, deadline: request.deadline,
+  };
+}
+
+// What is wrong with a close request ({selection, dispatch_plan, deadline}),
+// as append-close and amend-todolist read it.
+function closeRequestProblems(request) {
+  if (!isObject(request)) return ["the close request is not a JSON object"];
+  const keys = Object.keys(request);
+  const wrong = CLOSE_REQUEST_FIELDS.filter((k) => !keys.includes(k)).map((k) => `missing ${k}`)
+    .concat(keys.filter((k) => !CLOSE_REQUEST_FIELDS.includes(k)).map((k) => `unlisted ${k}`));
+  if (wrong.length > 0) return [`close request fields: ${wrong.join(", ")}`];
+  const probe = new Checker(null, {});
+  if (isObject(request.selection)) probe.checkSelection(request.selection, "close");
+  else probe.violation("close", "selection must be an object");
+  probe.checkDispatchPlan(request.dispatch_plan, "close");
+  if (isObject(request.dispatch_plan)) {
+    probe.check(request.dispatch_plan.route === NATIVE_ROUTE_CURRENT, "close", `a close goes through ${NATIVE_ROUTE_CURRENT}`);
+    probe.check(!("agent" in request.dispatch_plan) && !("agent_scope" in request.dispatch_plan), "close", `a close runs as ${DEFAULT_AGENT} with no agent scope`);
+    probe.checkThinkingBinding(request.selection, request.dispatch_plan.args, "close", "dispatch_plan.args");
+  }
+  probe.check(Number.isInteger(request.deadline) && request.deadline > 0 && request.deadline <= PI_MAX_TIMEOUT_SECONDS, "close",
+    `deadline must be a whole number of seconds from 1 to ${PI_MAX_TIMEOUT_SECONDS}`);
+  return probe.violations;
+}
+
+// Why the close cannot be dispatched yet: a planned turn of its plan has not
+// run or is left stale or aborted, or the run has stopped.
+function closeNotReady(ledger, close) {
+  const superseded = new Set(ledger.amendments.flatMap(({ entry }) => entry.supersedes || []));
+  const lastAttempt = new Map();
+  for (const { entry } of ledger.attempts) lastAttempt.set(entry.turn, entry);
+  const reasons = [];
+  for (const { entry } of ledger.turns) {
+    if (entry.plan !== close.plan || entry.kind !== "planned" || superseded.has(entry.key)) continue;
+    const last = lastAttempt.get(entry.key);
+    if (last === undefined) reasons.push(`turn ${entry.key} of plan ${close.plan} has not run`);
+    else if (["stale-plan", "aborted"].includes(last.effective_status)) reasons.push(`turn ${entry.key} of plan ${close.plan} was left ${last.effective_status}`);
+  }
+  for (const { entry } of ledger.attempts) {
+    const turn = ledger.get(entry.turn);
+    const stops = entry.effective_status === "blocked"
+      || (entry.effective_status === "needs-human" && !(turn && turn.record === "turn" && turn.kind === "decision-turn"))
+      || (isParentTurn(turn) && entry.effective_status !== "ok");
+    if (stops) reasons.push(`the run stopped at turn ${entry.turn} (${entry.effective_status}); a stopped run does not go on to its close`);
+  }
+  return reasons;
+}
+
+// The `## Items` and `## Open` sections of a close's report, read line by
+// line, and what is wrong with their form. Headings inside a code fence are
+// not headings.
+function readCloseReport(text) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const headings = [];
+  let fence = null;
+  lines.forEach((line, index) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence !== null) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && mark[2].trim() === "") fence = null;
+      return;
+    }
+    if (mark) {
+      fence = mark[1];
+      return;
+    }
+    const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
+    if (heading) headings.push({ index, title: heading[1].length === 2 ? (heading[2] || "").replace(/[ \t]+#+$/, "") : null });
+  });
+  const problems = [];
+  const body = (title) => {
+    const found = headings.filter((h) => h.title === title);
+    if (found.length !== 1) {
+      problems.push(`the report has ${found.length} \`## ${title}\` headings; it has exactly one`);
+      return null;
+    }
+    const next = headings.find((h) => h.index > found[0].index);
+    return { at: found[0].index, rows: lines.slice(found[0].index + 1, next === undefined ? lines.length : next.index)
+      .map((line, i) => ({ line, number: found[0].index + 2 + i })).filter(({ line }) => line.trim() !== "") };
+  };
+  const items = [];
+  const points = [];
+  let none = false;
+  const itemSection = body("Items");
+  const openSection = body("Open");
+  if (itemSection && openSection && openSection.at < itemSection.at) problems.push("`## Items` comes before `## Open`");
+  for (const { line, number } of itemSection ? itemSection.rows : []) {
+    const match = CLOSE_ITEM_LINE.exec(line);
+    if (match) items.push({ item: match[1], state: match[2] });
+    else problems.push(`report line ${number} under ## Items is not \`- <item id>: <done|open|not-run>\``);
+  }
+  for (const { line, number } of openSection ? openSection.rows : []) {
+    const match = CLOSE_OPEN_LINE.exec(line);
+    if (CLOSE_NONE_LINE.test(line)) none = true;
+    else if (match) points.push({ id: match[1], item: match[2] ?? null, handed: match[3] ?? null, undecided: match[4] !== undefined });
+    else problems.push(`report line ${number} under ## Open is not \`- <id> [item <item id>|handed <turn key>|undecided] <the point>\` or \`- none\``);
+  }
+  if (openSection && none && (points.length > 0 || openSection.rows.length > 1)) problems.push("`- none` is the only line of `## Open` when it is there");
+  if (openSection && openSection.rows.length === 0) problems.push("`## Open` is empty: with no open point its only line is `- none`");
+  return { items, points, problems };
+}
+
+// What is wrong with a close's report against its plan's source items and the
+// ledger's turn keys: every item once, an open item with an [item N] point,
+// unique point ids, and points that name an item or a turn that exists.
+function closeReportProblems(report, sourceItems, turnKeys) {
+  const problems = [...report.problems];
+  const listed = new Map();
+  for (const { item, state } of report.items) listed.set(item, [...(listed.get(item) || []), state]);
+  for (const item of sourceItems) {
+    const states = listed.get(item) || [];
+    if (states.length !== 1) problems.push(`item ${item} is listed ${states.length} times under ## Items; every item of the run's todolists is listed once (the items to list: ${sourceItems.join(", ")})`);
+  }
+  for (const item of listed.keys()) {
+    if (!sourceItems.includes(item)) problems.push(`## Items lists item ${item}, which is not an item to list (the items to list: ${sourceItems.join(", ")})`);
+  }
+  for (const [item, states] of listed) {
+    if (states.includes("open") && !report.points.some((point) => point.item === item)) {
+      problems.push(`item ${item} is open but no point under ## Open is [item ${item}]`);
+    }
+  }
+  const seen = new Set();
+  for (const point of report.points) {
+    if (seen.has(point.id)) problems.push(`point id ${point.id} is used twice under ## Open`);
+    seen.add(point.id);
+    if (point.item !== null && !sourceItems.includes(point.item)) problems.push(`point ${point.id} names item ${point.item}, which the todolist does not have`);
+    if (point.handed !== null && !turnKeys.has(point.handed)) problems.push(`point ${point.id} names turn ${point.handed}, which the ledger does not have`);
+  }
+  return problems;
+}
+
+// The close of the run's last plan, its last attempt and that attempt's report
+// and tail paths, read for close-check, dispose and end-check.
+function lastClose(ledger, run) {
+  const plan = ledger.plans.length > 0 ? ledger.plans[ledger.plans.length - 1].entry : undefined;
+  const close = plan === undefined ? undefined : ledger.turns.map(({ entry }) => entry).find((turn) => turn.plan === plan.id && turn.kind === "close");
+  const attempts = close === undefined ? [] : ledger.attempts.filter(({ entry }) => entry.turn === close.key).map(({ entry }) => entry);
+  const attempt = attempts[attempts.length - 1];
+  let report = null;
+  if (attempt !== undefined && isText(attempt.file)) report = path.isAbsolute(attempt.file) ? util.absolutePath(attempt.file) : path.join(run, attempt.file);
+  const tail = report !== null && /\.md$/i.test(report) ? report.replace(/\.md$/i, "-tail.md") : null;
+  return { plan, close, attempt, report, tail };
+}
+
+// The ids of the items a close judges: those of every plan's source table
+// beside the ledger up to the close's own plan, an item of the first plan by
+// its number and an item of an amended plan as <plan>.<number>. An item one of
+// whose turns an amendment superseded is left out: the tail that took it over
+// lists it.
+function sourceItemsOf(run, ledger, closePlan) {
+  const passed = new Map();
+  for (const { entry } of ledger.amendments) {
+    passed.set(entry.replaces, new Set([...(passed.get(entry.replaces) || []), ...(entry.supersedes || [])]));
+  }
+  const ids = [];
+  for (const { entry: plan } of ledger.plans) {
+    const name = `${plan.id}-task-sources.json`;
+    const table = util.readJson(path.join(run, name));
+    if (table === null || table.plan !== plan.id || !Array.isArray(table.items) || table.items.length === 0
+      || !table.items.every((row) => isObject(row) && Number.isSafeInteger(row.item))) {
+      throw new Refusal(`${name} is missing, unreadable or lists no items`);
+    }
+    const superseded = passed.get(plan.id) || new Set();
+    for (const row of table.items) {
+      if (Array.isArray(row.turns) && row.turns.some((key) => superseded.has(key))) continue;
+      ids.push(plan.replaces === null ? String(row.item) : `${plan.id}.${row.item}`);
+    }
+    if (plan.id === closePlan) break;
+  }
+  return ids;
+}
+
+// The report and its problems; an unreadable report is one problem.
+function checkedCloseReport(ctx, run, ledger) {
+  let text;
+  try {
+    text = fs.readFileSync(ctx.report, "utf8");
+  } catch (err) {
+    return { report: { items: [], points: [] }, problems: [`cannot read the close's report ${ctx.report} (${(err && err.code) || "IO"})`] };
+  }
+  const report = readCloseReport(text);
+  const turnKeys = new Set(ledger.turns.map(({ entry }) => entry.key));
+  return { report, problems: closeReportProblems(report, sourceItemsOf(run, ledger, ctx.close.plan), turnKeys) };
+}
+
+// The non-blank lines of a JSONL file the helpers append to, with their line
+// numbers; a missing file has none, an unparseable line is reported.
+function appendedLines(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") return { rows: [], problems: [] };
+    throw new Refusal(`cannot read ${path.basename(file)} (${(err && err.code) || "IO"})`);
+  }
+  const rows = [];
+  const problems = [];
+  text.split("\n").forEach((raw, index) => {
+    if (raw.trim() === "") return;
+    try {
+      rows.push({ number: index + 1, entry: JSON.parse(raw) });
+    } catch {
+      problems.push(`${path.basename(file)} line ${index + 1} is not JSON`);
+    }
+  });
+  return { rows, problems };
+}
+
+// Why a disposition's reference does not hold: a direct-actions.jsonl line of
+// the run directory that parent_step.js wrote, or a human decision record of
+// the run, whichever turn it answers.
+function dispositionRefProblem(run, ledger, close, by, ref) {
+  if (by === "parent") {
+    if (!Number.isSafeInteger(ref) || ref < 1) return `a parent disposition names a ${DIRECT_ACTIONS} line number (got ${JSON.stringify(ref)})`;
+    let text;
+    try {
+      text = fs.readFileSync(path.join(run, DIRECT_ACTIONS), "utf8");
+    } catch {
+      return `${DIRECT_ACTIONS} is not in the run directory`;
+    }
+    const raw = text.split("\n")[ref - 1];
+    if (raw === undefined || raw.trim() === "") return `${DIRECT_ACTIONS} has no line ${ref}`;
+    let entry;
+    try {
+      entry = JSON.parse(raw);
+    } catch {
+      return `${DIRECT_ACTIONS} line ${ref} is not JSON`;
+    }
+    const problems = require("./parent_step").directActionProblems(entry);
+    return problems.length > 0 ? `${DIRECT_ACTIONS} line ${ref} is not a direct-action record (${problems.join("; ")})` : null;
+  }
+  const decision = ledger.get(ref);
+  if (decision === null || decision.record !== "decision") return `the ledger has no decision record ${JSON.stringify(ref)}`;
+  return decision.decider === "human" ? null : `decision ${ref} was not made by a human`;
 }
 
 function plannedHostRef(turn) {
@@ -533,6 +825,11 @@ class Checker {
   }
 
   checkDispatchPlan(plan, where) {
+    if (isObject(plan) && plan.route === PARENT_ROUTE) {
+      const extra = Object.keys(plan).filter((k) => k !== "route");
+      if (extra.length > 0) this.violation(where, `a route-parent dispatch_plan carries route alone (got ${extra.join(", ")})`);
+      return;
+    }
     if (!isObject(plan) || !("route" in plan) || !("args" in plan)) {
       this.violation(where, "dispatch_plan needs route and args");
       return;
@@ -551,6 +848,57 @@ class Checker {
       this.violation(where, `a v2 dispatch_plan goes only through a native route (got ${plan.route})`);
     }
     this.checkBindingArgs(plan.args, where, "dispatch_plan.args");
+  }
+
+  // A route-parent turn is a planned step the parent session does itself: no
+  // child, so no mode, model or deadline (delegation-contract.md §5).
+  checkParentTurn(entry, where) {
+    this.check(entry.kind === "planned", where, `a route-parent turn is a planned turn (got kind ${entry.kind})`);
+    for (const field of PARENT_NULL_FIELDS) {
+      this.check(entry[field] === null, where, `a route-parent turn has null ${field} (got ${JSON.stringify(entry[field])})`);
+    }
+    this.check(entry.role === undefined, where, "a route-parent turn has no role");
+  }
+
+  // A close turn has the fields append-close and amend-todolist write; its
+  // inputs are the planned turns recorded before it that were not superseded.
+  checkCloseTurn(entry, where, earlier) {
+    const fixed = { step: null, parent: null, inherits: null, rebinds: null, amendment_ref: null,
+      mode: CLOSE_MODE, effort: CLOSE_EFFORT, effort_source: CLOSE_EFFORT_SOURCE };
+    for (const [field, value] of Object.entries(fixed)) {
+      this.check(entry[field] === value, where, `a close turn has ${field} ${JSON.stringify(value)} (got ${JSON.stringify(entry[field])})`);
+    }
+    this.check(entry.role === undefined, where, "a close turn has no role");
+    this.check(typeof entry.key === "string" && PLANNED_KEY.test(entry.key), where, "a close turn's key is a number");
+    const plan = entry.dispatch_plan;
+    this.check(isObject(plan) && NATIVE_ROUTES.includes(plan.route), where, "a close turn goes through a native route");
+    this.check(isObject(plan) && !("agent" in plan) && !("agent_scope" in plan), where, `a close turn runs as ${DEFAULT_AGENT} with no agent scope`);
+    const expected = closeInputs(earlier);
+    this.check(sameJson(entry.inputs, expected), where, `a close turn's inputs are the planned turns before it that no amendment superseded (want ${JSON.stringify(expected)})`);
+  }
+
+  // Each plan ends with exactly one close turn: no planned turn of the plan
+  // comes after it in the ledger.
+  closeTurns() {
+    const entries = [];
+    const closes = new Map();
+    const lastLine = new Map();
+    for (const { line, entry } of this.ledger.records) {
+      if (entry.record === "turn" && (entry.kind === "planned" || entry.kind === "close")) {
+        lastLine.set(entry.plan, line);
+        if (entry.kind === "close") {
+          closes.set(entry.plan, [...(closes.get(entry.plan) || []), line]);
+          this.checkCloseTurn(entry, `line ${line} (turn ${entry.key})`, entries);
+        }
+      }
+      entries.push(entry);
+    }
+    for (const { line, entry } of this.ledger.plans) {
+      const where = `line ${line} (plan ${entry.id})`;
+      const own = closes.get(entry.id) || [];
+      if (!this.check(own.length === 1, where, `plan ${entry.id} has ${own.length} close turns; it ends with exactly one`)) continue;
+      this.check(own[0] === lastLine.get(entry.id), where, `the close turn of plan ${entry.id} is not its last turn: a planned turn follows it at line ${lastLine.get(entry.id)}`);
+    }
   }
 
   checkBindingArgs(args, where, label) {
@@ -619,7 +967,7 @@ class Checker {
     }
     const superseded = new Set(this.ledger.amendments.flatMap(({ entry }) => entry.supersedes || []));
     for (const { line, entry } of this.ledger.turns) {
-      if (!superseded.has(entry.key)) this.checkApprovedAgent(entry.dispatch_plan, `line ${line} (turn ${entry.key})`);
+      if (!superseded.has(entry.key) && !isParentTurn(entry)) this.checkApprovedAgent(entry.dispatch_plan, `line ${line} (turn ${entry.key})`);
     }
   }
 
@@ -670,11 +1018,17 @@ class Checker {
         if (entry.effort !== null && entry.effort !== undefined && !EFFORTS.includes(entry.effort)) {
           this.violation(where, `effort not in ${EFFORTS.join("|")}|null: ${entry.effort}`);
         }
-        if (!EFFORT_SOURCES.includes(entry.effort_source)) {
-          this.violation(where, `effort_source not in ${EFFORT_SOURCES.join("|")}`);
-        }
         if (!Array.isArray(entry.inputs)) this.violation(where, "inputs must be an array of record keys");
-        if (isObject(entry.selection)) this.checkSelection(entry.selection, where);
+        if (isParentTurn(entry)) {
+          this.checkParentTurn(entry, where);
+        } else {
+          if (!EFFORT_SOURCES.includes(entry.effort_source)) {
+            this.violation(where, `effort_source not in ${EFFORT_SOURCES.join("|")}`);
+          }
+          if ("mode" in entry) this.check(isText(entry.mode), where, "a turn on a native route has a mode (a null mode is a route-parent turn's)");
+          if (isObject(entry.selection)) this.checkSelection(entry.selection, where);
+          else if ("selection" in entry) this.violation(where, "selection must be an object (a null selection is a route-parent turn's)");
+        }
         this.checkDispatchPlan(entry.dispatch_plan, where);
         this.checkThinkingBinding(entry.selection, entry.dispatch_plan?.args, where, "dispatch_plan.args");
         this.checkBudgetRefs(entry.budget_refs, where);
@@ -806,6 +1160,8 @@ class Checker {
       const where = `line ${line} (delegation ${entry.id})`;
       if (entry.owner_kind === "turn" && (ledger.get(entry.owner) === null || ledger.get(entry.owner).record !== "turn")) {
         this.violation(where, `owner turn unresolved: ${entry.owner}`);
+      } else if (entry.owner_kind === "turn" && isParentTurn(ledger.get(entry.owner))) {
+        this.violation(where, `turn ${entry.owner} is a route-parent step: the parent does it itself and never delegates it`);
       }
       if (ledger.get(entry.plan) === null || ledger.get(entry.plan).record !== "plan") {
         this.violation(where, `plan unresolved: ${entry.plan}`);
@@ -824,6 +1180,10 @@ class Checker {
       const where = `line ${line} (attempt ${entry.turn}-${entry.attempt})`;
       if (ledger.get(entry.turn) === null || ledger.get(entry.turn).record !== "turn") {
         this.violation(where, `turn unresolved: ${entry.turn}`);
+      }
+      if (isParentTurn(ledger.get(entry.turn))) {
+        this.check(entry.delegation_id === null, where, "a route-parent attempt has no delegation (delegation_id null)");
+        continue;
       }
       const delegation = ledger.get(entry.delegation_id);
       if (delegation === null || delegation.record !== "delegation") {
@@ -850,6 +1210,12 @@ class Checker {
       }
       if (isDynamic && entry.parent === null) {
         this.violation(where, "a dynamic turn needs its loop parent");
+      }
+      if (isDynamic && typeof entry.key === "string") {
+        const origin = ledger.get(originKey(entry.key));
+        if (origin !== null && origin.record === "turn" && isParentTurn(origin)) {
+          this.violation(where, `turn ${origin.key} is a route-parent step, which takes no inserted turn`);
+        }
       }
       if (entry.rebinds !== null && entry.rebinds !== undefined) {
         if (entry.amendment_ref === null || entry.amendment_ref === undefined) {
@@ -930,10 +1296,10 @@ class Checker {
     for (const { entry } of this.ledger.turns) {
       if (entry.plan !== planEntry.id) continue;
       if (isInitial) {
-        if (entry.kind === "planned" && (entry.amendment_ref === null || entry.amendment_ref === undefined) && (entry.rebinds === null || entry.rebinds === undefined)) {
+        if ((entry.kind === "planned" || entry.kind === "close") && (entry.amendment_ref === null || entry.amendment_ref === undefined) && (entry.rebinds === null || entry.rebinds === undefined)) {
           keys.push(entry.key);
         }
-      } else if (entry.amendment_ref !== null && entry.amendment_ref !== undefined) {
+      } else if ((entry.amendment_ref !== null && entry.amendment_ref !== undefined) || entry.kind === "close") {
         keys.push(entry.key);
       }
     }
@@ -961,7 +1327,7 @@ class Checker {
         if (evidence.resolutions) {
           for (const key of this.planTurnKeys(entry)) {
             const turn = ledger.get(key);
-            if (!turn || turn.record !== "turn") continue;
+            if (!turn || turn.record !== "turn" || !isObject(turn.selection)) continue;
             const resolution = evidence.resolutions.byKey.get(turn.selection.resolution_ref);
             this.check(resolution !== undefined && resolution.match === "exact", where, `auto-invocation needs exact resolution for ${key} (got ${resolution ? resolution.match : "unresolved"})`);
           }
@@ -1053,6 +1419,7 @@ class Checker {
     if (!evidence.resolutions) return;
     for (const { line, entry } of this.ledger.turns) {
       const where = `line ${line} (turn ${entry.key})`;
+      if (!isObject(entry.selection)) continue;
       const resolution = evidence.resolutions.byKey.get(entry.selection.resolution_ref);
       if (!resolution) continue;
       this.check(MATCH_KINDS.includes(resolution.match), where, `resolution match kind not in ${MATCH_KINDS.join("|")}: ${resolution.match}`);
@@ -1096,6 +1463,13 @@ class Checker {
         continue;
       }
       this.check(attemptsByDelegation.has(entry.id), where, "a turn delegation has at least one attempt");
+    }
+    for (const { line, entry } of ledger.attempts) {
+      if (!isParentTurn(ledger.get(entry.turn))) continue;
+      const where = `line ${line} (attempt ${entry.turn}-${entry.attempt})`;
+      this.check(entry.reported_status === null, where, "a route-parent attempt has no child report (reported_status null)");
+      this.check(PARENT_ATTEMPT_STATUS.includes(entry.effective_status), where,
+        `a route-parent attempt's effective_status is ${PARENT_ATTEMPT_STATUS.join("|")} (got ${entry.effective_status})`);
     }
     const judgeOwners = new Map();
     for (const { line, entry } of ledger.delegations) {
@@ -1148,7 +1522,7 @@ class Checker {
     for (const { line, entry } of ledger.delegations) {
       if (entry.owner_kind !== "turn") continue;
       const turn = ledger.get(entry.owner);
-      if (!turn || turn.record !== "turn") continue;
+      if (!turn || turn.record !== "turn" || isParentTurn(turn)) continue;
       const where = `line ${line} (delegation ${entry.id})`;
       this.checkThinkingBinding(turn.selection, entry.actual_selection_args, where, "actual_selection_args");
       const approvedAgent = turn.dispatch_plan?.agent ?? DEFAULT_AGENT;
@@ -1343,7 +1717,7 @@ class Checker {
     for (const list of [turns, delegations]) {
       for (const { line, entry } of list) {
         const where = `line ${line} (${entry.record} ${entry.key ?? entry.id})`;
-        if (entry.deadline === undefined) continue;
+        if (entry.deadline === undefined || (entry.record === "turn" && isParentTurn(entry))) continue;
         this.check(Number.isInteger(entry.deadline) && entry.deadline > 0 && entry.deadline <= PI_MAX_TIMEOUT_SECONDS, where,
           `deadline must be a whole number of seconds from 1 to ${PI_MAX_TIMEOUT_SECONDS}`);
       }
@@ -1384,6 +1758,7 @@ class Checker {
     this.sources();
     this.insertedAgents();
     this.agents();
+    this.closeTurns();
   }
 
   runAudit() {
@@ -1444,6 +1819,23 @@ function opAudit(args) {
   return 0;
 }
 
+function sameTodolistCheck(checker, ledger, evidence, file) {
+  const plan = initialPlanOf(ledger);
+  if (plan === undefined || typeof plan.id !== "string") return;
+  const run = path.dirname(file);
+  const table = util.readJson(path.join(run, `${plan.id}-task-sources.json`));
+  if (table === null || !isObject(table.source) || !isText(table.source.sha256)) return;
+  const others = sameTodolistRuns(run, table.source.sha256);
+  if (others.length === 0) return;
+  const approval = evidence.approvals === undefined ? undefined : evidence.approvals.byKey.get(plan.approval_ref);
+  const shown = approval !== undefined && approval.kind !== "auto-invocation" ? shownSameTodolist(run, plan.id) : "";
+  const haystack = `, ${shown}, `;
+  const fold = (text) => (process.platform === "win32" ? text.toLowerCase() : text);
+  for (const other of others) {
+    if (!fold(haystack).includes(fold(`, ${other}, `))) checker.violation("same-todolist", other);
+  }
+}
+
 function opDispatchCheck(args) {
   const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy", "deadline"]);
   const file = requireFlag(flags, "file");
@@ -1466,6 +1858,7 @@ function opDispatchCheck(args) {
   const where = `call ${callFile}`;
   const turn = ledger.get(turnKey);
   if (!turn || turn.record !== "turn") throw new Refusal(`${where}: turn unresolved: ${turnKey}`);
+  if (isParentTurn(turn)) throw new Refusal(`${where}: ${turnKey} is a route-parent step: the parent does it itself and it is never dispatched`);
   const turnEntry = turn;
   const superseding = checker.ledger.amendments.find(({ entry }) => (entry.supersedes || []).includes(turnKey));
   if (superseding) {
@@ -1566,6 +1959,10 @@ function opDispatchCheck(args) {
   checker.stepSources(turnKey);
   checker.dynamicSteps(turnKey);
   checker.replacementSteps(turnKey);
+  if (turnEntry.kind === "close") {
+    for (const reason of closeNotReady(ledger, turnEntry)) checker.violation(where, `close ${turnKey} cannot run yet: ${reason}`);
+  }
+  if (ledger.delegations.length === 0) sameTodolistCheck(checker, ledger, evidence, util.absolutePath(file));
   if (checker.violations.length > 0) {
     printViolations(checker);
     return 1;
@@ -1579,7 +1976,7 @@ function opAmendTodolist(args) {
   const { flags } = parseArguments(args, names);
   for (const name of names) requireFlag(flags, name);
   return require("./amend_todolist").apply(flags, {
-    readLedger, evidenceFromFlags, extractLedgerBlock,
+    readLedger, evidenceFromFlags, extractLedgerBlock, closeRequestProblems, closeRecord, closeInputs, nextCloseKey,
     audit(ledger, evidence) {
       const checker = new Checker(ledger, evidence);
       checker.runAudit();
@@ -1694,6 +2091,60 @@ function proseValues(lines, label) {
   return lines.map((line) => pattern.exec(line)).filter(Boolean).map((match) => match[1]);
 }
 
+const SAME_TODOLIST_LABEL = "Same todolist";
+
+function initialPlanOf(ledger) {
+  const found = ledger.plans.find(({ entry }) => entry.replaces === null);
+  return found === undefined ? undefined : found.entry;
+}
+
+function approvedSameTodolist(other, sha256) {
+  let ledger;
+  try {
+    ledger = readLedger(path.join(other, "index.md"));
+    ledger.index();
+  } catch {
+    return false;
+  }
+  const plan = initialPlanOf(ledger);
+  if (plan === undefined || typeof plan.id !== "string") return false;
+  const table = util.readJson(path.join(other, `${plan.id}-task-sources.json`));
+  if (table === null || table.plan !== plan.id || !isObject(table.source) || table.source.sha256 !== sha256) return false;
+  const first = Array.isArray(table.items) ? table.items[0] : undefined;
+  const approvalRef = isObject(first) && isObject(first.evidence) ? first.evidence.approvalRef : undefined;
+  if (!isText(approvalRef)) return false;
+  return util.jsonLines(path.join(other, "approvals.jsonl"))
+    .some(({ entry }) => entry.record === "approval" && entry.key === approvalRef);
+}
+
+function sameTodolistRuns(run, sha256) {
+  const runsDir = path.dirname(run);
+  let names;
+  try {
+    names = fs.readdirSync(runsDir);
+  } catch {
+    return [];
+  }
+  const found = [];
+  for (const name of names) {
+    const other = path.join(runsDir, name);
+    if (util.samePath(other, run)) continue;
+    if (approvedSameTodolist(other, sha256)) found.push(other.split(path.sep).join("/"));
+  }
+  return found.sort();
+}
+
+function shownSameTodolist(run, planId) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(run, `${planId}-table.md`), "utf8");
+  } catch {
+    return "";
+  }
+  const found = text.split(/\r?\n/).map((line) => new RegExp(`^${SAME_TODOLIST_LABEL}:[ \\t]*(.*?)[ \\t]*$`).exec(line)).find(Boolean);
+  return found === undefined || found[1] === "none" ? "" : found[1];
+}
+
 function opPlanTable(args) {
   const auto = args.includes("--auto");
   const { flags } = parseArguments(args.filter((arg) => arg !== "--auto"), ["file"]);
@@ -1718,12 +2169,20 @@ function opPlanTable(args) {
   const contingencyRef = ledger.plans[0].entry.contingency_policy_ref;
   const turns = ledger.turns.map(({ entry }) => entry).filter((entry) => entry.plan === planId && entry.kind === "planned");
   if (turns.length === 0) refuse(`plan ${planId} has no planned turn`);
+  const ownTurns = ledger.turns.map(({ entry }) => entry).filter((entry) => entry.plan === planId);
+  const closes = ownTurns.filter((entry) => entry.kind === "close");
+  if (closes.length !== 1) {
+    refuse(closes.length === 0 ? `plan ${planId} has no close turn: run append-close before plan-table` : `plan ${planId} has ${closes.length} close turns`);
+  }
+  const close = closes[0];
+  if (ownTurns[ownTurns.length - 1] !== close) refuse(`the close turn ${close.key} is not the last turn of plan ${planId}`);
   const selectionKeys = ["source", "request", "scope_ref", "resolution_ref", "resolved_model", "granularity", "thinking"];
   const gaps = [];
-  for (const turn of turns) {
+  for (const turn of turns.concat([close])) {
     for (const key of FIELD_SETS.turn.required) {
       if (!(key in turn)) gaps.push(`turn ${turn.key} misses ${key}`);
     }
+    if (isParentTurn(turn)) continue;
     if (isObject(turn.selection)) {
       for (const key of selectionKeys) {
         if (!(key in turn.selection)) gaps.push(`turn ${turn.key} selection misses ${key}`);
@@ -1748,7 +2207,7 @@ function opPlanTable(args) {
   if (table === null) refuse(`${tableName} is missing or unreadable`);
   if (table.plan !== planId) refuse(`${tableName} does not name plan ${planId}`);
   if (!isObject(table.source) || !Array.isArray(table.items) || table.items.length === 0
-    || !table.items.every((row) => isObject(row) && Number.isInteger(row.item) && isText(row.text) && isText(row.mode)
+    || !table.items.every((row) => isObject(row) && Number.isInteger(row.item) && isText(row.text) && (row.mode === null || isText(row.mode))
       && Array.isArray(row.turns) && row.turns.every((key) => typeof key === "string"))) {
     refuse(`${tableName} lacks items with text, mode and turns`);
   }
@@ -1765,6 +2224,11 @@ function opPlanTable(args) {
       if (owner.has(key)) refuse(`turn ${key} appears under items ${owner.get(key)} and ${row.item}`);
       owner.set(key, row.item);
     }
+    const native = row.turns.filter((key) => !isParentTurn(byKey.get(key)));
+    if (row.mode === null && native.length > 0) refuse(`item ${row.item} has no mode, but its turn ${native[0]} is not a route-parent step`);
+    if (row.mode !== null && row.turns.length > 0 && native.length === 0) {
+      refuse(`item ${row.item} is carried by route-parent steps alone, so its mode is null (got ${row.mode})`);
+    }
   }
   for (const key of byKey.keys()) {
     if (!owner.has(key)) refuse(`planned turn ${key} belongs to no item of ${tableName}`);
@@ -1779,7 +2243,7 @@ function opPlanTable(args) {
       for (const problem of agentRecordProblems(entry)) refuse(`policy.jsonl line ${line} (agent ${entry.key}): ${problem}`);
     }
   }
-  const agentInfo = new Map(turns.map((turn) => {
+  const agentInfo = new Map(turns.concat([close]).filter((turn) => !isParentTurn(turn)).map((turn) => {
     const name = turn.dispatch_plan.agent ?? DEFAULT_AGENT;
     const scope = turn.dispatch_plan.agent_scope ?? null;
     const record = policy === null ? undefined : lastAgentRecord(policy, name, scope);
@@ -1824,16 +2288,22 @@ function opPlanTable(args) {
     }
     exactlyOnce("groups", groups.flat());
     groups.forEach((group, position) => group.forEach((key) => groupOf.set(key, position + 1)));
+    groupOf.set(close.key, groups.length + 1);
   } else {
     [...byKey.keys()].forEach((key, position) => groupOf.set(key, position + 1));
+    groupOf.set(close.key, byKey.size + 1);
   }
+  const closeProject = projects.get(turns[turns.length - 1].key) ?? "none (default)";
 
   const cell = (value) => String(value).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
   const rowFor = (item, turn) => {
-    const first = item.text.split("\n", 1)[0].trim();
-    const step = `${item.item}: ${first}`;
+    const step = item === null ? CLOSE_STEP_CELL : `${item.item}: ${item.text.split("\n", 1)[0].trim()}`;
     if (turn === null) {
       return ["\u2014", step, `${item.mode} / not run`, ...Array(7).fill(NO_VALUE)];
+    }
+    if (isParentTurn(turn)) {
+      return [turn.key, step, `${NO_VALUE} / ${NO_VALUE}`, NO_VALUE, NO_VALUE, NO_VALUE, NO_VALUE, `${PARENT_ROUTE} / ${NO_VALUE}`,
+        projects.get(turn.key) ?? "none (default)", String(groupOf.get(turn.key))];
     }
     const selection = turn.selection;
     const thinking = selection.thinking;
@@ -1859,7 +2329,7 @@ function opPlanTable(args) {
       `${model} \u2190 "${selection.request}" (${selection.source}, ${selection.scope_ref})`,
       thought,
       `${turn.dispatch_plan.route} / ${turn.deadline}s`,
-      projects.get(turn.key) ?? "none (default)",
+      turn === close ? closeProject : projects.get(turn.key) ?? "none (default)",
       String(groupOf.get(turn.key)),
     ];
   };
@@ -1868,6 +2338,7 @@ function opPlanTable(args) {
     if (item.turns.length === 0) rows.push(rowFor(item, null));
     for (const key of item.turns) rows.push(rowFor(item, byKey.get(key)));
   }
+  rows.push(rowFor(null, close));
   const line = (cells) => `| ${cells.map(cell).join(" | ")} |`;
   const lines = [line(PLAN_TABLE_HEADER), line(PLAN_TABLE_HEADER.map(() => "---")), ...rows.map(line), ""];
 
@@ -1885,6 +2356,8 @@ function opPlanTable(args) {
     origin += ` (heading line ${source.heading_line})`;
   }
   lines.push(`Source: ${origin}`);
+  const sameTodolist = isText(source.sha256) ? sameTodolistRuns(run, source.sha256) : [];
+  lines.push(`${SAME_TODOLIST_LABEL}: ${sameTodolist.length === 0 ? "none" : sameTodolist.join(", ")}`);
 
   let contingency = "none";
   if (contingencyRef !== null && contingencyRef !== undefined) {
@@ -1903,14 +2376,12 @@ function opPlanTable(args) {
   }
   lines.push(`Contingency: ${contingency}`);
   const agentGroups = new Map();
-  for (const item of table.items) {
-    for (const key of item.turns) {
-      const info = agentInfo.get(key);
-      if (info.record === undefined) continue;
-      const id = `${info.name}\u0000${info.scope ?? ""}`;
-      if (!agentGroups.has(id)) agentGroups.set(id, { ...info, using: [] });
-      agentGroups.get(id).using.push(byKey.get(key));
-    }
+  for (const key of table.items.flatMap((item) => item.turns).concat([close.key])) {
+    const info = agentInfo.get(key);
+    if (info === undefined || info.record === undefined) continue;
+    const id = `${info.name}\u0000${info.scope ?? ""}`;
+    if (!agentGroups.has(id)) agentGroups.set(id, { ...info, using: [] });
+    agentGroups.get(id).using.push(key === close.key ? close : byKey.get(key));
   }
   const agentEntries = [...agentGroups.values()].map(({ name, scope, record, using }) => {
     const label = `${name}${scope === null ? "" : ` [${scope}]`}`;
@@ -1991,11 +2462,234 @@ function opPlanTable(args) {
   return 0;
 }
 
+// Appends the initial plan's close turn as the last turn record of the
+// ledger, after task_sources.js and before plan-table.
+function opAppendClose(args) {
+  const { flags } = parseArguments(args, ["file", "input"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  if (path.basename(index) !== "index.md") throw new UsageError("append-close: --file must be the run's index.md");
+  const inputFile = util.absolutePath(requireFlag(flags, "input"));
+  if (!util.samePath(path.dirname(inputFile), path.dirname(index))) throw new UsageError("append-close: --input must be in the run directory");
+  let request;
+  try {
+    request = JSON.parse(fs.readFileSync(inputFile, "utf8").replace(/^\uFEFF/, ""));
+  } catch (err) {
+    throw new UsageError(`append-close: cannot read the request (${err && err.code ? err.code : "not valid JSON"})`);
+  }
+  const problems = closeRequestProblems(request);
+  if (problems.length > 0) throw new UsageError(`append-close: ${problems.slice(0, MAX_PRINTED_VIOLATIONS).join("; ")}`);
+  const refuse = (message) => { throw new Refusal(`append-close: ${message}`); };
+  let text;
+  try {
+    text = fs.readFileSync(index, "utf8");
+  } catch {
+    refuse(`cannot read ${index}`);
+  }
+  const ledger = readLedger(index, text);
+  ledger.index();
+  if (ledger.plans.length !== 1 || ledger.plans[0].entry.replaces !== null) refuse("the ledger must hold the initial plan alone");
+  const planId = ledger.plans[0].entry.id;
+  const others = ledger.records.filter(({ entry }) => !["contract", "plan", "turn"].includes(entry.record));
+  if (others.length > 0) refuse(`the plan has a ${others[0].entry.record} record already: a close is appended before the plan is approved`);
+  const turns = ledger.turns.map(({ entry }) => entry);
+  const foreign = turns.find((turn) => turn.plan !== planId || !["planned", "close"].includes(turn.kind));
+  if (foreign !== undefined) refuse(`turn ${foreign.key} is not a planned turn of plan ${planId}`);
+  const planned = turns.filter((turn) => turn.kind === "planned");
+  if (planned.length === 0) refuse(`plan ${planId} has no planned turn`);
+  const existing = turns.filter((turn) => turn.kind === "close");
+  const entries = ledger.records.map(({ entry }) => entry);
+  if (existing.length > 0) {
+    const before = entries.slice(0, entries.indexOf(existing[0]));
+    const same = existing.length === 1 && turns[turns.length - 1] === existing[0]
+      && sameJson(existing[0], closeRecord(planId, nextCloseKey(before), closeInputs(before), request));
+    if (!same) refuse(`plan ${planId} holds a close turn already`);
+    process.stdout.write(`OK append-close plan=${planId} turn=${existing[0].key} unchanged\n`);
+    return 0;
+  }
+  const record = closeRecord(planId, nextCloseKey(entries), closeInputs(entries), request);
+  const fence = extractLedgerBlock(text, index, true);
+  const eol = text.slice(fence - 2, fence) === "\r\n" ? "\r\n" : "\n";
+  const candidate = text.slice(0, fence) + JSON.stringify(record) + eol + text.slice(fence);
+  const stage = path.join(path.dirname(index), `.append-close-${require("crypto").randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(stage, candidate, { flag: "wx" });
+    fs.renameSync(stage, index);
+  } catch (err) {
+    fs.rmSync(stage, { force: true });
+    refuse(`cannot publish the close turn (${(err && err.code) || "IO"})`);
+  }
+  process.stdout.write(`OK append-close plan=${planId} turn=${record.key}\n`);
+  return 0;
+}
+
+// The ledger of a run index and the close of its last plan, which must have
+// ended ok; anything else is a refusal.
+function endedClose(index, operation) {
+  if (path.basename(index) !== "index.md") throw new UsageError(`${operation}: --file must be the run's index.md`);
+  const ledger = readLedger(index);
+  ledger.index();
+  const run = path.dirname(index);
+  const ctx = lastClose(ledger, run);
+  if (ctx.plan === undefined) throw new Refusal(`${operation}: the ledger has no plan`);
+  if (ctx.close === undefined) throw new Refusal(`${operation}: plan ${ctx.plan.id} has no close turn`);
+  if (ctx.attempt === undefined || ctx.attempt.effective_status !== "ok") {
+    throw new Refusal(`${operation}: close ${ctx.close.key} has not ended ok (${ctx.attempt === undefined ? "no attempt" : ctx.attempt.effective_status})`);
+  }
+  if (ctx.report === null) throw new Refusal(`${operation}: the ok attempt of close ${ctx.close.key} records no report file`);
+  return { ledger, run, ctx };
+}
+
+// Checks the close's report (## Items covers every item once, an open item
+// has an [item N] point, point ids are unique) and its close: line (open= is
+// the number of points, tail= agrees with whether the tail file exists).
+function opCloseCheck(args) {
+  const { flags } = parseArguments(args, ["file", "line"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  if (flags.line === undefined) throw new UsageError("close-check: --line is required: the close's close: line as its gist gave it, empty when it gave none");
+  const { ledger, run, ctx } = endedClose(index, "close-check");
+  const checker = new Checker(null, {});
+  const where = `close ${ctx.close.key} attempt ${ctx.attempt.attempt}`;
+  const { report, problems } = checkedCloseReport(ctx, run, ledger);
+  for (const problem of problems) checker.violation(where, problem);
+  const line = CLOSE_LINE.exec(flags.line.trim());
+  let tail = null;
+  if (line === null) {
+    checker.violation(where, `the close: line is not \`close: open=<n>; tail=<written|none>\` (got ${JSON.stringify(flags.line)})`);
+  } else {
+    tail = line[2];
+    checker.check(Number(line[1]) === report.points.length, where, `the close: line says open=${line[1]} but ## Open has ${report.points.length} points`);
+    let exists = false;
+    try {
+      exists = ctx.tail !== null && fs.lstatSync(ctx.tail).isFile();
+    } catch {
+      exists = false;
+    }
+    if (ctx.tail === null) checker.violation(where, "the close's report is not a .md file, so it has no tail path");
+    else checker.check((tail === "written") === exists, where, `the close: line says tail=${tail} but ${path.basename(ctx.tail)} ${exists ? "exists" : "does not exist"}`);
+  }
+  if (checker.violations.length > 0) {
+    printViolations(checker);
+    return 1;
+  }
+  process.stdout.write(`OK close-check turn=${ctx.close.key} attempt=${ctx.attempt.attempt} items=${report.items.length} open=${report.points.length} tail=${tail}\n`);
+  return 0;
+}
+
+// Records that one open point of the last close was disposed of: by the
+// parent (a direct-actions.jsonl line) or by the user (a decision record on
+// the close). Appends to close-dispositions.jsonl; the parent never writes it.
+function opDispose(args) {
+  const { flags } = parseArguments(args, ["file", "open", "by", "ref"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  const open = requireFlag(flags, "open");
+  const by = requireFlag(flags, "by");
+  const given = requireFlag(flags, "ref");
+  if (!/^O[1-9][0-9]*$/.test(open)) throw new UsageError(`dispose: --open must be a point id such as O1 (got ${open})`);
+  if (!DISPOSERS.includes(by)) throw new UsageError(`dispose: --by must be ${DISPOSERS.join(" or ")} (got ${by})`);
+  if (by === "parent" && !/^[1-9][0-9]*$/.test(given)) throw new UsageError(`dispose: --by parent takes the ${DIRECT_ACTIONS} line number as --ref (got ${given})`);
+  if (by === "user" && !DECISION_KEY.test(given)) throw new UsageError(`dispose: --by user takes the decision record's key as --ref (got ${given})`);
+  const ref = by === "parent" ? Number(given) : given;
+  const { ledger, run, ctx } = endedClose(index, "dispose");
+  const refuse = (message) => { throw new Refusal(`dispose: ${message}`); };
+  const { report, problems } = checkedCloseReport(ctx, run, ledger);
+  if (problems.length > 0) refuse(`the report of close ${ctx.close.key} fails close-check (${problems[0]})`);
+  if (!report.points.some((point) => point.id === open)) refuse(`close ${ctx.close.key} has no open point ${open}`);
+  const refProblem = dispositionRefProblem(run, ledger, ctx.close, by, ref);
+  if (refProblem !== null) refuse(refProblem);
+  const record = { record: "disposition", close: ctx.close.key, open, by, ref };
+  const file = path.join(run, DISPOSITIONS);
+  const { rows, problems: unreadable } = appendedLines(file);
+  if (unreadable.length > 0) refuse(unreadable[0]);
+  const earlier = rows.filter(({ entry }) => isObject(entry) && entry.close === ctx.close.key && entry.open === open);
+  if (earlier.length > 0) {
+    if (earlier.length === 1 && sameJson(earlier[0].entry, record)) {
+      process.stdout.write(`OK dispose close=${ctx.close.key} open=${open} by=${by} ref=${ref} unchanged\n`);
+      return 0;
+    }
+    refuse(`point ${open} of close ${ctx.close.key} is disposed of already (${DISPOSITIONS} line ${earlier[0].number})`);
+  }
+  let existing = Buffer.alloc(0);
+  try {
+    existing = fs.readFileSync(file);
+  } catch (err) {
+    if (!(err && err.code === "ENOENT")) refuse(`cannot read ${DISPOSITIONS} (${(err && err.code) || "IO"})`);
+  }
+  const lead = existing.length > 0 && existing[existing.length - 1] !== 0x0a ? "\n" : "";
+  try {
+    fs.appendFileSync(file, lead + JSON.stringify(record) + "\n");
+  } catch (err) {
+    refuse(`cannot write ${DISPOSITIONS} (${(err && err.code) || "IO"})`);
+  }
+  process.stdout.write(`OK dispose close=${ctx.close.key} open=${open} by=${by} ref=${ref}\n`);
+  return 0;
+}
+
+// The run has ended only when the close of its last plan ended ok and each
+// open point of its report has exactly one disposition whose reference holds.
+function opEndCheck(args) {
+  const { flags } = parseArguments(args, ["file"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  if (path.basename(index) !== "index.md") throw new UsageError("end-check: --file must be the run's index.md");
+  const ledger = readLedger(index);
+  ledger.index();
+  const run = path.dirname(index);
+  const ctx = lastClose(ledger, run);
+  const checker = new Checker(null, {});
+  if (ctx.plan === undefined) throw new Refusal("end-check: the ledger has no plan");
+  if (ctx.close === undefined) {
+    checker.violation(`plan ${ctx.plan.id}`, `plan ${ctx.plan.id} has no close turn`);
+  } else if (ctx.attempt === undefined) {
+    checker.violation(`close ${ctx.close.key}`, `close ${ctx.close.key} of plan ${ctx.plan.id} has not run: the run has not reached its end`);
+  } else if (ctx.attempt.effective_status !== "ok") {
+    checker.violation(`close ${ctx.close.key}`, `close ${ctx.close.key} ended ${ctx.attempt.effective_status}, not ok`);
+  } else if (ctx.report === null) {
+    checker.violation(`close ${ctx.close.key}`, `the ok attempt of close ${ctx.close.key} records no report file`);
+  }
+  if (checker.violations.length > 0) {
+    printViolations(checker);
+    return 1;
+  }
+  const where = `close ${ctx.close.key}`;
+  const { report, problems } = checkedCloseReport(ctx, run, ledger);
+  for (const problem of problems) checker.violation(where, problem);
+  const { rows, problems: unreadable } = appendedLines(path.join(run, DISPOSITIONS));
+  for (const problem of unreadable) checker.violation(DISPOSITIONS, problem);
+  const byPoint = new Map();
+  for (const { number, entry } of rows) {
+    if (!isObject(entry) || entry.close !== ctx.close.key) continue;
+    const at = `${DISPOSITIONS} line ${number}`;
+    const keys = Object.keys(entry);
+    if (keys.length !== DISPOSITION_FIELDS.length || !DISPOSITION_FIELDS.every((k) => keys.includes(k)) || entry.record !== "disposition"
+      || !DISPOSERS.includes(entry.by)) {
+      checker.violation(at, `not a disposition record {${DISPOSITION_FIELDS.join(", ")}}`);
+      continue;
+    }
+    if (!report.points.some((point) => point.id === entry.open)) checker.violation(at, `close ${ctx.close.key} has no open point ${entry.open}`);
+    const refProblem = dispositionRefProblem(run, ledger, ctx.close, entry.by, entry.ref);
+    if (refProblem !== null) checker.violation(at, refProblem);
+    byPoint.set(entry.open, (byPoint.get(entry.open) || 0) + 1);
+  }
+  for (const point of report.points) {
+    const count = byPoint.get(point.id) || 0;
+    checker.check(count === 1, where, count === 0 ? `open point ${point.id} has no disposition` : `open point ${point.id} has ${count} dispositions`);
+  }
+  if (checker.violations.length > 0) {
+    printViolations(checker);
+    return 1;
+  }
+  process.stdout.write(`OK end-check close=${ctx.close.key} open=${report.points.length} disposed=${report.points.length}\n`);
+  return 0;
+}
+
 const USAGE = [
   `usage: node ${SCRIPT}.js validate --file <index.md|ledger.jsonl> [--approvals f] [--resolutions f] [--policy f]`,
   `       node ${SCRIPT}.js audit --file <...> [same evidence flags]`,
   `       node ${SCRIPT}.js amend-todolist --file <index.md> --input <request.json> --approvals <f> --resolutions <f> --policy <f>`,
   `       node ${SCRIPT}.js remaining-steps --file <index.md> --key <decision turn key>`,
+  `       node ${SCRIPT}.js append-close --file <index.md> --input <request.json>`,
+  `       node ${SCRIPT}.js close-check --file <index.md> --line <the close's close: line, empty when it gave none>`,
+  `       node ${SCRIPT}.js dispose --file <index.md> --open <point id> --by parent|user --ref <direct-actions.jsonl line number | decision key>`,
+  `       node ${SCRIPT}.js end-check --file <index.md>`,
   `       node ${SCRIPT}.js plan-table --file <index.md> [--auto]`,
   `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [--deadline <seconds>, required for a Claude Code call] [same evidence flags]`,
 ];
@@ -2007,6 +2701,10 @@ runCli(SCRIPT, USAGE, function main(args) {
   if (operation === "audit") return opAudit(rest);
   if (operation === "amend-todolist") return opAmendTodolist(rest);
   if (operation === "remaining-steps") return opRemainingSteps(rest);
+  if (operation === "append-close") return opAppendClose(rest);
+  if (operation === "close-check") return opCloseCheck(rest);
+  if (operation === "dispose") return opDispose(rest);
+  if (operation === "end-check") return opEndCheck(rest);
   if (operation === "plan-table") return opPlanTable(rest);
   if (operation === "dispatch-check") return opDispatchCheck(rest);
   throw new UsageError(`unknown operation: ${operation}`);

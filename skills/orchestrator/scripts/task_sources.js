@@ -84,7 +84,10 @@ const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]|$)/;
 const TASK_REGION_RE = /^<!--\s*@(?:log|notes):begin/;
 const ITEM_START_RE = /^\d+[.)][ \t]+\S/;
+const LIST_LINE_RE = /^(?:[-*+]|\d+[.)])[ \t]/;
 const ORDINAL_RE = /^\d+[.)][ \t]+/;
+const DRAFTED_FILE = "drafted-todolist.md";
+const WORKFLOW_STEP_RE = /\(\s*workflow-step\s*:\s*[^)\s][^)]*\)/;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -173,7 +176,19 @@ function extractDocument(file, headingLine) {
     while (rows.length > 1 && rows[rows.length - 1].trim() === "") rows.pop();
     return rows.join("\n");
   });
-  return { items, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
+  let bulleted = false;
+  if (items.length === 0) {
+    for (let i = first; i < last; i++) {
+      if (!marks[i].fenced && LIST_LINE_RE.test(lines[i].text)) bulleted = true;
+    }
+  }
+  if (items.length === 0 && !bulleted) {
+    const body = lines.slice(headingLine === 0 ? first : first + 1, last).map(({ text: line }) => line);
+    while (body.length > 0 && body[0].trim() === "") body.shift();
+    while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
+    if (body.length > 0) items.push(body.join("\n"));
+  }
+  return { items, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
 }
 
 function extractTaskflow(file) {
@@ -203,7 +218,7 @@ function checkRows(rows) {
     const label = `item ${index + 1}`;
     if (!isObject(row)) invalid(`${label} must be an object`);
     checkFields(row, ROW_FIELDS, label);
-    if (!nonempty(row.mode)) invalid(`${label} needs a non-empty mode string`);
+    if (row.mode !== null && !nonempty(row.mode)) invalid(`${label} needs a non-empty mode string, or null for a step only route-parent turns carry`);
     if (interactive(row.mode)) {
       if (!Array.isArray(row.turns) || row.turns.length > 0) {
         invalid(`${label} is the interactive mode ${row.mode}: its turns must be an empty array`);
@@ -270,8 +285,15 @@ function initialTable(inputFile) {
   const rows = checkRows(input.items);
   const document = source.kind === "document";
   const found = document ? extractDocument(source.file, source.heading_line) : extractTaskflow(source.file);
+  if (found.bulleted) {
+    refuse("the source has list lines but no numbered line: number the steps (a source with no list line at all is read as one step)");
+  }
+  if (document && path.basename(source.file).toLowerCase() === DRAFTED_FILE) {
+    const bare = found.items.findIndex((text) => !WORKFLOW_STEP_RE.test(text.split("\n", 1)[0]));
+    if (bare !== -1) refuse(`${DRAFTED_FILE} item ${bare + 1} has no (workflow-step: ID): a drafted todolist is a workflow skeleton, and a request is saved as input-todolist.md`);
+  }
   if (rows.length !== found.items.length) {
-    refuse(`items has ${rows.length} entries but the source holds ${found.items.length} numbered items`);
+    refuse(`items has ${rows.length} entries but the source holds ${found.items.length} items (a source with no numbered line is one item)`);
   }
   return {
     plan: input.plan,

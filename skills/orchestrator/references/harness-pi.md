@@ -334,8 +334,9 @@ wait $child \
 - **You read only the extractor's stdout** — the reply text. The `--mode json`
   stream is megabytes per run and overflows the `bash` result budget into a
   temp log; never parse it in a turn.
-- `<run-dir>/raw/` and `<run-dir>/sessions/` are created with the run
-  directory; `>` does not create directories. The raw path is the attempt's
+- `<run-dir>/raw/` and `<run-dir>/sessions/` are created inside the run
+  directory before the first launch (`run_dir.js new` creates only the
+  directory itself); `>` does not create directories. The raw path is the attempt's
   `delegation_ref`; its first `session.id` joins it to the child transcript.
 - `wait $child` hands the CLI's exit status to `&&`: a CLI that failed never
   reaches the extractor.
@@ -471,9 +472,10 @@ only during a delegation, so ending its turn at a step boundary presents the
 request — an interactive `pi` session continues on the answer, `pi -p` ends the
 run (the intended degradation). Unrelated to the `-p` on the delegation line:
 every delegated turn is headless and never waits. The answer to this request is
-one of the waits the Session invariant names, so it continues the same run;
-once the run has ended, any other input that asks for work is a follow-up run
-(`SKILL.md`, Follow-up runs), not a continuation of this wait.
+one of the waits `SKILL.md` names (Follow-up runs, Which input is which), so
+it continues the same run; once the run has ended, any other input that asks
+for an autonomous mode's work is a follow-up run (`SKILL.md`, Follow-up runs),
+not a continuation of this wait.
 
 ## Denial check
 

@@ -89,14 +89,16 @@ function apply(flags, api) {
   requireShape(!(Array.isArray(input.turns) && input.turns.some(turn => turn && typeof turn === "object"
     && Object.hasOwn(turn, "step"))), "turns[].step is derived by the helper (the item number); remove it from the request");
   requireShape(fields(input, ["plan", "replaces", "key", "raising", "parent", "after_turn",
-    "disposition", "approval_ref", "source_file", "source_sha256", "items", "turns"],
-  ["approved_items", "raising_gist", "adjudication_line", "work_state", "option"]), "invalid request fields");
+    "disposition", "approval_ref", "source_file", "source_sha256", "items", "turns", "close"],
+  ["approved_items", "raising_gist", "adjudication_line", "work_state", "option", "close_line"]), "invalid request fields");
   requireShape(/^r[0-9]+$/.test(input.plan) && /^r[0-9]+$/.test(input.replaces)
     && /^amend-[0-9]+$/.test(input.key), "invalid plan or amendment key");
   requireShape(["replace", "continue"].includes(input.disposition), "invalid disposition");
   requireShape(typeof input.source_file === "string", "invalid tail path");
   requireShape(Array.isArray(input.items) && input.items.every(row => fields(row, ["item", "mode"])
-    && typeof row.mode === "string" && row.mode), "invalid planned items");
+    && (row.mode === null || (typeof row.mode === "string" && row.mode))), "invalid planned items");
+  const closeProblems = api.closeRequestProblems(input.close);
+  requireShape(closeProblems.length === 0, `invalid close: ${closeProblems.join("; ")}`);
   const byItem = new Map(input.items.map(row => [row.item, row]));
   requireShape(Array.isArray(input.turns) && input.turns.length > 0, "missing replacement turns");
   const auto = mode => ["auto-plan", "auto-survey", "auto-execute"].includes(mode);
@@ -133,22 +135,41 @@ function apply(flags, api) {
   const previous = old.plans.at(-1)?.entry;
   requireFact(previous?.id === input.replaces && !old.get(input.plan) && !old.get(input.key), "stale or duplicate amendment");
   const lastAttempt = key => old.attempts.filter(({ entry }) => entry.turn === key).at(-1)?.entry;
-  const raising = old.get(input.raising);
-  const raisingAttempt = lastAttempt(input.raising);
-  requireFact(raising?.record === "turn" && raising.plan === previous.id
-    && raisingAttempt?.effective_status === "needs-decision", "raising turn has no effective decision request");
   const adjudicator = old.get(input.parent);
-  const human = adjudicator?.record === "decision" && adjudicator.decider === "human";
   const judge = lastAttempt(input.parent);
-  requireFact(adjudicator?.parent === raising.key && (human || (adjudicator.record === "turn"
-    && adjudicator.kind === "decision-turn" && adjudicator.plan === previous.id
-    && judge?.effective_status === "ok")), "parent is not the successful adjudication of the raising turn");
-  const modeled = /^adjudication: work-state=(complete|stopped); option=(listed|unlisted); tail=written(; raising=replace)?$/
-    .exec(input.adjudication_line ?? "");
-  const workState = human ? input.work_state : modeled?.[1];
-  const option = human ? input.option : modeled?.[2];
-  requireFact(["complete", "stopped"].includes(workState) && ["listed", "unlisted"].includes(option)
-    && (human || Boolean(modeled?.[3]) === (input.disposition === "replace")), "invalid adjudication for this tail");
+  const closeTail = adjudicator?.record === "turn" && adjudicator.kind === "close";
+  const asked = adjudicator?.record === "decision" && adjudicator.decider === "human" ? old.get(adjudicator.parent) : null;
+  const closeAnswer = asked?.record === "turn" && asked.kind === "close";
+  if (closeAnswer) {
+    requireShape(input.raising === null && input.disposition === "continue"
+      && ["raising_gist", "adjudication_line", "work_state", "option", "close_line"].every(name => !Object.hasOwn(input, name)),
+    "an answer on a close has no raising turn: raising null, disposition continue, and no raising_gist, adjudication_line, work_state, option or close_line");
+    requireFact(asked.plan === previous.id && lastAttempt(asked.key)?.effective_status === "ok", "the decision answers a close that is not the replaced plan's, or did not end ok");
+  } else if (closeTail) {
+    requireShape(input.raising === null && input.disposition === "continue"
+      && ["raising_gist", "adjudication_line", "work_state", "option"].every(name => !Object.hasOwn(input, name)),
+    "a close tail has no raising turn: raising null, disposition continue, and no raising_gist, adjudication_line, work_state or option");
+    requireFact(adjudicator.plan === previous.id && judge?.effective_status === "ok", "parent is not the close of the replaced plan, ended ok");
+    requireFact(/^close: open=[0-9]+; tail=written$/.test(input.close_line ?? ""), "invalid close: line for this tail");
+  } else requireShape(!Object.hasOwn(input, "close_line"), "close_line belongs to a close tail only");
+  const raising = closeTail ? adjudicator : closeAnswer ? asked : old.get(input.raising);
+  const human = adjudicator?.record === "decision" && adjudicator.decider === "human";
+  let workState;
+  let option;
+  if (!closeTail && !closeAnswer) {
+    const raisingAttempt = lastAttempt(input.raising);
+    requireFact(raising?.record === "turn" && raising.plan === previous.id
+      && raisingAttempt?.effective_status === "needs-decision", "raising turn has no effective decision request");
+    requireFact(adjudicator?.parent === raising.key && (human || (adjudicator.record === "turn"
+      && adjudicator.kind === "decision-turn" && adjudicator.plan === previous.id
+      && judge?.effective_status === "ok")), "parent is not the successful adjudication of the raising turn");
+    const modeled = /^adjudication: work-state=(complete|stopped); option=(listed|unlisted); tail=written(; raising=replace)?$/
+      .exec(input.adjudication_line ?? "");
+    workState = human ? input.work_state : modeled?.[1];
+    option = human ? input.option : modeled?.[2];
+    requireFact(["complete", "stopped"].includes(workState) && ["listed", "unlisted"].includes(option)
+      && (human || Boolean(modeled?.[3]) === (input.disposition === "replace")), "invalid adjudication for this tail");
+  }
   if (input.disposition === "replace") {
     const gist = typeof input.raising_gist === "string" ? input.raising_gist.split(/\r?\n/) : input.raising_gist;
     requireFact(workState === "stopped" && raising.kind === "planned" && Array.isArray(gist)
@@ -160,7 +181,7 @@ function apply(flags, api) {
   requireFact(boundary?.turn === input.after_turn, "after_turn is not the last recorded attempt");
   const direct = human ? raising.key : adjudicator.key;
   const rerun = old.get(boundary.turn);
-  const stands = workState === "complete" && option === "listed";
+  const stands = closeTail || closeAnswer || (workState === "complete" && option === "listed");
   requireFact(input.disposition === "replace" || stands ? boundary.turn === direct
     : rerun?.kind === "decision-rerun" && rerun.parent === adjudicator.key && rerun.inherits === raising.key
       && boundary.effective_status === "ok", "wrong adjudication or rerun boundary");
@@ -189,12 +210,12 @@ function apply(flags, api) {
   } else {
     const contingency = evidence.approvals.byKey.get(previous.contingency_policy_ref);
     const bound = approval.kind === "derived" && approval.parent_approval_ref === previous.approval_ref && namesTail;
-    requireFact((bound || humanApproved) && contingency?.record === "contingency"
-      && contingency.allowed_kinds?.includes("decision-turn"), "model tail lacks the bound derived approval or explicit human approval");
+    requireFact((bound || humanApproved) && (closeTail || (contingency?.record === "contingency"
+      && contingency.allowed_kinds?.includes("decision-turn"))), "model tail lacks the bound derived approval or explicit human approval");
     const modelAmendments = old.amendments.filter(({ entry }) => entry.cause === "todolist"
-      && old.get(entry.parent)?.kind === "decision-turn"
+      && ["decision-turn", "close"].includes(old.get(entry.parent)?.kind)
       && evidence.approvals.byKey.get(old.get(entry.plan)?.approval_ref)?.kind === "derived");
-    requireFact(humanApproved || modelAmendments.length < 2, "decision-turn amendment cap reached");
+    requireFact(humanApproved || modelAmendments.length < 2, "amendment cap reached: decision-turn and close tails");
   }
 
   const superseded = new Set(old.amendments.flatMap(({ entry }) => entry.supersedes));
@@ -210,6 +231,7 @@ function apply(flags, api) {
     && prior.items.every(row => row && typeof row === "object" && Array.isArray(row.turns)
       && row.turns.every(key => typeof key === "string")), "previous source table lacks turns");
   for (const key of supersedes) {
+    if (old.get(key)?.kind === "close") continue;
     const owners = prior.items.filter(row => row.turns.includes(key)).length;
     requireFact(owners > 0, `superseded turn ${key} belongs to no item`);
     requireFact(owners === 1, `superseded turn ${key} belongs to more than one item`);
@@ -258,6 +280,9 @@ function apply(flags, api) {
     source_sha256: digest, supersedes, replacements: next.map(({ key, amendment_item }) => ({ key, amendment_item })) },
   { record: "plan", id: input.plan, replaces: previous.id, after_turn: boundary.turn,
     approval_ref: input.approval_ref, contingency_policy_ref: previous.contingency_policy_ref }, ...next];
+  const entries = old.records.map(({ entry }) => entry).concat(appended);
+  const closeTurn = api.closeRecord(input.plan, api.nextCloseKey(entries), api.closeInputs(entries), input.close);
+  appended.push(closeTurn);
   const eol = body.slice(close - 2, close) === "\r\n" ? "\r\n" : "\n";
   const candidate = body.slice(0, close) + appended.map(row => JSON.stringify(row) + eol).join("") + body.slice(close);
   const candidateLedger = api.readLedger(index, candidate);
@@ -278,7 +303,7 @@ function apply(flags, api) {
     if (err instanceof Refusal) throw err;
     throw new Refusal(`amend-todolist: cannot publish plan ${input.plan} (${err.code || "IO"}); do not dispatch or retry`);
   }
-  process.stdout.write(`OK amend-todolist plan=${input.plan} first=${next[0].key}\n`);
+  process.stdout.write(`OK amend-todolist plan=${input.plan} first=${next[0].key} close=${closeTurn.key}\n`);
   return 0;
 }
 

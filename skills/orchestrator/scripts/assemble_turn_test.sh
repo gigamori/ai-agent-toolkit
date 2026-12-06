@@ -203,6 +203,23 @@ if (process.argv[3] === '--negative-control') {
   test('refuses a code-quoted project tag inside the role line', () => checkRefused(generate({role:'inspector `pj:foreign`'}),/role:1: bare project tag/));
   test('still accepts a code-quoted project tag inside the task', () => assert.equal(generate({task:'Quote `pj:foreign` in the report.'}).status,0));
   test('dedicated restart judge is not an ordinary turn', () => checkRejected(generate({kind:'restart-judge'}),/kind: invalid turn kind/));
+  const closeInput = {kind:'close', mode:'review-process', task:null, taskSource:undefined, deliverable:path.join(ws,'04-review-process.md')};
+  const closeTask = "Task: Read the deliverable of each turn of this run named under Context to read, and put the settled results into this run's final report, each with where its evidence is; keep every unsettled or contradictory point apart from them. For each item of the run's todolists, judge whether everything the item asked for is done, and list as open points, one by one, what is not done, what a turn left to this session, and what nobody has decided.";
+  test('a close turn gets the fixed Task line, the report form and its own reply contract', () => {
+    const o = args(closeInput);
+    assert.deepEqual(o.task.split('\n').filter((line) => line.startsWith('Task: ')), [closeTask]);
+    assert.match(o.task, /^## Items\n- <item id>: <done\|open\|not-run>\n## Open\n/m);
+    assert.match(o.task, /^close: open=<the number of points under ## Open>; tail=<written\|none>$/m);
+    assert.ok(o.task.includes("write the steps for that work to your deliverable's path with its final `.md` replaced by `-tail.md`"), 'the close is told where its tail goes');
+    assert.match(o.task, /^status: <ok\|blocked\|needs-human>; file: <path>$/m);
+    assert.ok(!o.task.includes('Any finding that leaves more than one acceptable option open'));
+  });
+  test('a close turn takes no task, part or role and runs only as review-process', () => {
+    checkRejected(generate({...closeInput, task:'Summarize the run.'}), /task: a close turn's Task line is fixed/);
+    checkRejected(generate({...closeInput, part:'the first half'}), /part: a close turn is not split/);
+    checkRejected(generate({...closeInput, role:'auditor'}), /role: a close turn has no role/);
+    checkRejected(generate({...closeInput, mode:'survey', taskSource:'user'}), /close requires review-process/);
+  });
   const reviewDev = {kind:'decision-turn', mode:'review-dev'};
   const shapeCases = [
     ['a missing task', {task:undefined}, /task: expected non-empty string/],
