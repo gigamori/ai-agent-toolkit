@@ -124,6 +124,7 @@ from qmd_index import (  # noqa: E402
 )
 from touched_capture import _find_state_root, normalize_path  # noqa: E402
 from tstamp import now_iso  # noqa: E402
+from readonly import is_readonly  # noqa: E402
 
 # --- TWO ROOTS, DELIBERATELY DIFFERENT (02-plan.md §2 option (b) / §4.2) -----
 # `_find_state_root` (touched_capture.py — IMPORTED, never copied) walks up from
@@ -1412,6 +1413,9 @@ def build_capture_context(sid_tag, iso_ts, capture_path, project_root,
 
 def main() -> int:
     if not os.path.isdir(PROGRESS_ROOT):
+        return 0
+    # Read-only mode: no sweep, no block, no capture agent (readonly.py).
+    if is_readonly():
         return 0
     # SWEEP_STATE_DIR, not STATE_DIR — see the two-roots comment at module scope.
     _cleanup_stale_markers(SWEEP_STATE_DIR)

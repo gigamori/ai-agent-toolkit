@@ -10,6 +10,13 @@ Runs rebuild_progress.py to regenerate the table region in progress.md.
 """
 import json, sys, os, re, subprocess
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from readonly import is_readonly  # noqa: E402
+
+# Rebuilding writes progress.md; read-only mode does nothing.
+if is_readonly():
+    sys.exit(0)
+
 try:
     data = json.loads(sys.stdin.buffer.read().decode('utf-8'))
 except Exception:

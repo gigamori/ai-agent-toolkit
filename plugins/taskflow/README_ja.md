@@ -196,6 +196,19 @@ qmd の `bin/qmd` スクリプトのパス。未設定（既定）なら `PATH` 
 
 cold のケースは机上の話ではない。参照 machine では、同一 run の他の call が 2.7〜2.8 秒だったのに対し 1 件だけ 8.83 秒だった（観測 1 件）。それは起動直後のプロセスの初回 call で、何がその call を遅くしたのかは特定していない。harness 起動の 16 秒後に始まった session は 1 ターン目が degrade し、次のターンで回復した。ターン 1 で vector 層を失うことが問題なら値を上げること。告知は超過した予算を名前に含む（`qmd timeout after 6s`）ので、timeout は他の degrade 原因と区別できる。
 
+### `TASKFLOW_READONLY` と `TASKFLOW_STATE_DIR`
+
+`TASKFLOW_READONLY=1` で、すべての hook が読み取り専用モードになる。project を読めるが進めはしない利用者（共有ホストのゲストなど）向け。それ以外の値、または未設定なら taskflow の動作は変わらない。読み取り専用モードでは次のようになる:
+
+- どの hook も、どの `_projects/` の下にも書かない。state json、ledger、sidecar、lock、タスクの log、`progress.md` の rebuild、`plans/` / `memory/` へのコピー、古い marker の sweep のいずれも行わない。
+- 注入する文は読む側だけを残す。project index、`rules.md`、In Progress の digest、`project-notes (index rows):` block、router と leading line の指示、guidelines の `Loading` / `Overview` 節は注入し、書くことを求める指示（タスクと note の作成・更新、AUTOSAVE、`/progress`、`/pj-rules`、scaffold の banner）は外す。代わりに、タスクや note の変更はチャットで提案するよう求める短い `[taskflow read-only]` の告知を注入する。
+- Stop hook はターンの終了を止めず、capture agent も呼ばない。PreCompact は何も flush しない。`project-notes/` の index 同期の reminder も出さない。
+- notes push は qmd を起動しない（qmd の index は `project-notes/.qmd/` の下にある）。topic 層は lexical rank だけになる。`TASKFLOW_NOTES_PUSH=off` なら今まで通り off。
+
+ターンをまたいでセッションを続けるための状態（割り当て中の project、注入フラグ、`.reads` / `.touched` ledger）は、host が用意するディレクトリ `TASKFLOW_STATE_DIR` に置く。この変数を読むのは読み取り専用モードのときだけで、通常モードは常に `_projects/_state/` を使う。未設定、または `_projects` という要素を含むパスを指すときは、状態を持たない。毎ターン `pj:<name>` で project を与える必要があり、毎ターン初回ターンとして注入し、`[Progress Session]` header は `state_file=-` になる。
+
+skill から実行する script（`/progress`、`/pj-rules`、`rebuild_progress.py`）は `TASKFLOW_READONLY` を読まない。読み取り専用モードを提供する host は、それらの skill を拒否すること。
+
 ## 使い方
 
 ### プロジェクト指定

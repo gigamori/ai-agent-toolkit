@@ -133,6 +133,9 @@ import re
 import shlex
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from readonly import effective_state_dir  # noqa: E402
+
 
 def _find_state_root(start: str) -> str:
     """Nearest ancestor of `start` (inclusive) that holds `_projects/_state`.
@@ -167,7 +170,9 @@ def _find_state_root(start: str) -> str:
 
 STATE_ROOT = _find_state_root(os.getcwd()) or os.getcwd()
 PROGRESS_ROOT = os.path.join(STATE_ROOT, '_projects')
-STATE_DIR = os.path.join(PROGRESS_ROOT, '_state')
+# Read-only mode moves the ledger dir out of `_projects/` (readonly.py); ''
+# there means no state, and `main()` returns at its isdir guard.
+STATE_DIR = effective_state_dir(os.path.join(PROGRESS_ROOT, '_state'))
 
 WRITE_PATH_KEYS = ('file_path', 'notebook_path')
 BASH_FILE_VERBS = {'mv', 'cp', 'rm'}

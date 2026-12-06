@@ -25,6 +25,7 @@ import json, sys, os
 # file's own directory goes on sys.path before importing the shared helper.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from touched_capture import _find_state_root  # noqa: E402
+from readonly import effective_state_dir  # noqa: E402
 
 # `_find_state_root` (touched_capture.py — IMPORTED, never copied) walks up from
 # the cwd to the nearest ancestor holding `_projects/_state`. A session launched
@@ -37,7 +38,9 @@ from touched_capture import _find_state_root  # noqa: E402
 # scope: that run's 02-plan.md §3.
 STATE_ROOT = _find_state_root(os.getcwd()) or os.getcwd()
 PROGRESS_ROOT = os.path.join(STATE_ROOT, '_projects')
-STATE_DIR = os.path.join(PROGRESS_ROOT, '_state')
+# Read-only mode resets the state json in TASKFLOW_STATE_DIR (readonly.py);
+# '' there means no state, and the exists gate below finds nothing.
+STATE_DIR = effective_state_dir(os.path.join(PROGRESS_ROOT, '_state'))
 
 try:
   data = json.loads(sys.stdin.buffer.read().decode('utf-8'))
@@ -49,7 +52,7 @@ if not session_id:
   sys.exit(0)
 
 state_path = os.path.join(STATE_DIR, f'{session_id}.json')
-if not os.path.exists(state_path):
+if not STATE_DIR or not os.path.exists(state_path):
   sys.exit(0)
 
 try:

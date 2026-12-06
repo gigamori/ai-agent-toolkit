@@ -63,6 +63,10 @@ Special tokens in user prompt:
   pj:?        discovery (list projects, independent of current project);
               emits discovery=1 in the [Progress Session] header
   norouter    bypass hook entirely for this turn
+
+Read-only mode (TASKFLOW_READONLY=1, readonly.py): nothing is written under
+_projects/, write instructions are filtered out of the injected blocks, and the
+state json lives in TASKFLOW_STATE_DIR or nowhere.
 """
 import json, sys, os, re, glob
 
@@ -75,6 +79,9 @@ from tstamp import now_iso  # noqa: E402
 from notes_push import build_notes_push  # noqa: E402
 from progress_digest import build_digest, u16len, INLINE_BUDGET_U16  # noqa: E402
 from pj_context import parse_prompt, split_frontmatter  # noqa: E402
+from readonly import (  # noqa: E402
+  GUIDELINES_KEEP, READONLY_NOTICE, REMINDER_KEEP, ROUTING_KEEP,
+  effective_state_dir, filter_labeled_lines, filter_sections, is_readonly)
 
 # `_find_state_root` (touched_capture.py — IMPORTED, never copied) walks up from
 # the cwd to the nearest ancestor holding `_projects/_state`. A session launched
@@ -87,7 +94,10 @@ from pj_context import parse_prompt, split_frontmatter  # noqa: E402
 # (option (b)); scope: that run's 02-plan.md §3.
 STATE_ROOT = _find_state_root(os.getcwd()) or os.getcwd()
 PROGRESS_ROOT = os.path.join(STATE_ROOT, '_projects')
-STATE_DIR = os.path.join(PROGRESS_ROOT, '_state')
+# Read-only mode (readonly.py): nothing is written under _projects/, the state
+# json lives in TASKFLOW_STATE_DIR, and STATE_DIR == '' means no state at all.
+READONLY = is_readonly()
+STATE_DIR = effective_state_dir(os.path.join(PROGRESS_ROOT, '_state'))
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT_ROUTING_MD = os.path.join(PLUGIN_ROOT, 'prompts', 'project_routing.md')
 GUIDELINES_FILES = [
@@ -260,7 +270,7 @@ session_id = data.get('session_id', '')
 if not session_id:
   sys.exit(0)
 
-state_path = os.path.join(STATE_DIR, f'{session_id}.json')
+state_path = os.path.join(STATE_DIR, f'{session_id}.json') if STATE_DIR else ''
 transcript_path = data.get('transcript_path', '')
 user_prompt = data.get('prompt', '')
 
@@ -273,7 +283,7 @@ if pj_norouter:
 # Bootstrap _projects/ root only when a pj: engagement is present.
 # Without an explicit project or discovery request, no state or injection is needed.
 if not os.path.isdir(PROGRESS_ROOT):
-  if pj_explicit or pj_discovery:
+  if (pj_explicit or pj_discovery) and not READONLY:
     os.makedirs(STATE_DIR, exist_ok=True)
     index_md = os.path.join(PROGRESS_ROOT, 'index.md')
     if not os.path.exists(index_md):
@@ -287,7 +297,7 @@ if not os.path.isdir(PROGRESS_ROOT):
 # components (e.g., `progress_capture_done` from session_progress_capture.py)
 # survive the persist step at the end of this hook.
 loaded = {}
-is_new_session = not os.path.exists(state_path)
+is_new_session = not state_path or not os.path.exists(state_path)
 if not is_new_session:
   try:
     with open(state_path, 'r', encoding='utf-8') as f:
@@ -306,7 +316,7 @@ if is_new_session:
   parent_id = detect_parent_session(
     transcript_path, session_id
   ) if transcript_path else None
-  if parent_id:
+  if parent_id and STATE_DIR:
     loaded['parent_session_id'] = parent_id
     parent_state_path = os.path.join(STATE_DIR, f'{parent_id}.json')
     try:
@@ -388,6 +398,8 @@ if inject_rules:
   try:
     with open(PROJECT_ROUTING_MD, 'r', encoding='utf-8') as f:
       routing_content = f.read()
+    if READONLY:
+      routing_content = filter_sections(routing_content, ROUTING_KEEP)
     routing_content = '\n\n' + routing_content
   except Exception:
     pass
@@ -402,6 +414,10 @@ if inject_guidelines_full:
         parts.append(f.read())
     except Exception:
       pass
+  if READONLY:
+    parts = [filter_sections(p, GUIDELINES_KEEP.get(os.path.basename(gf), ()))
+             for gf, p in zip(GUIDELINES_FILES, parts)]
+    parts = [p for p in parts if p]
   if parts:
     guidelines_content = '\n\n' + '\n\n'.join(parts)
 elif inject_guidelines_reminder:
@@ -413,7 +429,10 @@ elif inject_guidelines_reminder:
   for reminder_path in reminder_candidates:
     try:
       with open(reminder_path, 'r', encoding='utf-8') as f:
-        guidelines_content = '\n\n' + strip_leading_html_comments(f.read())
+        reminder_text = strip_leading_html_comments(f.read())
+      if READONLY:
+        reminder_text = filter_labeled_lines(reminder_text, REMINDER_KEEP)
+      guidelines_content = '\n\n' + reminder_text
       break
     except Exception:
       continue
@@ -517,11 +536,18 @@ if current_project:
 notes_content = ''
 notes_notice = ''
 notes_probe = None
+# Read-only mode never spawns qmd: its index lives under project-notes/.qmd/
+# and index.sqlite's mtime was seen to move on a prompt turn, so a query is not
+# known to be write-free. The topic layer is the lexical rank alone there;
+# `off` stays off.
+notes_env = None
+if READONLY and os.environ.get('TASKFLOW_NOTES_PUSH', '').strip().lower() != 'off':
+  notes_env = dict(os.environ, TASKFLOW_NOTES_PUSH='lexical')
 if current_project and not pj_discovery:
   try:
     notes_block, notes_reason, notes_probe = build_notes_push(
       os.path.join(PROGRESS_ROOT, current_project), STATE_ROOT, user_prompt,
-      session_id, STATE_DIR)
+      session_id, STATE_DIR, env=notes_env)
   except Exception:
     notes_block, notes_reason, notes_probe = '', None, None
   if notes_block:
@@ -589,9 +615,10 @@ if notes_probe:
   probes = probes if isinstance(probes, list) else []
   probes.append({'ts': now_iso(), **notes_probe})
   new_state[SYMBOL_ROUTE_KEY] = probes[-SYMBOL_ROUTE_MAX:]
-os.makedirs(STATE_DIR, exist_ok=True)
-with open(state_path, 'w', encoding='utf-8') as f:
-  json.dump(new_state, f, ensure_ascii=False)
+if state_path:
+  os.makedirs(STATE_DIR, exist_ok=True)
+  with open(state_path, 'w', encoding='utf-8') as f:
+    json.dump(new_state, f, ensure_ascii=False)
 
 # ACTION_REQUIRED banner: every turn while the project is set but progress.md is
 # missing. Two variants, selected by the SAME `heavy_turn` gate that decides the
@@ -620,7 +647,7 @@ with open(state_path, 'w', encoding='utf-8') as f:
 # section-only gate stayed green.
 # Design: project-notes/specs/scaffold-index-literal.md
 action_required = ''
-if current_project:
+if current_project and not READONLY:
   progress_path = os.path.join(PROGRESS_ROOT, current_project, 'progress.md')
   if not os.path.exists(progress_path):
     if heavy_turn:
@@ -658,7 +685,7 @@ if current_project:
 # instruction, and it also makes the banner's measured fit independent of this
 # block. No consumer matches on the relative order of the two.
 fork_context = ''
-if is_new_session and loaded.get('inherited_tasks'):
+if is_new_session and loaded.get('inherited_tasks') and not READONLY:
   task_list = ', '.join(loaded['inherited_tasks'])
   fork_context = (
     f'\n\n[Forked Session] parent_session={loaded.get("parent_session_id", "unknown")} '
@@ -677,12 +704,15 @@ else:
   # measured string and the delivered string differ in iso_ts as well as in
   # progress_block, which is not what "evaluate the same assembly again" means.
   iso_ts = now_iso()
+  # `-` when read-only mode keeps no state: there is no file to name.
+  state_field = state_path or '-'
+  readonly_content = ('\n\n' + READONLY_NOTICE) if READONLY else ''
 
   def assemble(progress_block):
     return (
       f'[Progress Session] session_id={session_id} sid={session_id.replace("-", "")[-12:]} '
-      f'state_file={state_path} current_project={current_project}{discovery_field} '
-      f'iso_ts={iso_ts}{bootstrap_content}{action_required}{fork_context}{progress_block}'
+      f'state_file={state_field} current_project={current_project}{discovery_field} '
+      f'iso_ts={iso_ts}{bootstrap_content}{readonly_content}{action_required}{fork_context}{progress_block}'
       f'{index_content}{routing_content}{guidelines_content}{rules_content}{notes_content}{notes_notice}'
     )
 
