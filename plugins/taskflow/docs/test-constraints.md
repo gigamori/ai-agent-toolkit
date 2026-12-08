@@ -1,4 +1,4 @@
-# taskflow test constraints (v0.5.0)
+# taskflow test constraints (v0.5.1)
 
 Facts about the world outside this repository that `plugins/taskflow/tests/` depends on.
 A test file cannot state these: it is read by agents that have only this checkout, and a
