@@ -85,6 +85,12 @@ text. Empty values, duplicate keys, invalid effort or thinking level, an ID abse
 active workflow, duplicate workflow row IDs, and a project that cannot be
 resolved are setup faults. Recognized metadata is removed before the
 instruction is classified and applies to every turn split from that numbered step.
+The orchestrator may regroup a document's list into its own `steps.md`
+(`SKILL.md`, Input). A `(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`,
+`(workflow-step:)` or auto-* mark the document carries then stays in force only
+where the orchestrator copies it onto a step's first line (it may add none of
+those; `(effort:)` remains open), and the plan table's `Ignored metadata:` line
+shows any of those marks it left out.
 
 A workflow effort pin applies only when exactly one row's `id` is named by
 `(workflow-step: ID)`. A bound `(infer)` row does not pin effort: the final turn

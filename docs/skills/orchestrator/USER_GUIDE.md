@@ -28,9 +28,13 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
   the plan table lists them, and an agent that is not found, or that has no
   tool to write the deliverable, cannot be approved (see "Choosing the agent
   for a step").
-- The first plan keeps every todolist item unless you narrow the scope. Work
-  that needs a result from another step or a later run stays in the plan, with
-  what it waits for stated; it is placed after everything that can run now.
+- The orchestrator decides the steps. When your document's numbered list already
+  is the steps, the plan uses it as written; otherwise it writes the steps itself
+  as `steps.md` in the run directory, and the plan table shows them in full (see
+  "When the orchestrator writes the steps"). Either way the first plan keeps all
+  the work your list asks for unless you narrow the scope. Work that needs a
+  result from another step or a later run stays in the plan, with what it waits
+  for stated; it is placed after everything that can run now.
 - Independent turns form a **parallel group**, shown in the plan: neither needs
   the other's result, neither touches a file or shared state the other uses,
   and at most one `execute` turn in the group runs checks, git or installs (any
@@ -49,9 +53,12 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
   skill (see "After a run ends: follow-up runs").
 
 It does **not** decompose an unstructured task from scratch — the todolist must
-already be in the input. An instruction with no list line at all (a short request,
-say) is one step, kept as written; its turns are split from it by the usual rules.
-A text that has bullet lines but no numbered line is refused: number the steps. The
+already be in the input; a `steps.md` regroups the work the input states and
+adds none. An instruction with no list line at all (a short request, say) is one
+step, kept as written, unless the orchestrator writes a `steps.md` from it; its
+turns are split from it by the usual rules. A text that has bullet lines but no
+numbered line cannot be the steps as written: number the steps, or let the
+orchestrator write a `steps.md` from it. The
 one exception is a follow-up run, which may draft
 a todolist from an active workflow spec when you ask for work and nothing you
 gave carries a step list.
@@ -113,7 +120,7 @@ at once.
 | Flag | Effect |
 |---|---|
 | _(none)_ | Present the turn plan and wait for your approval before executing. |
-| `--auto` | Skip the approval gate; run all turns without per-plan confirmation — for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. An approved run of the same todolist under `<ws>/tmp/runs/`, finished or not, stops it `needs-human` before the first turn (run it interactively, or from another workspace). A follow-up run never carries `--auto`. |
+| `--auto` | Skip the approval gate; run all turns without per-plan confirmation — for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. Steps the orchestrator wrote itself (`steps.md`) never ride it either. An approved run of the same todolist under `<ws>/tmp/runs/`, finished or not, stops it `needs-human` before the first turn (run it interactively, or from another workspace). A follow-up run never carries `--auto`. |
 | `--roles` / `--roles=always` | Infer and attach a fitting role to every turn. Default: no inferred roles, but a role explicitly stated in the todolist is honored. |
 | `--workflow=<name>` | Load a workflow spec (`workflows/<name>.md`) as task-type guidance. A spec name declared inside the todolist is honored the same way. Default: no spec — run exactly as the todolist dictates. A follow-up run may also draft its todolist from the spec's recommended sequence. |
 | `--model=<ultra>,<pro>,<basic>` | A shorter way to write the model request you could give in the launch prompt as free text: three values by position (`ultra`, `pro`, `basic`), or one value for the whole run. See "Setting models with `--model`". Default: not given. |
@@ -238,14 +245,19 @@ row is always the **close** (see "How a run ends"). The columns are:
 | `Group` | The parallel group's position; with no groups recorded, one turn after another. |
 
 Below the table the helper writes `Source:` (where the todolist came from; for a
-session task, the link time and earlier runs), `Same todolist:` (other run
+session task, the link time and earlier runs; for steps the orchestrator wrote,
+its `steps.md`, the document they were written from and that document's
+numbered-line count), `Same todolist:` (other run
 directories under `<ws>/tmp/runs/` whose approved plan has the same todolist
-text, or `none`; approving the plan with them listed is your go-ahead despite
+text — for a `steps.md`, the text of the document it was written from — or
+`none`; approving the plan with them listed is your go-ahead despite
 them), `Contingency:` (the extra turns a
 run may insert, and their caps), `Agents:` (each named agent's definition, tools
-and warnings; `none` when no turn names one) and
+and warnings; `none` when no turn names one),
 `Ignored metadata:` (marks in an earlier run's deliverable that were not taken
-as requests). The orchestrator then writes its own lines: `Failure & decision
+as requests; for a `steps.md`, the document's marks that no step carries) and,
+only for a `steps.md`, `Steps:` (every step in full, since the table rows show
+only the first line of each). The orchestrator then writes its own lines: `Failure & decision
 policy:`, `Constraints:`, `Warnings:` and how to approve. `Warnings:` also names
 a step that reports or records the result of a step that runs after it; the
 step's text and number do not change, and the plan may place it later in the
@@ -273,11 +285,9 @@ and what follows from it (turn numbers, groups, per-turn constraints); any other
 difference — a new warning, a new run on the `Same todolist:` line, a model or
 thinking choice that is not an exact match, a row or cell you did not ask for —
 is shown and the run waits for you. A change to the steps themselves (merging,
-splitting, rewording, dropping or reordering them) is the one case where the
-orchestrator writes step text, because you asked for it (otherwise it never
-does): the new text is shown in full, written to `revised-todolist.md` in the
-new run directory, and always waits for your next message, even if the same message approves; this
-costs one more round trip. If `plan-table` refuses its input (a missing record
+splitting, rewording, dropping or reordering them) is written as the new run
+directory's `steps.md`, shown in full under `Steps:`, and always waits for your
+next message, even if the same message approves; this costs one more round trip. If `plan-table` refuses its input (a missing record
 field, an item that matches no turn, a turn that appears on none or on more
 than one project or group line, a named agent with no usable record), the run
 stops `blocked` before approval — the
@@ -286,6 +296,36 @@ and an amendment's or a stale plan's approval wait keeps the per-turn list
 instead of a table. Pasting the table is a prompt-level rule: the helper keeps
 its own output complete, but nothing stops a parent from summarising it, and
 the lines the parent writes below it can be left out.
+
+### When the orchestrator writes the steps
+
+A step is the work of one child session. Each session starts from nothing,
+reads its inputs, does the work and reports once, and each costs time and
+context however small its work is. A document built in sections, or one that
+lists a command per line, can therefore turn into dozens of turns if every
+numbered line is a step.
+
+The orchestrator reads the document first and decides:
+
+- **The document's numbered list is already the steps** (most runs): the plan
+  uses it as written, as before.
+- **It is not**: the orchestrator writes the steps itself as `steps.md` in the
+  run directory, each step complete enough for a child that has only that step
+  and your document, covering all the work your list asks for and none it does
+  not. It says under the table how its steps differ from your list.
+
+You approve the table and the steps together, once. `Source:` gives the number
+of numbered lines the document had, `Steps:` gives every step in full, and
+`Ignored metadata:` lists any `(model: …)`, `(thinking: …)`, `(pj: …)`,
+`(agent: …)`, `(workflow-step: …)` or auto-* mark of your document that no step
+kept. A helper checks the copy, not the judgement: no heading inside a step,
+none of those marks that the document does not carry, and a step count that matches. Whether the
+steps keep all your work is for you to check against `Steps:` before you
+approve. A step grouped too large can run into its deadline, which stops the run
+`needs-human`.
+
+Steps the orchestrator wrote itself never run under `--auto`: the table is shown
+and waits for your approval.
 
 ### Setting models with `--model`
 
@@ -1023,7 +1063,8 @@ Its todolist comes from the first of these that applies:
    an item, and the section runs to the next heading of the same or a higher
    level. A `(model: …)`, `(thinking: …)`, `(pj: …)`, `(agent: …)` or auto-* mode in such a
    document is not taken as a request; the table's `Ignored metadata:` line
-   shows it.
+   shows it. Its steps are decided as for an invocation: its list as written,
+   or a `steps.md` the orchestrator writes from it.
 3. **No input carries a step list.** Only when you asked for work ("go on",
    "implement it") or for a step table, and a workflow spec is active, the
    orchestrator drafts the todolist from the spec's recommended sequence: the
@@ -1111,8 +1152,9 @@ directory holds:
   `next-steps.json` (the saved `--next-steps` output, when the todolist is the
   session task's), `drafted-todolist.md` (a follow-up run's drafted
   todolist; `input-todolist.md` stays the name for your own text, unchanged) and
-  `revised-todolist.md` (the todolist of a plan whose step text you asked to
-  change).
+  `steps.md` (the steps the orchestrator wrote when your document's list was not
+  the steps; a plan you asked to change before approving has its own in its new
+  run directory).
 - For a parent step, `<key>-parent.md`: the session's report of what it did. The
   close's tail file, when it writes one, is named as a decision turn's is
   (`04-review-process-tail.md`).
@@ -1240,7 +1282,8 @@ These are runtime artifacts — they are not committed.
 - No parallel run of turns that depend on each other or share a file or state.
   After a non-`ok` result no new turn starts; every turn already running is
   accounted for first, and its result is kept.
-- No zero-decomposition — the todolist must be in the input. The one exception
+- No zero-decomposition — the todolist must be in the input; a `steps.md`
+  regroups the work the input states and adds none. The one exception
   is a follow-up run drafting from an active workflow spec.
 
 Trust the run's **end state** (re-run the planned check), not a change-report's
