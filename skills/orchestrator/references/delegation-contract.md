@@ -282,13 +282,10 @@ Approval ties a plan to a user event. Three kinds:
   difference (a new `Warnings:`, a new run on the `Same todolist:` line, a
   model or thinking resolution that is not an `exact` match, a row or a cell
   nobody asked for, a table that cannot be approved) is shown and waits. A
-  change that alters step text (merging, splitting, rewording, dropping or
-  reordering items) never rides the same message: its todolist is written as
-  `revised-todolist.md` in the new run directory (a file copy of the presented
-  source, with only the rewritten items edited), every rewritten item is quoted
-  in full under `Warnings:` because the table shows only an item's first line,
-  and the plan waits for the user's next message. The rule that the parent
-  writes no step text does not cover that rewrite. A discarded version has no
+  change to the steps themselves (merging, splitting, rewording, dropping or
+  reordering them) never rides the same message: it is written as the new run
+  directory's `steps.md`, shown in full by the table's `Steps:` block, and the
+  plan waits for the user's next message. A discarded version has no
   approval record.
   The helper does not compare the two versions, and it cannot tell that the
   message was an approval (§8). `--auto` and the waits of an amendment, a
@@ -794,15 +791,23 @@ the agent, effort, model and thinking cells, and `parent / —` under
 native route, and an item with a mode that only route-parent turns carry.
 
 Below the table `plan-table` prints `Source:`, `Same todolist:`, `Contingency:`,
-`Agents:` and `Ignored metadata:`. `Same todolist:` names, as absolute
+`Agents:` and `Ignored metadata:`, and, when the source table records `from`
+(steps the orchestrator wrote as `steps.md`), a last `Steps:` block with every
+step in full. `Source:` then adds the document the steps were written from and
+its numbered-line count, and `Ignored metadata:` lists the document's
+`(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`, `(workflow-step:)` and auto-*
+marks that no step carries (all of them, when the document is a deliverable of
+the run `continues:` names). `Same todolist:` names, as absolute
 forward-slash paths sorted and joined by `, `, the other directories under the
 run directory's parent that were approved for the same todolist, or `none`. A
 directory counts when its `index.md` is a v2 ledger, the source table of its
-initial plan (`<plan id>-task-sources.json`) has the same `source.sha256` as
-this plan's source table, and its `approvals.jsonl` holds an `approval` record
+initial plan (`<plan id>-task-sources.json`) has the same todolist hash as
+this plan's source table (`source.from.sha256`, the hash of the document a
+`steps.md` was written from, when the table records `from`; otherwise
+`source.sha256`), and its `approvals.jsonl` holds an `approval` record
 whose `key` is that table's `approvalRef`. The run itself, a plan nobody
 approved or that was discarded, a directory with no source table or no readable
-ledger, and a table of another `sha256` do not count. The hash is of the
+ledger, and a table of another hash do not count. The hash is of the
 todolist's text, so the same work in other words is not seen, nor is the same
 Next Steps entered once as a named task file and once as the session's task
 (the two hashes differ), nor is a run
@@ -918,8 +923,9 @@ ended, and the parent reports no end until it passes. It does not check that
 a disposition resolved its point, or that the parent ran it at all.
 
 Exit codes of `amend-todolist`, `append-close`, `close-check`, `dispose`, `end-check`, `remaining-steps`, `plan-table`, `dispatch-check`,
-`task_sources.js` and `assemble_turn.js`: `64` means nothing was evaluated — the command line, or a
-file the caller wrote for this call (request, input, call), is missing,
+`task_sources.js` and `assemble_turn.js`: `64` means nothing was published — the command line, or a
+file the caller wrote for this call (request, input, call, and for
+`task_sources.js` a missing `steps.md` or one failing its `steps.md` checks), is missing,
 unreadable, not JSON or has wrong fields — and the caller may correct that
 file and run again; `1` means the helper read run state (ledger, evidence,
 source table, source document, tail) or the approved text it was given and

@@ -76,8 +76,12 @@ function derive(input) {
 const REFUSED_FIELDS = ["next", "text", "prior", "remaining", "approvedItems"];
 const INPUT_FIELDS = ["plan", "approvalRef", "origin", "source", "items"];
 const ROW_FIELDS = ["mode", "turns"];
-const DOCUMENT_FIELDS = ["kind", "file", "heading_line"];
+const DOCUMENT_FIELDS = ["kind", "file", "heading_line", "from"];
+const FROM_FIELDS = ["file", "heading_line"];
 const TASKFLOW_FIELDS = ["kind", "file"];
+const STEPS_FILE = "steps.md";
+const PAREN_MARK_RE = /\(\s*(model|thinking|pj|agent|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
+const AUTO_MARK_RE = /\bauto-(?:survey|plan|execute)\b/g;
 const PLAN_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
@@ -90,6 +94,18 @@ const DRAFTED_FILE = "drafted-todolist.md";
 const WORKFLOW_STEP_RE = /\(\s*workflow-step\s*:\s*[^)\s][^)]*\)/;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+const sameFile = (a, b) => {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+};
+
+function marksOfLine(line) {
+  const marks = [...line.matchAll(PAREN_MARK_RE)].map((match) => `(${match[1]}: ${match[2].replace(/\s+/g, " ")})`);
+  for (const match of line.matchAll(AUTO_MARK_RE)) marks.push(`mode ${match[0]}`);
+  return marks;
+}
 
 function checkFields(object, allowed, where) {
   for (const field of REFUSED_FIELDS) {
@@ -168,9 +184,15 @@ function extractDocument(file, headingLine) {
   const from = lines[first]?.start ?? text.length;
   const to = last < lines.length ? lines[last].start : text.length;
   const found = [];
+  const headings = [];
   for (let i = first; i < last; i++) {
-    if (!marks[i].fenced && ITEM_START_RE.test(lines[i].text)) found.push([lines[i].text.replace(ORDINAL_RE, "")]);
-    else if (found.length > 0) found[found.length - 1].push(lines[i].text);
+    if (!marks[i].fenced && ITEM_START_RE.test(lines[i].text)) {
+      found.push([lines[i].text.replace(ORDINAL_RE, "")]);
+      headings.push([]);
+    } else if (found.length > 0) {
+      found[found.length - 1].push(lines[i].text);
+      if (!marks[i].fenced && marks[i].level > 0) headings[headings.length - 1].push(i + 1);
+    }
   }
   const items = found.map((rows) => {
     while (rows.length > 1 && rows[rows.length - 1].trim() === "") rows.pop();
@@ -186,9 +208,16 @@ function extractDocument(file, headingLine) {
     const body = lines.slice(headingLine === 0 ? first : first + 1, last).map(({ text: line }) => line);
     while (body.length > 0 && body[0].trim() === "") body.shift();
     while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
-    if (body.length > 0) items.push(body.join("\n"));
+    if (body.length > 0) {
+      items.push(body.join("\n"));
+      const lone = [];
+      for (let i = headingLine === 0 ? first : first + 1; i < last; i++) {
+        if (!marks[i].fenced && marks[i].level > 0) lone.push(i + 1);
+      }
+      headings.push(lone);
+    }
   }
-  return { items, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
+  return { items, headings, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
 }
 
 function extractTaskflow(file) {
@@ -197,7 +226,16 @@ function extractTaskflow(file) {
   return { items: steps.items, sha256: steps.sha256 };
 }
 
-function checkSource(source) {
+function checkFrom(from) {
+  if (!isObject(from)) invalid("source.from must be an object");
+  checkFields(from, FROM_FIELDS, "source.from");
+  if (typeof from.file !== "string" || !path.isAbsolute(from.file)) invalid("source.from file must be an absolute path");
+  if (!(Number.isSafeInteger(from.heading_line) && from.heading_line >= 0)) {
+    invalid("source.from heading_line must be an integer of 0 or more");
+  }
+}
+
+function checkSource(source, inputFile) {
   if (!isObject(source)) invalid("source must be an object");
   if (source.kind !== "document" && source.kind !== "taskflow-next-steps") {
     invalid(`unknown source kind ${JSON.stringify(source.kind)}`);
@@ -207,6 +245,19 @@ function checkSource(source) {
   if (typeof source.file !== "string" || !path.isAbsolute(source.file)) invalid("source file must be an absolute path");
   if (document && !(Number.isSafeInteger(source.heading_line) && source.heading_line >= 0)) {
     invalid("source heading_line must be an integer of 0 or more");
+  }
+  if (document) {
+    const ownSteps = sameFile(source.file, path.join(path.dirname(path.resolve(inputFile)), STEPS_FILE));
+    if (ownSteps && source.from === undefined) {
+      invalid(`source ${STEPS_FILE} in the run directory needs "from": the document and heading line its steps were written from`);
+    }
+    if (!ownSteps && source.from !== undefined) {
+      invalid(`source.from is accepted only for ${STEPS_FILE} beside the input file`);
+    }
+    if (source.from !== undefined) {
+      checkFrom(source.from);
+      if (sameFile(source.from.file, source.file)) invalid(`source.from must name the document, not ${STEPS_FILE} itself`);
+    }
   }
   return source;
 }
@@ -281,21 +332,41 @@ function initialTable(inputFile) {
   }
   if (typeof input.plan !== "string" || !PLAN_RE.test(input.plan)) invalid("plan must be a plain name without path separators");
   if (!nonempty(input.approvalRef)) invalid("approvalRef must be a non-empty string");
-  const source = checkSource(input.source);
+  const source = checkSource(input.source, inputFile);
   const rows = checkRows(input.items);
   const document = source.kind === "document";
+  const steps = source.from !== undefined;
+  if (steps && !fs.existsSync(source.file)) invalid(`${STEPS_FILE} does not exist: write it before running this helper`);
   const found = document ? extractDocument(source.file, source.heading_line) : extractTaskflow(source.file);
+  const original = steps ? extractDocument(source.from.file, source.from.heading_line) : null;
   if (found.bulleted) {
-    refuse("the source has list lines but no numbered line: number the steps (a source with no list line at all is read as one step)");
+    const message = "the source has list lines but no numbered line: number the steps (a source with no list line at all is read as one step)";
+    if (steps) invalid(`${STEPS_FILE}: ${message}`);
+    refuse(message);
+  }
+  if (steps) {
+    const stray = found.headings.findIndex((lines) => lines.length > 0);
+    if (stray !== -1) {
+      invalid(`${STEPS_FILE} step ${stray + 1} holds a heading line (line ${found.headings[stray][0]}): steps.md is one numbered list with no heading between its steps, and heading_line is the heading above the list, or 0`);
+    }
+    const carried = new Set(original.items.flatMap((text) => marksOfLine(text.split("\n", 1)[0])));
+    for (let index = 0; index < found.items.length; index++) {
+      const added = marksOfLine(found.items[index].split("\n", 1)[0]).find((mark) => !carried.has(mark));
+      if (added !== undefined) {
+        invalid(`${STEPS_FILE} step ${index + 1} carries ${added}, which the document's steps do not: a step takes only the metadata the document gives`);
+      }
+    }
   }
   if (document && path.basename(source.file).toLowerCase() === DRAFTED_FILE) {
     const bare = found.items.findIndex((text) => !WORKFLOW_STEP_RE.test(text.split("\n", 1)[0]));
     if (bare !== -1) refuse(`${DRAFTED_FILE} item ${bare + 1} has no (workflow-step: ID): a drafted todolist is a workflow skeleton, and a request is saved as input-todolist.md`);
   }
   if (rows.length !== found.items.length) {
-    refuse(`items has ${rows.length} entries but the source holds ${found.items.length} items (a source with no numbered line is one item)`);
+    const message = `items has ${rows.length} entries but the source holds ${found.items.length} items (a source with no numbered line is one item)`;
+    if (steps) invalid(message);
+    refuse(message);
   }
-  return {
+  const table = {
     plan: input.plan,
     source: { kind: source.kind, file: source.file, heading_line: document ? source.heading_line : null, sha256: found.sha256 },
     items: found.items.map((text, index) => ({
@@ -303,9 +374,16 @@ function initialTable(inputFile) {
       source: "user", evidence: { approvalRef: input.approvalRef },
     })),
   };
+  if (steps) {
+    table.source.from = {
+      file: source.from.file, heading_line: source.from.heading_line, sha256: original.sha256, items: original.items.length,
+      marks: original.items.flatMap((text, index) => marksOfLine(text.split("\n", 1)[0]).map((mark) => ({ item: index + 1, mark }))),
+    };
+  }
+  return table;
 }
 
-module.exports = { derive, interactive };
+module.exports = { derive, interactive, marksOfLine };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {

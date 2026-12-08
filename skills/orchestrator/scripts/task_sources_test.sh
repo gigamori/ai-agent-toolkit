@@ -823,4 +823,217 @@ test('a turn key still counts as owned when an interactive row sits between its 
   });
   reject(execute(staged.dir, staged.payload), /turn key 01 appears under items 1 and 3/);
 });
+
+const original = lf('# Plan', '', '1. one', '2. two', '3. three', '4. four', '5. five');
+const written = lf('# Steps', '', '1. one and two', '2. three to five');
+
+function stageSteps(doc, steps, { heading = 1, fromHeading = 1, count = 2, rows, omitFrom = false, from, stepsName = 'steps.md', fromFile } = {}) {
+  const dir = workdir();
+  const docFile = path.join(dir, 'document.md');
+  const stepsFile = path.join(dir, stepsName);
+  fs.writeFileSync(docFile, doc);
+  if (steps !== null) fs.writeFileSync(stepsFile, steps);
+  const source = { kind: 'document', file: stepsFile, heading_line: heading };
+  if (!omitFrom) source.from = from ?? { file: fromFile ?? docFile, heading_line: fromHeading };
+  const payload = { plan: 'r0', approvalRef: 'ap1', origin: 'initial', source, items: rows ?? rowsOf(count) };
+  return { dir, docFile, stepsFile, payload };
+}
+
+const driveSteps = (doc, steps, options) => {
+  const staged = stageSteps(doc, steps, options);
+  return execute(staged.dir, staged.payload);
+};
+
+test('a steps.md with its from document is accepted and records the document it came from', () => {
+  const staged = stageSteps(original, written);
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.deepEqual(texts(t), ['one and two', 'three to five']);
+  assert.deepEqual(t.items.map((row) => [row.source, row.evidence]), [['user', { approvalRef: 'ap1' }], ['user', { approvalRef: 'ap1' }]]);
+  assert.deepEqual(t.source, {
+    kind: 'document', file: staged.stepsFile, heading_line: 1, sha256: sha(written),
+    from: { file: staged.docFile, heading_line: 1, sha256: sha(original), items: 5, marks: [] },
+  });
+  assert.deepEqual(Object.keys(t.source), ['kind', 'file', 'heading_line', 'sha256', 'from']);
+  assert.deepEqual(Object.keys(t.source.from), ['file', 'heading_line', 'sha256', 'items', 'marks']);
+});
+
+test('from.sha256 equals the sha256 the same document gives as the source itself', () => {
+  const layeredDoc = lf('# Top', '## Plan', '1. a', '2. b', '## Other', '3. c');
+  const plain = ok(drive(layeredDoc, { heading: 2, count: 2 }));
+  const t = ok(driveSteps(layeredDoc, lf('1. a and b'), { heading: 0, fromHeading: 2, count: 1 }));
+  assert.equal(t.source.from.sha256, plain.source.sha256);
+  assert.equal(t.source.from.items, 2);
+  assert.equal(t.source.sha256, sha(lf('1. a and b')));
+});
+
+test('a document with no numbered line counts as one original item', () => {
+  const t = ok(driveSteps(lf('Do the thing', 'in two parts'), lf('1. part one', '2. part two'), { heading: 0, fromHeading: 0 }));
+  assert.equal(t.source.from.items, 1);
+});
+
+test('a bulleted document is a valid original and counts no numbered line', () => {
+  const t = ok(driveSteps(lf('- a', '- b'), lf('1. a', '2. b'), { heading: 0, fromHeading: 0 }));
+  assert.equal(t.source.from.items, 0);
+});
+
+test('a steps.md that stays beside the input is read whatever the working directory', () => {
+  const staged = stageSteps(original, written);
+  ok(execute(staged.dir, staged.payload, { cwd: workdir() }));
+});
+
+test('a repeated run with unchanged files reports the same OK and rewrites nothing', () => {
+  const staged = stageSteps(original, written);
+  ok(execute(staged.dir, staged.payload));
+  const before = fs.statSync(path.join(staged.dir, 'r0-task-sources.json')).mtimeMs;
+  ok(execute(staged.dir, staged.payload));
+  assert.equal(fs.statSync(path.join(staged.dir, 'r0-task-sources.json')).mtimeMs, before);
+});
+
+const markedOriginal = lf('# Plan', '', '1. (model: opus) one', '2. (pj: proj) two (thinking: high)', '3. auto-plan three', '4. (workflow-step: build) four', '5. five (agent: reviewer)');
+
+test('the marks of the original first lines are recorded in order with their item', () => {
+  const t = ok(driveSteps(markedOriginal, lf('# S', '1. everything'), { count: 1 }));
+  assert.deepEqual(t.source.from.marks, [
+    { item: 1, mark: '(model: opus)' }, { item: 2, mark: '(pj: proj)' }, { item: 2, mark: '(thinking: high)' },
+    { item: 3, mark: 'mode auto-plan' }, { item: 4, mark: '(workflow-step: build)' }, { item: 5, mark: '(agent: reviewer)' },
+  ]);
+});
+
+test('a step may carry any mark the document carries, whatever the spacing, and on any number of steps', () => {
+  const steps = lf('# S', '1. (model:  opus) one', '2. (model: opus) again and ( pj : proj ) too', '3. auto-plan three');
+  const t = ok(driveSteps(markedOriginal, steps, { count: 3 }));
+  assert.equal(t.items.length, 3);
+});
+
+const addedMarks = [
+  ['a model', '(model: haiku)'], ['a model under another case', '(model: Opus)'], ['an agent', '(agent: worker)'],
+  ['a pj', '(pj: other)'], ['a thinking level', '(thinking: low)'], ['a workflow step', '(workflow-step: review)'], ['an auto mode', 'auto-execute'],
+];
+for (const [label, token] of addedMarks) {
+  test(`a step that adds ${label} the document does not carry is rejected`, () => {
+    reject(driveSteps(markedOriginal, lf('# S', `1. ${token} everything`), { count: 1 }), /steps\.md step 1 carries .*the document's steps do not/);
+  });
+}
+
+test('the rejection names the step and the mark', () => {
+  reject(driveSteps(markedOriginal, lf('# S', '1. one', '2. two (model: haiku)'), { count: 2 }), /steps\.md step 2 carries \(model: haiku\)/);
+});
+
+test('a mark on a continuation line of a step is not metadata and is not checked', () => {
+  ok(driveSteps(lf('# Plan', '1. one'), lf('# S', '1. one', '   run with (model: haiku) in prose'), { count: 1 }));
+});
+
+test('a heading inside a step is rejected with its line number', () => {
+  reject(driveSteps(original, lf('# Steps', '', '1. one and two', '### Part', '2. three to five')), /steps\.md step 1 holds a heading line \(line 4\)/);
+});
+
+test('a heading above the list is rejected when heading_line is 0 and the list sits under a deeper heading', () => {
+  reject(driveSteps(original, lf('1. a', '## Part', '2. b'), { heading: 0 }), /step 1 holds a heading line \(line 2\)/);
+});
+
+test('a heading above the first step is not inside any step', () => {
+  ok(driveSteps(original, lf('# Steps', '', '1. one and two', '2. three to five'), { heading: 0 }));
+});
+
+test('a heading in a code fence of a step is not a heading', () => {
+  ok(driveSteps(original, lf('# Steps', '1. one', '   ```', '# not a heading', '   ```', '2. two')));
+});
+
+test('a steps.md with no numbered line and a heading in its body is rejected', () => {
+  reject(driveSteps(original, lf('# Steps', 'prose', '## Part', 'more'), { count: 1 }), /step 1 holds a heading line \(line 3\)/);
+});
+
+test('a step count that differs from items is exit 64 for steps.md and exit 1 for a document as it is', () => {
+  reject(driveSteps(original, written, { count: 3 }), /items has 3 entries but the source holds 2 items/);
+  refuse(drive(lf('# Plan', '1. a', '2. b'), { heading: 1, count: 3 }), /items has 3 entries but the source holds 2 items/);
+});
+
+test('a steps.md that holds bullet lines and no numbered line is rejected', () => {
+  reject(driveSteps(original, lf('- a', '- b'), { heading: 0, count: 1 }), /steps\.md: the source has list lines but no numbered line/);
+});
+
+test('a missing steps.md is rejected before anything is read', () => {
+  reject(driveSteps(original, null), /steps\.md does not exist/);
+});
+
+test('a steps.md without from is rejected', () => {
+  reject(driveSteps(original, written, { omitFrom: true }), /needs "from"/);
+});
+
+test('from on a source that is not steps.md beside the input is rejected', () => {
+  const staged = stageSteps(original, written, { stepsName: 'other.md' });
+  reject(execute(staged.dir, staged.payload), /accepted only for steps\.md beside the input file/);
+});
+
+test('from on a steps.md in another directory is rejected, and a steps.md elsewhere without from is a plain document', () => {
+  const staged = stageSteps(original, written);
+  const elsewhere = path.join(workdir(), 'steps.md');
+  fs.writeFileSync(elsewhere, written);
+  staged.payload.source.file = elsewhere;
+  reject(execute(staged.dir, staged.payload), /accepted only for steps\.md beside the input file/);
+  delete staged.payload.source.from;
+  ok(execute(staged.dir, staged.payload));
+});
+
+test('from naming steps.md itself is rejected', () => {
+  const staged = stageSteps(original, written);
+  staged.payload.source.from.file = staged.stepsFile;
+  reject(execute(staged.dir, staged.payload), /must name the document, not steps\.md itself/);
+});
+
+const badFrom = [
+  ['a non-object', () => 'x', /source\.from must be an object/],
+  ['a relative file', () => ({ file: 'document.md', heading_line: 1 }), /source\.from file must be an absolute path/],
+  ['a negative heading line', (dir) => ({ file: path.join(dir, 'document.md'), heading_line: -1 }), /source\.from heading_line must be an integer of 0 or more/],
+  ['an unknown field', (dir) => ({ file: path.join(dir, 'document.md'), heading_line: 1, sha256: 'x' }), /source\.from has an unknown field "sha256"/],
+  ['a text field', (dir) => ({ file: path.join(dir, 'document.md'), heading_line: 1, text: 'x' }), /source\.from field "text" is not accepted/],
+];
+for (const [label, make, pattern] of badFrom) {
+  test(`from with ${label} is rejected`, () => {
+    const staged = stageSteps(original, written);
+    staged.payload.source.from = make(staged.dir);
+    reject(execute(staged.dir, staged.payload), pattern);
+  });
+}
+
+test('a from document that cannot be read, or a from heading that is not a heading, is a refusal', () => {
+  refuse(driveSteps(original, written, { fromFile: path.join(workdir(), 'absent.md') }), /cannot read source file/);
+  refuse(driveSteps(original, written, { fromHeading: 2 }), /heading_line 2 is not an ATX heading/);
+});
+
+test('a drafted-todolist.md source is unaffected by from handling', () => {
+  const staged = stage(lf('1. a (workflow-step: x)'), { name: 'drafted-todolist.md' });
+  ok(execute(staged.dir, staged.payload));
+});
+
+test('control: without the heading check a step that holds a heading is accepted', () => {
+  const bin = mutantScript('const stray = found.headings.findIndex((lines) => lines.length > 0);', 'const stray = -1;');
+  const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '### Part', '2. three to five'));
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
+});
+
+test('control: without the mark check a step that adds a model is accepted', () => {
+  const bin = mutantScript('.find((mark) => !carried.has(mark))', '.find(() => false)');
+  const staged = stageSteps(original, lf('# S', '1. (model: haiku) one and two'), { count: 1 });
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
+});
+
+test('control: without the exit-64 count check a wrong step count is a refusal', () => {
+  const bin = mutantScript('if (steps) invalid(message);', '');
+  const staged = stageSteps(original, written, { count: 3 });
+  const res = execute(staged.dir, staged.payload, { bin });
+  assert.equal(res.status, 1);
+});
+
+test('control: without the from requirement a steps.md without from is read as a plain document', () => {
+  const bin = mutantScript('if (ownSteps && source.from === undefined) {', 'if (false) {');
+  const staged = stageSteps(original, written, { omitFrom: true });
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).source.from, undefined);
+});
+
+test('control: from.sha256 is the document hash, not the steps hash', () => {
+  const bin = mutantScript('sha256: original.sha256', 'sha256: found.sha256');
+  const staged = stageSteps(original, written);
+  assert.notEqual(ok(execute(staged.dir, staged.payload, { bin })).source.from.sha256, sha(original));
+});
 NODE

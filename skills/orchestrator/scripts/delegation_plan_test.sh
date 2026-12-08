@@ -549,7 +549,7 @@ function clearSiblings() {
 }
 function sibling(name, options = {}) {
   const { sha = "d".repeat(64), plan = "s0", approvalRef = "sap", approved = true, approvalKey = approvalRef, table = true,
-    ledger = "v2", amended = false, taskflowLine = null } = options;
+    ledger = "v2", amended = false, taskflowLine = null, from = null } = options;
   const dir = path.join(runsDir(), name);
   fs.mkdirSync(dir);
   const records = [{ record: "contract", version: ledger === "v1" ? "adaptive-effort-v1" : "mo-delegation-v2" },
@@ -558,7 +558,7 @@ function sibling(name, options = {}) {
   const head = taskflowLine === null ? "" : `${taskflowLine}\n`;
   fs.writeFileSync(path.join(dir, "index.md"), ledger === "none" ? "# prose only, no ledger\n"
     : `${head}# Run index\n\n\`\`\`jsonl\n${records.map((r) => JSON.stringify(r)).join("\n")}\n\`\`\`\n`);
-  const tableOf = (id, digest, ref) => JSON.stringify({ plan: id, source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: digest },
+  const tableOf = (id, digest, ref) => JSON.stringify({ plan: id, source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: digest, ...(from === null || id !== plan ? {} : { from }) },
     items: [{ item: 1, text: "a", mode: "survey", turns: ["01"], source: "user", evidence: { approvalRef: ref } }] });
   if (table) fs.writeFileSync(path.join(dir, `${plan}-task-sources.json`), tableOf(plan, sha, approvalRef));
   if (amended) fs.writeFileSync(path.join(dir, "s1-task-sources.json"), tableOf("s1", "9".repeat(64), "sap2"));
@@ -1927,6 +1927,34 @@ const scenarios = {
       rows[0][1] = "1: survey the module layout (model: haiku) (thinking: high)";
       if (variant === "ignored") ignored = "item 1: (model: haiku), (thinking: high); item 2: (model: haiku); item 3: mode auto-execute";
     }
+    let stepsBlock = null;
+    if (variant.startsWith("steps")) {
+      const stepsFile = `${here}/steps.md`;
+      const fromFile = variant === "steps-delivered" ? `${here}/prior/plan-out.md` : `${here}/todolist.md`;
+      const marks = variant === "steps-one" ? [] : [{ item: 2, mark: "(model: haiku)" }, { item: 2, mark: "(thinking: high)" }, { item: 4, mark: "(pj: x)" }];
+      const from = { file: fromFile, heading_line: 3, sha256: "d".repeat(64), items: variant === "steps-one" ? 1 : 9, marks };
+      if (variant === "steps-malformed") delete from.marks;
+      if (variant === "steps-malformed-mark") from.marks = [{ item: 1 }];
+      source = { kind: "document", file: stepsFile, heading_line: 1, sha256: "e".repeat(64), from };
+      origin = `document ${stepsFile} (heading line 1), written by the orchestrator from ${fromFile} (heading line 3; ${from.items} numbered line${from.items === 1 ? "" : "s"})`;
+      if (variant === "steps-delivered") {
+        fs.mkdirSync("prior");
+        fs.writeFileSync("prior/index.md", "# prior\n\n```jsonl\n" + [{ record: "contract", version: "mo-delegation-v2" },
+          { record: "attempt", turn: "01", attempt: 1, delegation_id: "d1", reported_status: "ok", effective_status: "ok", file: "plan-out.md" },
+        ].map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
+        prose.push(`- continues: ${here}/prior`);
+      }
+      ignored = { "steps-one": "none", "steps-delivered": "document item 2: (model: haiku), (thinking: high); document item 4: (pj: x)" }[variant]
+        ?? "document item 2: (thinking: high); document item 4: (pj: x)";
+      if (variant === "steps-carried") {
+        items[0].text = "survey the module layout (thinking: high) (pj: x)\n  continued line";
+        rows[0][1] = "1: survey the module layout (thinking: high) (pj: x)";
+        items[1].text = "discuss the options ( model :  haiku )";
+        rows[1][1] = "2: discuss the options ( model :  haiku )";
+        ignored = "none";
+      }
+      stepsBlock = items.map((item) => `${item.item}. ${item.text}`);
+    }
     if (variant === "contingency") {
       built.ledger[1].contingency_policy_ref = "cp1";
       approvals = [{ record: "contingency", key: "cp1", allowed_kinds: ["recovery-debug", "decision-turn"], origin_turn: "01",
@@ -1982,6 +2010,7 @@ const scenarios = {
       ...rows.map((cells) => `| ${cells.join(" | ")} |`), "",
       `Source: ${origin}`, "Same todolist: none", `Contingency: ${contingency}`, `Agents: ${agents}`, `Ignored metadata: ${ignored}`,
     ];
+    if (stepsBlock !== null) lines.push("Steps:", ...stepsBlock);
     if (policyRecords !== null) writeJsonl("policy.jsonl", policyRecords);
     fs.writeFileSync("expected.md", lines.join("\n") + "\n");
   },
@@ -1989,11 +2018,22 @@ const scenarios = {
     const variant = process.argv[3] || "one";
     const { execFileSync } = require("child_process");
     clearSiblings();
-    process.argv[3] = variant === "taskflow" ? "next-steps" : "default";
+    process.argv[3] = variant === "taskflow" ? "next-steps" : variant.startsWith("from-") ? "steps" : "default";
     scenarios["plan-table"]();
     const bad = "d".repeat(63) + "e";
     let listed = [];
     let source = null;
+    const fromOf = (sha256) => ({ file: "/x/todolist.md", heading_line: 0, sha256, items: 3, marks: [] });
+    if (variant === "from-document") listed = [sibling("a-plain"), sibling("b-steps", { sha: "c".repeat(64), from: fromOf("d".repeat(64)) })].sort();
+    if (variant === "from-own-sha") {
+      listed = [sibling("a-plain")];
+      sibling("x-steps-other-document", { sha: "e".repeat(64), from: fromOf(bad) });
+      sibling("x-plain-with-the-steps-hash", { sha: "e".repeat(64) });
+    }
+    if (variant === "plain-vs-from") {
+      listed = [sibling("a-steps", { sha: "c".repeat(64), from: fromOf("d".repeat(64)) })];
+      sibling("x-steps-other-document", { sha: "d".repeat(64), from: fromOf(bad) });
+    }
     if (variant === "one") listed = [sibling("a-approved")];
     if (variant === "sorted") listed = [sibling("b-second"), sibling("a-first"), sibling("c-third")].sort();
     if (variant === "amended") listed = [sibling("a-amended", { amended: true })];
@@ -2056,12 +2096,14 @@ const scenarios = {
     fs.rmSync("r0-task-sources.json", { force: true });
     fs.rmSync("r0-table.md", { force: true });
     if (variant !== "no-source-table") {
-      fs.writeFileSync("r0-task-sources.json", JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64) },
+      const steps = variant.startsWith("from");
+      fs.writeFileSync("r0-task-sources.json", JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: (steps ? "e" : "d").repeat(64),
+        ...(steps ? { from: { file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64), items: 3, marks: [] } } : {}) },
         items: [{ item: 1, text: "a", mode: "survey", turns: ["01", "02", "03"], source: "user", evidence: { approvalRef: "ap1" } }] }));
     }
     const sib = variant === "no-sibling" ? null : sibling("sib");
     const shown = {
-      unshown: "none", shown: sib, auto: sib, "shown-other": `${runsDir().split(path.sep).join("/")}/other`, prefix: `${sib}-2`,
+      unshown: "none", shown: sib, auto: sib, from: "none", "from-shown": sib, "shown-other": `${runsDir().split(path.sep).join("/")}/other`, prefix: `${sib}-2`,
       "shown-among": `${runsDir().split(path.sep).join("/")}/aaa, ${sib}`, "with-delegation": "none", "no-source-table": "none", "no-sibling": "none",
     }[variant];
     if (variant !== "no-table") {
@@ -3327,7 +3369,7 @@ stale-table|does not name plan r1
 all-done|no remaining step
 CASES
 
-for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins thinking crlf next-steps next-steps-prior ignored ignored-other-file contingency; do
+for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins thinking crlf next-steps next-steps-prior ignored ignored-other-file steps steps-one steps-delivered steps-carried contingency; do
   build plan-table "$variant"
   expect_table "plan-table draws the $variant plan before any approval record exists" plan-table --file index.md
   expect_table "plan-table draws the $variant plan again with the same bytes" plan-table --file index.md
@@ -3407,6 +3449,8 @@ contingency-missing|contingency policy cp9 is not a contingency record
 contingency-no-file|cannot read approvals.jsonl
 next-steps-missing|next-steps.json is missing or unreadable
 next-steps-other-sha|next-steps.json does not describe
+steps-malformed|has a source.from that lacks file, heading_line, sha256, items and marks
+steps-malformed-mark|has a source.from that lacks file, heading_line, sha256, items and marks
 table-exists|r0-table.md already exists with other content
 CASES
 if ! grep -q "other content" "$tmp/r0-table.md"; then
@@ -3460,7 +3504,7 @@ mutate() {
   ' "$mutant_dir/delegation_plan.js" "$1" "$2")
 }
 
-for variant in one sorted amended excluded self taskflow; do
+for variant in one sorted amended excluded self taskflow from-document from-own-sha plain-vs-from; do
   build same-todolist "$variant"
   expect_table "plan-table lists the approved runs of the same todolist: $variant" plan-table --file index.md
   expect_table "plan-table lists them again with the same bytes: $variant" plan-table --file index.md
@@ -3473,8 +3517,33 @@ fi
 build plan-table default
 expect_table "plan-table shows none when no run of the same todolist exists" plan-table --file index.md
 
+for variant in steps steps-delivered steps-carried; do
+  build plan-table "$variant"
+  expect_table "plan-table --auto draws the $variant plan and stops nothing" plan-table --file index.md --auto
+done
+build plan-table steps
+mutate 'for (const item of table.items) lines.push(`${item.item}. ${item.text}`);' ''
+script=$mutant_dir/delegation_plan.js
+expect_not_table "control: without the step texts the Steps block does not show the steps" plan-table --file index.md
+script=$real_script
+build plan-table steps
+mutate 'const shown = from.marks.filter(({ mark }) => delivered || !carried.has(mark));' 'const shown = from.marks;'
+script=$mutant_dir/delegation_plan.js
+expect_not_table "control: without the carried filter a mark the steps kept is shown as ignored" plan-table --file index.md
+script=$real_script
+build same-todolist from-document
+mutate 'return isObject(source.from) && isText(source.from.sha256) ? source.from.sha256 : source.sha256;' 'return source.sha256;'
+script=$mutant_dir/delegation_plan.js
+expect_not_table "control: keyed on the steps.md hash a steps run does not list the runs of its document" plan-table --file index.md
+script=$real_script
+build same-todolist plain-vs-from
+mutate 'return isObject(source.from) && isText(source.from.sha256) ? source.from.sha256 : source.sha256;' 'return source.sha256;'
+script=$mutant_dir/delegation_plan.js
+expect_not_table "control: keyed on the own hash a document run does not list a steps run from the same document" plan-table --file index.md
+script=$real_script
+
 build same-todolist excluded
-mutate 'if (table === null || table.plan !== plan.id || !isObject(table.source) || table.source.sha256 !== sha256) return false;' 'if (table === null || table.plan !== plan.id || !isObject(table.source)) return false;'
+mutate 'if (table === null || table.plan !== plan.id || !isObject(table.source) || todolistKey(table.source) !== sha256) return false;' 'if (table === null || table.plan !== plan.id || !isObject(table.source)) return false;'
 script=$mutant_dir/delegation_plan.js
 expect_not_table "control: without the sha256 match a run of another todolist is listed" plan-table --file index.md
 script=$real_script
@@ -3501,6 +3570,16 @@ for variant in shown-other prefix no-table auto; do
 done
 build same-todolist-dispatch shown
 expect_same_todolist "dispatch-check does not count the table when the approval kind cannot be read" 1 sib dispatch-check --file ledger.jsonl --turn 03 --call pi.json
+
+build same-todolist-dispatch from
+expect_same_todolist "dispatch-check keys the stop on the document of a steps.md run: a run of that document the table did not show" 1 sib dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+build same-todolist-dispatch from-shown
+expect_same_todolist "dispatch-check passes a steps.md run whose table shows the run of its document" 0 sib dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+build same-todolist-dispatch from
+mutate 'return isObject(source.from) && isText(source.from.sha256) ? source.from.sha256 : source.sha256;' 'return source.sha256;'
+script=$mutant_dir/delegation_plan.js
+expect_same_todolist "control: keyed on the steps.md hash the dispatch passes with the run of its document unshown" 0 sib dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
+script=$real_script
 
 build same-todolist-dispatch unshown
 mutate 'if (ledger.delegations.length === 0) sameTodolistCheck(' 'if (false) sameTodolistCheck('

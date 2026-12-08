@@ -1824,8 +1824,8 @@ function sameTodolistCheck(checker, ledger, evidence, file) {
   if (plan === undefined || typeof plan.id !== "string") return;
   const run = path.dirname(file);
   const table = util.readJson(path.join(run, `${plan.id}-task-sources.json`));
-  if (table === null || !isObject(table.source) || !isText(table.source.sha256)) return;
-  const others = sameTodolistRuns(run, table.source.sha256);
+  if (table === null || !isObject(table.source) || !isText(todolistKey(table.source))) return;
+  const others = sameTodolistRuns(run, todolistKey(table.source));
   if (others.length === 0) return;
   const approval = evidence.approvals === undefined ? undefined : evidence.approvals.byKey.get(plan.approval_ref);
   const shown = approval !== undefined && approval.kind !== "auto-invocation" ? shownSameTodolist(run, plan.id) : "";
@@ -2093,6 +2093,18 @@ function proseValues(lines, label) {
 
 const SAME_TODOLIST_LABEL = "Same todolist";
 
+// A run is the same todolist as another by the hash of the document its steps
+// came from: source.from.sha256 for a steps.md run, else source.sha256.
+function todolistKey(source) {
+  return isObject(source.from) && isText(source.from.sha256) ? source.from.sha256 : source.sha256;
+}
+
+function wellFormedFrom(from) {
+  return isObject(from) && isText(from.file) && Number.isInteger(from.heading_line) && from.heading_line >= 0
+    && isText(from.sha256) && Number.isInteger(from.items) && from.items >= 0 && Array.isArray(from.marks)
+    && from.marks.every((entry) => isObject(entry) && Number.isInteger(entry.item) && isText(entry.mark));
+}
+
 function initialPlanOf(ledger) {
   const found = ledger.plans.find(({ entry }) => entry.replaces === null);
   return found === undefined ? undefined : found.entry;
@@ -2109,7 +2121,7 @@ function approvedSameTodolist(other, sha256) {
   const plan = initialPlanOf(ledger);
   if (plan === undefined || typeof plan.id !== "string") return false;
   const table = util.readJson(path.join(other, `${plan.id}-task-sources.json`));
-  if (table === null || table.plan !== plan.id || !isObject(table.source) || table.source.sha256 !== sha256) return false;
+  if (table === null || table.plan !== plan.id || !isObject(table.source) || todolistKey(table.source) !== sha256) return false;
   const first = Array.isArray(table.items) ? table.items[0] : undefined;
   const approvalRef = isObject(first) && isObject(first.evidence) ? first.evidence.approvalRef : undefined;
   if (!isText(approvalRef)) return false;
@@ -2152,7 +2164,7 @@ function opPlanTable(args) {
   const index = util.absolutePath(requireFlag(flags, "file"));
   if (path.basename(index) !== "index.md") throw new UsageError("plan-table: --file must be the run's index.md");
   const refuse = (message) => { throw new Refusal(`plan-table: ${message}`); };
-  const { interactive } = require("./task_sources");
+  const { interactive, marksOfLine } = require("./task_sources");
   const run = path.dirname(index);
   let text;
   try {
@@ -2210,6 +2222,9 @@ function opPlanTable(args) {
     || !table.items.every((row) => isObject(row) && Number.isInteger(row.item) && isText(row.text) && (row.mode === null || isText(row.mode))
       && Array.isArray(row.turns) && row.turns.every((key) => typeof key === "string"))) {
     refuse(`${tableName} lacks items with text, mode and turns`);
+  }
+  if (table.source.from !== undefined && !wellFormedFrom(table.source.from)) {
+    refuse(`${tableName} has a source.from that lacks file, heading_line, sha256, items and marks`);
   }
   const byKey = new Map(turns.map((turn) => [turn.key, turn]));
   const owner = new Map();
@@ -2355,8 +2370,12 @@ function opPlanTable(args) {
   } else if (Number.isInteger(source.heading_line)) {
     origin += ` (heading line ${source.heading_line})`;
   }
+  const from = source.from;
+  if (from !== undefined) {
+    origin += `, written by the orchestrator from ${from.file} (heading line ${from.heading_line}; ${from.items} numbered line${from.items === 1 ? "" : "s"})`;
+  }
   lines.push(`Source: ${origin}`);
-  const sameTodolist = isText(source.sha256) ? sameTodolistRuns(run, source.sha256) : [];
+  const sameTodolist = isText(todolistKey(source)) ? sameTodolistRuns(run, todolistKey(source)) : [];
   lines.push(`${SAME_TODOLIST_LABEL}: ${sameTodolist.length === 0 ? "none" : sameTodolist.join(", ")}`);
 
   let contingency = "none";
@@ -2411,20 +2430,33 @@ function opPlanTable(args) {
 
   let ignored = "none";
   const continues = proseValues(prose, "continues")[0];
+  const carried = new Set(from === undefined ? [] : table.items.flatMap((item) => marksOfLine(item.text.split("\n", 1)[0])));
+  let delivered = false;
   if (continues !== undefined && source.kind === "document") {
     const prior = util.absolutePath(continues.replace(/[ \t]+\(.*$/, ""));
-    let delivered = false;
-    if (util.samePath(path.dirname(util.absolutePath(source.file)), prior)) {
+    const documentFile = from === undefined ? source.file : from.file;
+    if (util.samePath(path.dirname(util.absolutePath(documentFile)), prior)) {
       try {
         const previous = readLedger(path.join(prior, "index.md"));
         previous.index();
-        const name = path.basename(util.absolutePath(source.file)).toLowerCase();
+        const name = path.basename(util.absolutePath(documentFile)).toLowerCase();
         delivered = previous.attempts.some(({ entry }) => typeof entry.file === "string"
           && entry.file.split(/[\\/]/).pop().toLowerCase() === name);
       } catch {
         delivered = false;
       }
     }
+  }
+  if (from !== undefined) {
+    const shown = from.marks.filter(({ mark }) => delivered || !carried.has(mark));
+    const found = [];
+    for (const { item, mark } of shown) {
+      const last = found[found.length - 1];
+      if (last !== undefined && last.item === item) last.marks.push(mark);
+      else found.push({ item, marks: [mark] });
+    }
+    if (found.length > 0) ignored = found.map(({ item, marks }) => `document item ${item}: ${marks.join(", ")}`).join("; ");
+  } else if (continues !== undefined && source.kind === "document") {
     if (delivered) {
       const found = [];
       for (const item of table.items) {
@@ -2437,6 +2469,10 @@ function opPlanTable(args) {
     }
   }
   lines.push(`Ignored metadata: ${ignored}`);
+  if (from !== undefined) {
+    lines.push("Steps:");
+    for (const item of table.items) lines.push(`${item.item}. ${item.text}`);
+  }
 
   const content = `${lines.join("\n")}\n`;
   const target = path.join(run, `${planId}-table.md`);
