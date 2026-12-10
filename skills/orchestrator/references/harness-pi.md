@@ -229,7 +229,7 @@ not show an agent's extensions.
   (`SKILL.md`, Child records), with no `--deliverable`. The stop report
   (Execution step 8) always carries the record line that `child_record.js`
   printed (`child-record: <turn key> attempt <n>; file: <file>; reply:
-  <complete|cut|none>`), copied as it is and written as a line of its own, not
+  <complete|cut|none>`), copied as it is and written as a line of its own that starts at column 0 (no leading whitespace), not
   inside a list item or inline code, and says in words what it means: for
   `complete`, that the child's last reply ended cleanly and is kept
   as it was; for `cut`, that the last reply was cut off and is kept as it was;
