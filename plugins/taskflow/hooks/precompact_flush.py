@@ -71,7 +71,6 @@ from session_progress_capture import (  # noqa: E402
     _load_bind,
     append_auto_binding,
     compute_round_active,
-    qualify_legacy,
     read_touched,
     read_touched_raw,
     resolve_project_roots,
@@ -145,13 +144,6 @@ def main() -> int:
     log_seen = dict(log_seen) if isinstance(log_seen, dict) else {}
     tried_tasks = capture.get('tried_tasks')
     tried_tasks = list(tried_tasks) if isinstance(tried_tasks, list) else []
-    # F-4 (§3.4): a `.bind` written before D2 keys these by BARE basename. Read
-    # them as the primary project's qualified keys, exactly as the Stop hook
-    # does. Nothing is written back here — `.bind` is read-only in this hook
-    # (§2.2 step 4) — so the normalization is in-memory only and the Stop that
-    # follows is what persists it.
-    log_seen = {qualify_legacy(k, project): v for k, v in log_seen.items()}
-    tried_tasks = [qualify_legacy(t, project) for t in tried_tasks]
 
     # D2 (§3.2): resolve every project the ledger names, each under its own
     # root, so a cross-project write is flushed too instead of being dropped.

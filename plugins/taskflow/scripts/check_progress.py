@@ -14,9 +14,8 @@ Inspects a project's progress.md, tasks/, and project-notes/ for:
   6. summary / H1 sync   — progress.md row text contains task H1
   7. filename violations — <YYYY-MM-DD>_<topic>(-<N>)?.md
   8. pending approval    — 1_in_progress/ stalled past threshold
-  9. orphan lock         — dead .locks/*.lock (no such task md) + legacy
-                           tasks/<status>/*.md.lock (report-only; clear with
-                           scripts/clean_locks.py)
+  9. orphan lock         — dead .locks/*.lock (no such task md) (report-only;
+                           clear with scripts/clean_locks.py)
   10. duplicate basename — same task-md basename in >=2 locations under tasks/ (whole-tree walk)
   11. notes index arity  — project-notes/index.md data rows must have exactly 4
                            columns (File | Description | Tags | Updated)
@@ -825,16 +824,12 @@ def check_pending_approval(project_dir: Path, result: Result, threshold_days: in
 def check_orphan_lock(project_dir: Path, result: Result) -> None:
     """#9 — report dead `@log` advisory-lock sidecars. Report-only.
 
-    Two populations (project-notes/specs/log-lock-stable-key.md §3.3):
-
-      dead    `.locks/<name>.lock` whose `<name>` matches no task md anywhere
-              under tasks/. The task was deleted or renamed, so nothing can
-              resolve to that key again. (hooks/log_lock.py deletes a sidecar
-              when its last holder releases, so a LIVE task normally has no
-              entry here at all.)
-      legacy  `tasks/<status>/*.md.lock` — the pre-stable-key location.
-              hooks/log_lock.py no longer creates these, so every one is dead
-              regardless of whether a sibling `.md` exists.
+    A dead sidecar (project-notes/specs/log-lock-stable-key.md §3.3) is a
+    `.locks/<name>.lock` whose `<name>` matches no task md anywhere under
+    tasks/. The task was deleted or renamed, so nothing can resolve to that key
+    again. (hooks/log_lock.py deletes a sidecar when its last holder releases,
+    so a LIVE task normally has no entry here at all.) A sidecar outside
+    `.locks/` is not looked for.
 
     EXEMPT: `.locks/progress.md.lock`. Protocol v2 gave `progress.md` a sidecar
     in the same `.locks/` dir (hooks/log_lock.py `lock_path_for` rule 2), keyed
@@ -889,21 +884,6 @@ def check_orphan_lock(project_dir: Path, result: Result) -> None:
                 f"{lock_path.relative_to(project_dir).as_posix()} "
                 f"— clear with `scripts/clean_locks.py <project> --apply`",
             )
-
-    if tasks_dir.is_dir():
-        for dirpath, _dirs, files in os.walk(tasks_dir):
-            for fn in sorted(files):
-                if not fn.endswith(".md.lock"):
-                    continue
-                lock_path = Path(dirpath) / fn
-                result.add(
-                    "orphan_lock",
-                    "drift",
-                    str(lock_path),
-                    f"legacy lock (pre-stable-key location): "
-                    f"{lock_path.relative_to(project_dir).as_posix()} "
-                    f"— clear with `scripts/clean_locks.py <project> --apply`",
-                )
 
 
 def check_duplicate_basename(project_dir: Path, result: Result) -> None:

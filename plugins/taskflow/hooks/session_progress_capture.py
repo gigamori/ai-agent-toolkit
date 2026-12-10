@@ -38,9 +38,7 @@ subdirectory (that probe is what rejects `_projects/_state/...` lines, which
 match the regex but name no project). Every project so resolved gets its own
 basename index, note reverse index and F-L3 boundary guard, and every internal
 task key — `items.tasks`, `tried_tasks`, `log_seen`, `round_base` — is the
-QUALIFIED `"<project>/<basename>"` (§3.3). A `.bind` written before this change
-holds BARE basenames; they are read as the primary project's qualified key and
-written back normalized, so they disappear after one Stop (F-4, §3.4).
+QUALIFIED `"<project>/<basename>"` (§3.3).
 
 Async apply-path (note-task-link.md §10): when a touched task still needs a
 summary or a freshly-written project-notes deliverable has no owning task yet,
@@ -86,7 +84,7 @@ and the `capture` lifecycle `{status, items, requested_ts,
 tried_notes, tried_tasks, touch_cursor, round, log_seen, round_base}` — writer =
 this hook only, §10.1), kept separate from the state
 JSON so concurrent rewrites by other hooks cannot clobber it. A 7-day cleanup
-prunes stale `.bind` / `.touched` / `.capture` / legacy `.captured` sidecars,
+prunes stale `.bind` / `.touched` / `.capture` sidecars,
 and (F5b / D-2) session-state `.json` whose `project` is empty once it is also
 older than 7 days; a `.json` with a non-empty `project` is kept indefinitely
 (generate_kanban.py resolves past task `@log` session links from it).
@@ -223,13 +221,10 @@ MAX_TOUCHED_IN_INJECTION = 30
 EXEC_PARSE_WINDOW = 500
 
 _MARKER_MAX_AGE_DAYS = 7
-# Sidecars swept by the same 7-day mechanism. `.captured` is retained so markers
-# left by a pre-Gate-C hook version are still pruned; the current hook writes
-# `.bind` (round state) and `touched_capture.py` writes `.touched`. `.capture`
-# is the async capture sidecar (§10.1): an orphan (expired, never consumed) is
-# pruned here. `'.captured'.endswith('.capture')` is False, so the two suffixes
-# do not collide.
-_CLEANUP_SUFFIXES = ('.captured', '.bind', '.touched', '.capture')
+# Sidecars swept by the same 7-day mechanism. This hook writes `.bind` (round
+# state) and `touched_capture.py` writes `.touched`. `.capture` is the async
+# capture sidecar (§10.1): an orphan (expired, never consumed) is pruned here.
+_CLEANUP_SUFFIXES = ('.bind', '.touched', '.capture')
 
 # task md files live under `tasks/<status>/*.md` within a project.
 _TASK_PATH_RE = re.compile(r'(?:^|/)tasks/[^/]+/[^/]+\.md$', re.IGNORECASE)
@@ -322,8 +317,8 @@ def _cleanup_stale_markers(state_dir: str) -> None:
     """Remove stale files under `state_dir` older than _MARKER_MAX_AGE_DAYS
     (the only call site passes SWEEP_STATE_DIR, the cwd-pinned root — NOT the
     search-derived STATE_DIR; see the two-roots comment at module scope):
-      - sidecar markers (`.bind` / `.touched` / `.capture`, plus legacy
-        `.captured`) — unconditional mtime sweep (unchanged predicate).
+      - sidecar markers (`.bind` / `.touched` / `.capture`) — unconditional
+        mtime sweep (unchanged predicate).
       - session-state `.json` (36-char-UUID stem) whose `project` is EMPTY
         (F5b / D-2): parse-guarded — a json that fails to parse or is not a
         dict is NEVER removed (conservative); a NON-EMPTY `project` state is
@@ -439,9 +434,9 @@ def resolve_project_roots(touched, progress_root: str, primary: str = '') -> dic
     """Ordered `{project_name: absolute_root}` for this session (§3.2).
 
     `primary` — the session state's project, already validated by the caller —
-    is always first and always present, so it remains the compatibility default
-    for everything that has no project of its own (a bare sidecar reference, the
-    `[tasks:]` exec carry, a legacy `.bind` key).
+    is always first and always present, so it remains the default for
+    everything that has no project of its own (a bare sidecar reference, the
+    `[tasks:]` exec carry).
 
     Every OTHER name comes from `extract_project` and must carry a `tasks/`
     subdirectory to be accepted. That probe is mandatory, not cosmetic:
@@ -465,20 +460,6 @@ def resolve_project_roots(touched, progress_root: str, primary: str = '') -> dic
 def qualify(project: str, basename: str) -> str:
     """The qualified task key `"<project>/<basename>"` (§3.3)."""
     return f'{project}/{basename}'
-
-
-def qualify_legacy(key: str, primary: str) -> str:
-    """Normalize one possibly-BARE task key to its qualified form (F-4, §3.4).
-
-    A `.bind` written by W2/W3 keys `items.tasks` / `tried_tasks` / `log_seen` /
-    `round_base` by bare basename. Reading such a key as the PRIMARY project's
-    qualified key (the same fail-open shape as the legacy `items=None` path) and
-    writing the normalized value back means bare keys disappear after a single
-    Stop, with no round lost and none replayed at the upgrade boundary."""
-    k = str(key).replace('\\', '/').strip('/')
-    if not k or '/' in k:
-        return k
-    return qualify(primary, k)
 
 
 def _task_basename_index(project_root: str) -> dict:
@@ -857,11 +838,12 @@ def resolve_touch_cursor(capture, bind_existed, raw_lines, resolved, sid_tag,
     """Return this session's `.touched` round cursor, clamped to the ledger.
 
     `capture` is the `.bind` capture dict (read-only here). `log_seen` is
-    MUTATED in place by the M-1 bootstrap branch (§1.8): a `.bind` that predates
-    the round schema means EARLIER Stops already consumed the ledger under the
-    old one-line-per-session rule, so the cursor starts at the END and
-    `log_seen` is seeded from the current on-disk counts — replaying it would
-    re-capture the whole session history (upgrade storm). No `.bind` at all = no
+    MUTATED in place by the M-1 bootstrap branch (§1.8): a `.bind` that exists
+    but yields no integer cursor — `_save_bind` writes in place, so a Stop killed
+    mid-write leaves torn JSON that `_load_bind` reads as an empty `capture` —
+    means EARLIER Stops already consumed the ledger, so the cursor starts at the
+    END and `log_seen` is seeded from the current on-disk counts — replaying it
+    would re-capture the whole session history. No `.bind` at all = no
     earlier Stop ran, so nothing was consumed and the cursor starts at 0 (this
     session's first round must still see its own work), with `log_seen` left
     EMPTY: every `[s:sid_tag]` line in a task md belongs to this session by
@@ -1137,12 +1119,11 @@ def _apply_capture(sidecar, current_index, project, project_roots, sid_tag, iso_
     `current_index` is the QUALIFIED union index `{"<project>/<basename>":
     path}` (§3.3) and `project` is the session's primary project. `items` is the
     request-time closed set `{'tasks': [qualified keys], 'notes': [note_rel]}`
-    that gated this capture request, or `None` for a legacy sidecar/.bind
-    predating `items` — in which case the membership check is bypassed and both
-    loops apply exactly as before (fail-open fallback). `items` may additionally
-    carry `'allow_tasks'`: the same round's PRE-self-log-subtraction task set,
-    which widens the `confirmed` gate only (B-m1, 04-plan §2.2). `note_links`
-    membership is unaffected.
+    that gated this capture request — the round's `history` entry. A key or list
+    missing from it is an empty set, so nothing outside the frozen set is ever
+    applied. `items` also carries `'allow_tasks'`: the same round's
+    PRE-self-log-subtraction task set, which widens the `confirmed` gate only
+    (B-m1, 04-plan §2.2). `note_links` membership is unaffected.
 
     Sidecar contract (§3.3/§3.4): `confirmed[]` / `note_links[]` may carry an
     OPTIONAL `project` field; absent means the primary project. `note_links[]`
@@ -1163,22 +1144,17 @@ def _apply_capture(sidecar, current_index, project, project_roots, sid_tag, iso_
     proposals: list[str] = []
     link_skipped: list[tuple] = []
     membership_skipped: list[str] = []
-    task_set = (set(items['tasks']) if isinstance(items, dict)
-                and isinstance(items.get('tasks'), list) else None)
+    def _member_set(name):
+        value = items.get(name) if isinstance(items, dict) else None
+        return set(value) if isinstance(value, list) else set()
+
     # B-m1 (04-plan §2.2): the `confirmed` gate is the UNION of the round's
     # frozen `items['tasks']` (post-self-log-subtraction, which also drives the
     # backstop) and `items['allow_tasks']` (pre-subtraction, membership only).
     # Union rather than the allow-set alone: today the former is a subset of the
     # latter, but if either construction later changes the gate must not narrow.
-    # A `.bind`/history entry written before this key existed has no
-    # `allow_tasks`, so the union degenerates to `items['tasks']` and the old
-    # behaviour holds with no legacy branch (fail-open, B-AC4).
-    if task_set is not None:
-        allow_tasks = items.get('allow_tasks')
-        if isinstance(allow_tasks, list):
-            task_set = task_set | set(allow_tasks)
-    note_set = (set(items['notes']) if isinstance(items, dict)
-                and isinstance(items.get('notes'), list) else None)
+    task_set = _member_set('tasks') | _member_set('allow_tasks')
+    note_set = _member_set('notes')
 
     confirmed = sidecar.get('confirmed')
     if isinstance(confirmed, list):
@@ -1197,7 +1173,7 @@ def _apply_capture(sidecar, current_index, project, project_roots, sid_tag, iso_
                 # Visible rather than silently bound to the wrong project.
                 membership_skipped.append(os.path.basename(ref.replace('\\', '/')))
                 continue
-            if task_set is not None and key not in task_set:
+            if key not in task_set:
                 membership_skipped.append(key)
                 continue
             path = current_index.get(key)
@@ -1245,9 +1221,7 @@ def _apply_capture(sidecar, current_index, project, project_roots, sid_tag, iso_
             note_rel = normalize_note_rel(_to_project_rel(note, entry_project))
             # D-7 (capture-context-abs-path.md Q6): reject any note path that
             # is not project-relative under project-notes/ — regardless of
-            # `items` membership. Closes the legacy-sidecar (`items=None`)
-            # fail-open path through which a subagent's absolute/off-contract
-            # note path could otherwise be burned into a task's `@notes`.
+            # `items` membership.
             # Logged to stderr (review F-I1): this reject sits BEFORE the
             # membership check, so it would otherwise be a silent drop with
             # no F5 observability at all — the exact failure class this task
@@ -1268,7 +1242,7 @@ def _apply_capture(sidecar, current_index, project, project_roots, sid_tag, iso_
                 continue
             if not is_note_deliverable(note_rel):
                 continue
-            if note_set is not None and note_rel not in note_set:
+            if note_rel not in note_set:
                 membership_skipped.append(note_rel)
                 continue
             # The note must exist under the entry's own project root. A `@notes`
@@ -1509,11 +1483,6 @@ def main() -> int:
     round_n = round_n if isinstance(round_n, int) else 0
     log_seen = capture.get('log_seen')
     log_seen = dict(log_seen) if isinstance(log_seen, dict) else {}
-    # F-4 (§3.4): a `.bind` written before W4 keys the round dicts by BARE
-    # basename. Read every bare key as the PRIMARY project's qualified key here;
-    # the commit below persists the normalized form, so the bare keys vanish
-    # after one Stop without losing or replaying a round.
-    log_seen = {qualify_legacy(k, project): v for k, v in log_seen.items()}
     # `round_base`: the `[s:sid_tag]` count of each item at the moment the OPEN
     # round was requested. `log_seen` cannot serve here: F-1 resyncs it from the
     # hook's own writes at the END of every Stop, and a round spans Stops, so by
@@ -1523,18 +1492,14 @@ def main() -> int:
     # Frozen with `items`, replaced on every request commit.
     round_base = capture.get('round_base')
     round_base = dict(round_base) if isinstance(round_base, dict) else {}
-    round_base = {qualify_legacy(k, project): v for k, v in round_base.items()}
     # `history` (§4.4.1 D2): {"<round>": {"tasks": [...], "notes": [...]}} — the
     # frozen `items` of the last `_ROUND_HISTORY_K` rounds, including the CURRENT
     # one, so the apply path has a single lookup for "that round's closed set".
     # Written ONLY at the (E) request commit. `round_base` is deliberately NOT
     # kept here: the membership gate reads `items` alone, and the only consumer
     # of `round_base` is the (D) backstop, which is current-round-only.
-    # No `qualify_legacy` pass (§4.4.4): `history` is a NEW key whose entries are
-    # written from `active.keys()`, which `compute_round_active` already returns
-    # qualified — a bare F-4 key cannot structurally get in. Non-conforming
-    # entries from a hand-edited/corrupt `.bind` are dropped here so the prune's
-    # `int(k)` below can never raise.
+    # Non-conforming entries from a hand-edited/corrupt `.bind` are dropped here
+    # so the prune's `int(k)` below can never raise.
     history = capture.get('history')
     history = dict(history) if isinstance(history, dict) else {}
     history = {str(k): v for k, v in history.items()
@@ -1639,13 +1604,9 @@ def main() -> int:
     # analogue of `exec_tried` / `tried_notes`.
     tried_tasks = capture.get('tried_tasks')
     tried_tasks = list(tried_tasks) if isinstance(tried_tasks, list) else []
-    tried_tasks = [qualify_legacy(t, project) for t in tried_tasks]  # F-4
     # W8 (capture-detection-gaps.md §1.12): `## Next Steps` freshness debt,
     # carried inside `capture` on the same terms as the round-binding keys
-    # above (§1.7 opaque round-trip) so no whitelist change is needed. All
-    # three are NEW keys introduced by this landing — no legacy `.bind` ever
-    # wrote them bare, so unlike `log_seen`/`tried_tasks` they need no F-4
-    # qualify_legacy pass.
+    # above (§1.7 opaque round-trip) so no whitelist change is needed.
     ns_hash = capture.get('ns_hash')
     ns_hash = dict(ns_hash) if isinstance(ns_hash, dict) else {}
     ns_debt = capture.get('ns_debt')
@@ -1653,29 +1614,9 @@ def main() -> int:
     tried_ns = capture.get('tried_ns')
     tried_ns = list(tried_ns) if isinstance(tried_ns, list) else []
     requested_ts = capture.get('requested_ts')
-    # The request-time closed set, with its task keys normalized once (F-4) so
-    # every consumer below — apply membership, `_fold_tried`, the G backstop —
-    # sees qualified keys regardless of which version wrote the `.bind`.
+    # The request-time closed set of the open round. `None` until the first
+    # round is requested; every request commit below writes it as a dict.
     items_open = capture.get('items')
-    if isinstance(items_open, dict) and isinstance(items_open.get('tasks'), list):
-        items_open = dict(items_open)
-        items_open['tasks'] = [qualify_legacy(t, project)
-                               for t in items_open['tasks']]
-        # B-m1: the membership allow-set rides INSIDE `items` (so a late
-        # sidecar gated on `history[r]` sees its own round's allow-set), and is
-        # F-4-normalized on the same terms as `tasks`. Like `tasks`, this
-        # qualification covers `items_open` ONLY — `history[...]` entries are
-        # not re-qualified on read, because history is only ever written by the
-        # post-F-4 freeze with already-qualified keys. Absent = legacy `.bind`.
-        if isinstance(items_open.get('allow_tasks'), list):
-            items_open['allow_tasks'] = [qualify_legacy(t, project)
-                                         for t in items_open['allow_tasks']]
-        # W7 (§1.11): `note_owners` gets the same F-4 normalization pass as
-        # `tasks` / `allow_tasks` — it is a list of qualified task keys too.
-        # `carry_only` needs no such pass (a bool, not a key).
-        if isinstance(items_open.get('note_owners'), list):
-            items_open['note_owners'] = [qualify_legacy(t, project)
-                                         for t in items_open['note_owners']]
 
     applied_summaries: list[str] = []
     applied_links: list[tuple] = []
@@ -1828,9 +1769,7 @@ def main() -> int:
             # file, which per-round naming removed — so it lingered until the
             # 7-day sweep. Dispose of it with row 3's consume-then-report
             # (report bound to a successful unlink, INV-1).
-            _in_window = (_round_of == round_n and round_n > 0) \
-                or str(_round_of) in history
-            if not _in_window:
+            if str(_round_of) not in history:
                 try:
                     os.remove(_rpath)
                 except OSError:
@@ -1845,19 +1784,13 @@ def main() -> int:
                     print(f'[progress capture] {_msg} [s:{sid_tag}]',
                           file=sys.stderr)
             continue
-        # F-5: `round_n > 0` keeps an `r0` sidecar out of row 1. A `.bind`
-        # with no capture state defaults `round_n` to 0, and `history.get('0')
-        # or items_open` then falls through to `items_open=None` — the
-        # fail-open that let a sidecar NAMING round 0 bypass the membership
-        # gate entirely. No hook ever hands out an r0 path (rounds start at
-        # 1), so r0 is always a stray write and belongs in row 3. The
-        # legitimate legacy fallback (a pre-history `.bind` with round >= 1)
-        # is untouched.
-        if _round_of == round_n and round_n > 0:
+        # Every request commit writes the round it opens into `history`, so a
+        # sidecar naming a round absent from it — `r0` included, since rounds
+        # start at 1 — was never handed out by this `.bind` and goes to row 3.
+        if _round_of == round_n and str(round_n) in history:
             # Row 1 — this round's own sidecar. `history` is the single lookup
-            # (the open round is stored there too); `items_open` is the fallback
-            # for a `.bind` written before `history` existed.
-            _items = history.get(str(round_n)) or items_open
+            # (the open round is stored there too).
+            _items = history[str(round_n)]
             _apply_one(_sidecar, _items, round_of=round_n)
             # F-A: ONLY a CURRENT-round apply may suppress (B). Letting an old
             # round's late arrival set this would push this round's expiry clock
@@ -1964,7 +1897,7 @@ def main() -> int:
     # fallback compares `n_now > n_now`, never fires, and the backstop appends a
     # `(referenced)` line next to the log line the agent had just written itself.
     # The M-1 bootstrap seeding inside `resolve_touch_cursor` IS included (it is
-    # a legacy `.bind`'s legitimate baseline); only this Stop's own mutations are
+    # a torn `.bind`'s legitimate baseline); only this Stop's own mutations are
     # excluded.
     log_seen_at_entry = dict(log_seen)
 
@@ -2053,10 +1986,8 @@ def main() -> int:
 
         Falls back to `log_seen_at_entry` — the Stop-entry snapshot, NOT the
         live `log_seen` (W5, §1.9) — for a key the open round never froze: a
-        legacy `.bind` that predates `round_base`, or a note owner the
-        `referenced` over-bind reaches through the whole-session note scan
-        without that owner having been in the round's item set. Both dicts are
-        F-4-normalized above."""
+        note owner the `referenced` over-bind reaches through the whole-session
+        note scan without that owner having been in the round's item set."""
         if key in round_base:
             return round_base[key]
         return log_seen_at_entry.get(key, 0)
@@ -2083,22 +2014,17 @@ def main() -> int:
         # boundary to admit it so a late arriving owner is not silently
         # widened elsewhere). `items['note_owners']` is exactly the slice-note-
         # resolved owner subset that survived that same subtraction, so it is
-        # used here instead; a `.bind` predating the key falls back to
-        # `items['tasks']` (the pre-W7 bound), and `items=None` (legacy .bind
-        # predating even that) fails open — the same shape as the placeholder
-        # backstop's legacy branch below.
-        if isinstance(items_open, dict) and isinstance(items_open.get('note_owners'), list):
-            round_task_set = set(items_open['note_owners'])
-        elif isinstance(items_open, dict) and isinstance(items_open.get('tasks'), list):
-            round_task_set = set(items_open['tasks'])
-        else:
-            round_task_set = None
+        # used here instead. A missing list is an empty bound: nothing is
+        # over-bound.
+        _owners = (items_open.get('note_owners')
+                   if isinstance(items_open, dict) else None)
+        round_task_set = set(_owners) if isinstance(_owners, list) else set()
         for _name, _root in project_roots.items():
             _ridx = reverse_indexes[_name]
             for prel in note_writes_by_project[_name]:
                 for owner_path in resolve_note_owner(prel, _root, _ridx):
                     okey = qualify(_name, os.path.basename(owner_path))
-                    if round_task_set is not None and okey not in round_task_set:
+                    if okey not in round_task_set:
                         continue  # not this round's work (see above)
                     ref_note = (f'(referenced) owner of {prel} via '
                                 f'reverse-index; capture expired (r{round_n})')
@@ -2134,11 +2060,7 @@ def main() -> int:
         elif isinstance(items, dict) and isinstance(items.get('tasks'), list):
             backstop = [(k, current_index.get(k)) for k in items['tasks']]
         else:
-            # Legacy `.bind` predating `items` — same fail-open shape as
-            # `_apply_capture`: fall back to the pre-round rule (every touched
-            # task still carrying no `[s:sid_tag]` line at all).
-            backstop = [(k, p) for k, p in resolved.items()
-                        if not log_block_has_sid(p, sid_tag)]
+            backstop = []
         placeholder = f'(auto) touched; summary pending (r{round_n})'
         for key, path in backstop:
             if not path or key in tried_tasks:
@@ -2255,7 +2177,7 @@ def main() -> int:
         }
         spawn = True
     else:
-        items = items_open  # F-4-normalized (qualified) form
+        items = items_open
         cursor_out = touch_cursor
         if status in ('', 'done', 'expired'):
             # Re-requestable but nothing novel: the slice WAS consumed, so

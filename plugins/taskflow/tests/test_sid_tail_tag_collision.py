@@ -59,17 +59,14 @@ def test_ac1_zeroed_two_sessions_separated() -> None:
         ]
         setup_zeroed_state_dir(state_dir, session_ids)
 
-        prefix_index, tail_index = gk.build_uuid_index(state_dir)
+        tail_index = gk.build_uuid_index(state_dir)
 
         check(len(tail_index) == 2, f"zeroed sessions with different tails must have 2 unique tail_index entries: {list(tail_index.keys())}")
         check("0058a66e62c5" in tail_index, "first session's tail-12 is indexed")
         check("0ba8ecb268d0" in tail_index, "second session's tail-12 is indexed")
 
-        check("00000000" in prefix_index, "first-8 prefix 00000000 exists for zeroed sessions")
-        check(len(prefix_index["00000000"]) == 2, "prefix_index has 2 entries for 00000000 because zeroed sessions share same first-8")
-
-        entry1 = gk.resolve_tag("0058a66e62c5", prefix_index, tail_index)
-        entry2 = gk.resolve_tag("0ba8ecb268d0", prefix_index, tail_index)
+        entry1 = gk.resolve_tag("0058a66e62c5", tail_index)
+        entry2 = gk.resolve_tag("0ba8ecb268d0", tail_index)
 
         check(entry1 is not None, "first tail-12 tag resolves to a StateEntry")
         check(entry2 is not None, "second tail-12 tag resolves to a StateEntry")
@@ -79,8 +76,8 @@ def test_ac1_zeroed_two_sessions_separated() -> None:
             check(entry2.uuid == session_ids[1], f"entry2 UUID is {session_ids[1]}")
 
 
-def test_ac3_ambiguous_legacy_tag_no_resolution() -> None:
-    print("--- Ambiguous legacy tag non-resolution ---")
+def test_eight_char_tag_never_resolves() -> None:
+    print("--- 8-char tag is not resolved ---")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
@@ -93,15 +90,13 @@ def test_ac3_ambiguous_legacy_tag_no_resolution() -> None:
         ]
         setup_zeroed_state_dir(state_dir, session_ids)
 
-        prefix_index, tail_index = gk.build_uuid_index(state_dir)
+        tail_index = gk.build_uuid_index(state_dir)
 
-        ambiguous_result = gk.resolve_tag("12345678", prefix_index, tail_index)
-        check(ambiguous_result is None, "legacy 8-char tag with 2 candidates returns None to avoid ambiguous attribution")
+        shared_prefix = gk.resolve_tag("12345678", tail_index)
+        check(shared_prefix is None, "8-char tag equal to the first 8 chars of 2 session ids returns None")
 
-        unique_result = gk.resolve_tag("87654321", prefix_index, tail_index)
-        check(unique_result is not None, "legacy 8-char tag with 1 candidate resolves to a StateEntry")
-        if unique_result:
-            check(unique_result.uuid == session_ids[2], f"unique result UUID is {session_ids[2]}")
+        unique_prefix = gk.resolve_tag("87654321", tail_index)
+        check(unique_prefix is None, "8-char tag equal to the first 8 chars of exactly 1 session id returns None")
 
 
 def test_ac3_ambiguous_tail12_tag_no_resolution() -> None:
@@ -118,12 +113,12 @@ def test_ac3_ambiguous_tail12_tag_no_resolution() -> None:
         ]
         setup_zeroed_state_dir(state_dir, session_ids)
 
-        prefix_index, tail_index = gk.build_uuid_index(state_dir)
+        tail_index = gk.build_uuid_index(state_dir)
 
-        ambiguous_result = gk.resolve_tag("000000001234", prefix_index, tail_index)
+        ambiguous_result = gk.resolve_tag("000000001234", tail_index)
         check(ambiguous_result is None, "tail-12 tag with 2 candidates (birthday collision) returns None to avoid ambiguous attribution")
 
-        unique_result = gk.resolve_tag("000000005678", prefix_index, tail_index)
+        unique_result = gk.resolve_tag("000000005678", tail_index)
         check(unique_result is not None, "tail-12 tag with 1 candidate resolves to a StateEntry")
         if unique_result:
             check(unique_result.uuid == session_ids[2], f"unique result UUID is {session_ids[2]}")
@@ -139,16 +134,13 @@ def test_ac3_nonexistent_tag_no_resolution() -> None:
         session_ids = ["12345678-0000-0000-0000-000000000001"]
         setup_zeroed_state_dir(state_dir, session_ids)
 
-        prefix_index, tail_index = gk.build_uuid_index(state_dir)
+        tail_index = gk.build_uuid_index(state_dir)
 
-        result_legacy = gk.resolve_tag("deadbeef", prefix_index, tail_index)
-        check(result_legacy is None, "legacy 8-char tag that does not match any session returns None")
-
-        result_tail12 = gk.resolve_tag("deadbeefcafe", prefix_index, tail_index)
+        result_tail12 = gk.resolve_tag("deadbeefcafe", tail_index)
         check(result_tail12 is None, "tail-12 tag that does not match any session returns None")
 
-        result_invalid = gk.resolve_tag("too_short", prefix_index, tail_index)
-        check(result_invalid is None, "tag with invalid length (not 8 or 12) returns None")
+        result_invalid = gk.resolve_tag("too_short", tail_index)
+        check(result_invalid is None, "tag whose length is not 12 returns None")
 
 
 def test_iter_entries_deduplication() -> None:
@@ -161,9 +153,9 @@ def test_iter_entries_deduplication() -> None:
         session_ids = ["12345678-0000-0000-0000-000000000001"]
         setup_zeroed_state_dir(state_dir, session_ids)
 
-        prefix_index, tail_index = gk.build_uuid_index(state_dir)
+        tail_index = gk.build_uuid_index(state_dir)
 
-        entries = gk.iter_entries(prefix_index, tail_index)
+        entries = gk.iter_entries(tail_index)
         check(len(entries) == 1, f"iter_entries must return each UUID exactly once, got {len(entries)}")
         check(entries[0].uuid == session_ids[0], f"entry UUID is {session_ids[0]}")
 
@@ -173,7 +165,7 @@ def main() -> int:
     print()
 
     test_ac1_zeroed_two_sessions_separated()
-    test_ac3_ambiguous_legacy_tag_no_resolution()
+    test_eight_char_tag_never_resolves()
     test_ac3_ambiguous_tail12_tag_no_resolution()
     test_ac3_nonexistent_tag_no_resolution()
     test_iter_entries_deduplication()

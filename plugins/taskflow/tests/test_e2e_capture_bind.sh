@@ -162,7 +162,7 @@ IN="$PDIR/tasks/1_in_progress/2026-06-29_inset.md";  mk "$IN"
 OUT="$PDIR/tasks/1_in_progress/2026-06-29_outset.md"; mk "$OUT"
 NOW=$(uv run --no-project python -c "import time;print(time.time())")
 cat > "$BF" << EOF
-{"reminded":{},"exec_tried":[],"capture":{"status":"requested","items":{"tasks":["2026-06-29_inset.md"],"notes":[]},"requested_ts":$NOW,"tried_notes":[],"tried_tasks":[],"round":2}}
+{"reminded":{},"exec_tried":[],"capture":{"status":"requested","items":{"tasks":["$PROJ/2026-06-29_inset.md"],"notes":[]},"requested_ts":$NOW,"tried_notes":[],"tried_tasks":[],"round":2,"history":{"2":{"tasks":["$PROJ/2026-06-29_inset.md"],"notes":[]}}}}
 EOF
 cat > "$(rcap 2)" << 'EOF'
 {"confirmed":[{"task":"2026-06-29_inset.md","summary":"in-set change"},{"task":"2026-06-29_outset.md","summary":"OUT-OF-REQUEST change"}],"note_links":[],"proposals":[]}

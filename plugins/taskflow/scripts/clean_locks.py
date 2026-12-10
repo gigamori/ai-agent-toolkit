@@ -6,20 +6,13 @@
 
 `hooks/log_lock.py` keys a task's lock on its BASENAME and stores the sidecar at
 `<project_root>/.locks/<task-basename>.lock`, deleting it when the last holder
-releases. This script removes the two populations that release-time delete does
-NOT cover:
+releases. This script removes the population that release-time delete does NOT
+cover: dead sidecars — `.locks/<name>.lock` whose `<name>` matches no task md
+anywhere under `tasks/`. The task was deleted or renamed, so no writer can ever
+resolve to that key again. A sidecar outside `.locks/` is not looked for.
 
-  dead    — `.locks/<name>.lock` whose `<name>` matches no task md anywhere
-            under `tasks/`. The task was deleted or renamed, so no writer can
-            ever resolve to that key again.
-  legacy  — `tasks/<status>/*.md.lock`, the pre-stable-key location. Nothing
-            creates these any more, so every one of them is dead regardless of
-            whether a sibling `.md` still exists. (The old orphan definition
-            — "no sibling .md" — only ever caught the subset left behind on the
-            DEPARTURE side of a status move; the arrival-side ones looked live.)
-
-NOT covered by either population, by design: a sidecar left behind because a
-holder was killed mid-write. Its task still exists, so `dead` does not match it,
+NOT covered, by design: a sidecar left behind because a holder was killed
+mid-write. Its task still exists, so `dead` does not match it,
 and it is harmless — under protocol v2 the next writer breaks it once it ages
 past `TASKFLOW_LOCK_STALE` (default 10 s) and takes ownership. The same applies
 to a crash-orphaned `.locks/progress.md.lock`, which `dead` deliberately never
@@ -38,14 +31,12 @@ succeeds, and `log_lock`'s post-acquire staleness revalidation is what keeps a
 concurrent holder correct.
 
 Usage:
-  uv run --script clean_locks.py <project_dir>              # dry-run, both populations
+  uv run --script clean_locks.py <project_dir>              # dry-run
   uv run --script clean_locks.py <project_dir> --apply
-  uv run --script clean_locks.py <project_dir> --dead-only  # skip legacy sweep
-  uv run --script clean_locks.py <project_dir> --legacy-only
 
 Exit codes:
   0 = clean, or a successful --apply (nothing left that should have been removed)
-  1 = dead/legacy locks found in dry-run mode (nothing deleted), or --apply left
+  1 = dead locks found in dry-run mode (nothing deleted), or --apply left
       files behind (e.g. held by a live process on win32)
   2 = script error (bad arguments, missing project dir)
 """
@@ -107,19 +98,6 @@ def find_dead_locks(project_dir: Path) -> list[Path]:
     return dead
 
 
-def find_legacy_locks(project_dir: Path) -> list[Path]:
-    """Pre-stable-key `tasks/<status>/*.md.lock` sidecars (all now dead)."""
-    tasks_dir = project_dir / "tasks"
-    if not tasks_dir.is_dir():
-        return []
-    found: list[Path] = []
-    for dirpath, _dirs, files in os.walk(tasks_dir):
-        for fn in sorted(files):
-            if fn.endswith(".md.lock"):
-                found.append(Path(dirpath) / fn)
-    return sorted(found)
-
-
 def remove(paths: list[Path], project_dir: Path, apply: bool) -> tuple[int, list[Path]]:
     """Return (removed_count, still_present). Dry-run removes nothing."""
     removed = 0
@@ -146,11 +124,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("--apply", action="store_true",
                         help="actually delete (default: dry-run, delete nothing)")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--dead-only", action="store_true",
-                       help="only sweep .locks/ entries with no matching task md")
-    group.add_argument("--legacy-only", action="store_true",
-                       help="only sweep pre-stable-key tasks/<status>/*.md.lock")
     args = parser.parse_args(argv)
 
     project_dir: Path = args.project_dir.resolve()
@@ -158,14 +131,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: not a directory: {project_dir}", file=sys.stderr)
         return 2
 
-    do_dead = not args.legacy_only
-    do_legacy = not args.dead_only
+    dead = find_dead_locks(project_dir)
 
-    dead = find_dead_locks(project_dir) if do_dead else []
-    legacy = find_legacy_locks(project_dir) if do_legacy else []
-
-    if not dead and not legacy:
-        print(f"clean: no dead or legacy lock files under {project_dir}")
+    if not dead:
+        print(f"clean: no dead lock files under {project_dir}")
         return 0
 
     if not args.apply:
@@ -174,17 +143,9 @@ def main(argv: list[str] | None = None) -> int:
               "_projects/ is usually gitignored and deletions are not recoverable.")
         print()
 
-    held_all: list[Path] = []
-    if dead:
-        print(f"dead locks in {LOCKS_DIRNAME}/ (task md no longer exists): {len(dead)}")
-        _, held = remove(dead, project_dir, args.apply)
-        held_all += held
-        print()
-    if legacy:
-        print(f"legacy locks under tasks/ (pre-stable-key location): {len(legacy)}")
-        _, held = remove(legacy, project_dir, args.apply)
-        held_all += held
-        print()
+    print(f"dead locks in {LOCKS_DIRNAME}/ (task md no longer exists): {len(dead)}")
+    _, held_all = remove(dead, project_dir, args.apply)
+    print()
 
     if not args.apply:
         return 1
