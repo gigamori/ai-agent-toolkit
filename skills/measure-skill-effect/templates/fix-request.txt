@@ -1,0 +1,9 @@
+Use create-skill in Fix mode on the skill at {SOURCE}. create-skill's SKILL.md is {CREATE_SKILL}/SKILL.md; read it and follow its Fix mode. The requested change is whatever {DIR}/report.md shows the skill needs; the report is evidence about behavior, not a list of edits. The test ran on a copy of the skill; {SOURCE} is the one to edit.
+
+Decision the test informed: {DECISION}
+
+For each observation in the report, decide whether it shows the skill missing the result it exists for, or an instruction not taking effect. Judge from the quoted transcript, not from whether an assertion passed: an assertion can fail while the result is right, and pass while it is wrong. Disregard comparisons marked contaminated. Helper code that several runs wrote independently is a candidate for scripts/.
+
+Where a change is warranted, make it by create-skill's own criteria: whether the skill needs the statement at all, directive or framing, a script or hook where a miss must not happen. Do not add a statement whose only effect is to make a failed assertion pass.
+
+End with one line per observation: changed (file and what) or not changed (why).

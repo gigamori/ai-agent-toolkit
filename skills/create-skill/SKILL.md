@@ -17,7 +17,7 @@ Three modes share this skill. Determine which applies before doing anything else
 | Mode | When | What happens |
 |------|------|---------------|
 | **Create** (default) | No existing skill is referenced, or the user wants a brand-new skill | Full workflow below: Discovery → Design → Implementation → Verification |
-| **Review** | User asks to review, audit, or check an existing skill (or invokes with `--review`) | Read-only: evaluate the target against the Summary Checklist, Anti-Patterns, and `security-and-troubleshooting.md`; report findings; do not edit files unless separately asked |
+| **Review** | User asks to review, audit, or check an existing skill (or invokes with `--review`) | Read-only: first read the target as the agent that will run it, then evaluate it against the Summary Checklist, Anti-Patterns, and `security-and-troubleshooting.md`; report findings; do not edit files unless separately asked |
 | **Fix** | User asks to fix, update, extend, or rename an existing skill (or invokes with `--fix`) | Read the target skill's existing files, apply only the requested change, then run Phase 4 (Verification) on the result |
 
 Detecting the mode:
@@ -25,7 +25,7 @@ Detecting the mode:
 - Otherwise infer from the request: "review / audit / check / does this follow best practices" → Review; "fix / update / add to / rename / change" an existing skill → Fix; anything else → Create.
 - If a target path is given but has no `SKILL.md`, say so — don't silently fall back to Create mode for a path the user explicitly pointed at.
 
-**Review mode**: skip Phases 1-3 entirely. Go straight to the Phase 4 checks (Summary Checklist, Security & Naming, Structure, Scripts sections) against the existing files and report deviations.
+**Review mode**: skip Phases 1-3 entirely. First read the target as the agent that will run it: where would that agent go wrong, and which of its demands could go without changing the result? Then run the Phase 4 checks (Summary Checklist, Security & Naming, Structure, Scripts sections) against the existing files. Report both the first read's findings and the checklist deviations.
 
 **Fix mode**: skip Phase 1 (Discovery) and Phase 2 (Design) unless the requested change is broad enough to need re-scoping. Go directly to the relevant part of Phase 3 (Implementation) for the specific change, then Phase 4 (Verification).
 
@@ -49,6 +49,13 @@ Before creating a skill, gather essential information from the user about:
 ### Inferring from Context
 
 If you have previous conversation context, infer the skill from what was discussed. You can create skills based on workflows, patterns, or domain knowledge that emerged in the conversation.
+
+The conversation is one instance of the task. Sort what it contains:
+- Holds for any instance → the skill.
+- Specific to this instance (paths, names, columns, thresholds, including values hardcoded in scripts written during the conversation) → parameter, or drop.
+- Detours and failed attempts → drop; keep the pitfalls they uncovered, as facts.
+
+The user's corrections mark what the model did not get right unaided. The skill runs without this conversation: terms coined in it, "as decided above", and scratch files mean nothing there.
 
 ### Gathering Additional Information
 
@@ -118,7 +125,7 @@ Concrete examples of using this skill.
 | `name` | Yes | Max 64 chars, lowercase letters/numbers/hyphens only. Must match folder name. Verb-object form recommended (see Anti-Patterns §5). | Unique identifier |
 | `description` | Yes | Max 1024 chars, non-empty, no XML angle brackets (`<` `>`) | Helps agent decide when to apply the skill |
 | `license` | No | e.g., MIT, Apache-2.0 | Open-source distribution |
-| `allowed-tools` | No | e.g., `"Bash(python:*) WebFetch"` | Restrict tool access |
+| `allowed-tools` | No | e.g., `"Bash(python:*) WebFetch"` | Pre-approve tools the skill may use (experimental; not a restriction — see `advanced-mode.md` § Tool Grants) |
 | `compatibility` | No | 1-500 chars | Environment requirements |
 | `metadata` | No | Custom key-value pairs (author, version, mcp-server) | Additional info |
 
@@ -157,6 +164,8 @@ The description is **critical** for skill discovery. The agent uses it to decide
 3. **Include both WHAT and WHEN**:
    - WHAT: What the skill does (specific capabilities)
    - WHEN: When the agent should use it (trigger scenarios)
+
+4. **Set the edges of the trigger**: look through the other skills the agent can see for ones that share keywords or a domain with this one, and where a request could go to either, say which side this skill takes (e.g. "Not for converting slides to PDF (use the pdf skill)"). Also describe the situations that need this skill when the user names neither it nor its file type, not only the words they might use.
 
 ### Description Examples
 
@@ -331,8 +340,8 @@ Use verb-object form to make the action and target clear:
 ## Skill Creation Workflow
 
 Phases 1-2 apply to **Create** mode only. **Fix** mode starts at Phase 3 for the specific
-change requested; **Review** mode starts at Phase 4, applied read-only against the
-existing skill. See § Mode above.
+change requested; **Review** mode first reads the skill as the agent that will run it,
+then applies Phase 4 read-only against the existing skill. See § Mode above.
 
 ### Phase 1: Discovery (Create mode)
 
@@ -374,7 +383,7 @@ each failing item as a finding (file + what's wrong); do not edit anything.
    ```
    (`${CLAUDE_SKILL_DIR}` resolves to this skill's directory on Claude Code; on other platforms, use the path to this skill's `scripts/` folder.)
    It checks that the frontmatter parses as YAML, that `name`/`description` are present, that `description` is ≤1024 chars, that no frontmatter value contains `<`/`>`, and that `name` is kebab-case, ≤64 chars, and matches the folder name. If YAML parsing fails, the usual cause is an unquoted `description` — quote it (see "Security restrictions in frontmatter" above). If `uv`/`pyyaml` is unavailable, manually confirm every string value is double-quoted.
-7. Test that the skill can be discovered and applied
+7. Test that the skill can be discovered and applied. For a skill inferred from a conversation, apply it without that conversation's history to the source instance (it should reproduce what the user accepted there) and to one other instance.
 
 For common issues and their solutions, see [security-and-troubleshooting.md](security-and-troubleshooting.md).
 

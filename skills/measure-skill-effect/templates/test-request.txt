@@ -1,0 +1,30 @@
+Use the skill-creator skill for testing only. Its SKILL.md is {SKILL_CREATOR}/SKILL.md; read it, and the files it points to when you need them. This session produces evidence about how a skill behaves and does not change the skill; another session decides every edit.
+
+Decision this test informs: {DECISION}
+
+Paths, all disposable and all under {DIR}:
+- Skill under test: {DIR}/skill (a copy; the skill is named {NAME})
+- Baseline: {BASELINE_LINE}
+- Test cases: {DIR}/evals
+- Workspace: {DIR}/workspace
+- Report: {DIR}/report.md
+- Viewer: {DIR}/review.html
+
+{INSTALLED_LINE}
+
+1. Write 2-3 test cases as case folders in {DIR}/evals, in the format of the "Test cases" section of skill-creator's references/schemas.md. Choose prompts and assertions that bear on the decision above, about the result the skill exists for. An assertion that would pass whether or not the skill works does not inform the decision; leave it out.
+2. Run skill-creator's "Running and evaluating test cases" Steps 1-4 once, into {DIR}/workspace/iteration-1: with_skill against the skill under test, and the baseline above. Start every run as its own subagent with contextMode "none". If subagents cannot be started, stop and say so in the report rather than running a test prompt yourself: you have read the skill, so your own run would not be a with_skill run. Record timing where a subagent result reports it; leave it null otherwise.
+3. In each baseline run, look in its transcript for any use of the version under test: a Skill call or /skill: command naming {NAME}, or a read of a SKILL.md of a skill named {NAME} other than {DIR}/old-skill/SKILL.md. Mark such a run contaminated.
+4. Run skill-creator's Python scripts with uv, never bare python. For scripts/: cd {SKILL_CREATOR} and run PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 uv run --no-project -m scripts.<module> with its arguments. For the viewer: PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 uv run --no-project {SKILL_CREATOR}/eval-viewer/generate_review.py {DIR}/workspace/iteration-1 --skill-name {NAME} --benchmark {DIR}/workspace/iteration-1/benchmark.json --static {DIR}/review.html. Do not start a server or wait for feedback.
+
+skill-creator's own text puts the test cases inside the skill and the workspace beside it, runs test prompts in the main session where there are no subagents, rewrites the skill after feedback, and offers blind comparison, description optimization and packaging. The paths and steps above replace the first two; the rest are outside this session.
+
+Write {DIR}/report.md:
+- The decision and what the runs showed about it, in one line, or that they did not settle it.
+- Per case: with_skill and baseline results side by side; contaminated runs marked.
+- Observations from the transcripts, each with a quote and the file it came from: where the agent departed from the skill, work that produced nothing, helper code that several runs wrote independently, assertions that did not discriminate.
+No change proposals for the skill.
+
+Your final answer: the path of report.md and its one line on the decision.
+
+[[TEST-ONLY]] End once report.md and review.html are written. Edit no file under {DIR}/skill or {DIR}/old-skill, and write nothing outside {DIR}.

@@ -16,7 +16,19 @@ use schema/hook/validator enforcement (see `advanced-mode.md` § Hooks) to make 
 ## What belongs in the instruction set
 
 Before tuning wording, decide whether a statement should be an instruction at
-all. Two families behave differently under pressure:
+all.
+
+First ask whether the skill needs it: without it, would the result the skill
+exists for get worse or fail more often? Ask this of everything the skill
+demands, not only its wording — gates, confirmations, mandated steps, required
+reports, verification steps. Typical candidates for deletion: something the
+model already does unaided (unless it guards a rare but costly miss); a
+confirmation of something the model can settle itself; a verification step
+whose outcome does not change what happens next, or that counts something
+easier than what it is for. Delete only what clearly would not be missed; when
+unsure, keep it.
+
+What stays falls into two families that behave differently under pressure:
 
 - **Directive** — an obligation ("use at most three bullets", "never edit the
   source"). When it collides with the content, the model damages the content to
@@ -157,9 +169,12 @@ the slice left out.
 Every technique here shifts a probability. One clean run is not evidence the
 wording holds.
 
-- Test in a fresh process. Skill and agent definitions are not reliably
-  hot-reloaded, so re-running inside the same session can be measuring the old
-  file.
+- Test in a fresh session. Even where edited skill files are picked up
+  mid-session (Claude Code: `advanced-mode.md` § Model Selection, iteration
+  note), the current conversation still holds the authoring discussion and any
+  copy of the skill it already loaded, and those mask gaps in the written
+  instructions. Some definitions are not reloaded mid-session at all (for
+  example, agents in an `--add-dir` directory).
 - Build a hostile context rather than a clean one: a long conversation
   saturated with the tokens the skill is supposed to ignore, then invoke it with
   the required argument missing.

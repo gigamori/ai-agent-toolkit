@@ -62,6 +62,7 @@ Claude Code プラグインマーケットプレイス経由で配布してい�
 | [inspect-pi-log](skills/inspect-pi-log/) | CC | — | 過去の Pi Coding Agent セッションログを、事前構築した DuckDB ビュー（会話・tool 呼び出し・ファイル変更・セッション系譜/bundle・compaction・in-file branch・セッション集計）に対する SQL で調査。セッション再構成、tool/subagent 呼び出し監査、ファイル変更履歴の追跡、subagent/skill-fork/handoff/fork ツリーの束ね出力を、自己完結クエリスクリプト 1 本で実行 |
 | [xml-wf](skills/xml-wf/) | CC | [docs](docs/skills/xml-wf/) | タスクを単一責務のステップに分解した XML v2 ワークフローを構築・実行・再開。同梱の Python ランナー（`wfrun`）が LLM ではなく決定論的にオーケストレーションする。バッチ実行は `--backend`（harness から自動判定）で選ぶ2つの backend を持つ: run-cc は各ステップを独立した `claude -p` subagent として実行し、run-pi は claude を一切必要とせず pi CLI で実行する（pi では強制できない `schema=` と `on-error="debug"` は起動前に拒否）。run-llm プロトコルは、すべてのステップをホスト側エージェントのネイティブな subagent 機能（Claude Code では Agent ツール、Pi では文書の手順でセットアップする `subagent` 拡張）へ委譲し、そのために `claude` や `pi` のプロセスを起動しない。動くのは Claude Code と Pi だけ。本当に曖昧なフォークに当たったステップは黙って推測せず `DECISION:` 要求を発行する——run は人間の回答待ちで停止するか、`decider="llm"` なら裁定モデルがどちらの backend でも無人で解決する |
 | [officecli-isolate](skills/officecli-isolate/) | CC | [docs](docs/skills/officecli-isolate/) | officecli 公式のドキュメントスキル（`word` / `pptx` / `excel` とその scene layer）を child session で実行し、レイアウトの試行錯誤・スクリーンショット・CLI 出力を呼び出し側の context に一切入れない。入力の形で決まる 3 ケース——markdown / CSV からの新規作成、指示書による部分更新、styles・数式・theme・master を残したまま本文 / データ領域 / slide 範囲を差し替え——がそれぞれ専用の prompt template を持つ。child は呼び出し側が名指しした officecli スキルを 1 本だけ load し（推測はしない）、そのスキルの Delivery Gate を通し、固定ブロック（path・gate 結果・触った stable id・contact sheet の path）だけを返す。呼び出し側は gate コマンド 2 本を再実行するだけで、文書の中身は判定しない。`/officecli-isolate` の明示呼び出し限定で、自動起動しない |
+| [measure-skill-effect](skills/measure-skill-effect/) | Pi | — | スキルを使うと（または新版にすると）比較相手より結果が変わるかを測り、起動時に名指しした 1 つの判断を決める。比較相手は、新しいスキルならスキルなし、改訂したスキルなら旧版: `/skill:measure-skill-effect <skill-dir> [--baseline <git-ref>\|<dir>\|none] <decision>`。`context: fork` のセッションとして動く: 決定論的な `prep.sh` がスキルと比較相手を `tmp/skill-eval/` に写し、子への依頼文 2 本を埋める。テスト担当の子は skill-creator のテストケース実行と採点だけを行い（改稿ループ・description 最適化・パッケージ化はしない）、報告書と静的ビューアを書く。`check.sh` がスキルも写しも編集されていないことを確かめ、2 人目の子が報告書をもとに create-skill の Fix モードを適用する（採点項目の合格率ではなく create-skill 自身の基準で観察を判断する）。skill-creator と create-skill のインストール、`uv`、入れ子の subagent が必要。スキルが書かれたとおりに実 run で動くかの検証とは別物。明示呼び出し限定で、自動起動しない（`disable-model-invocation`） |
 
 ### revert
 
@@ -119,7 +120,8 @@ ai-agent-toolkit/
 │   ├── compact-cc-log/         スキル: 過去/実行中の CC セッションを要約
 │   ├── inspect-pi-log/         スキル: Pi Coding Agent ログ調査用の SQL ビュー群
 │   ├── xml-wf/                 スキル: 決定論的 XML v2 ワークフローランナー (wfrun)
-│   └── officecli-isolate/      スキル: officecli ドキュメントスキルを child session で実行
+│   ├── officecli-isolate/      スキル: officecli ドキュメントスキルを child session で実行
+│   └── measure-skill-effect/   スキル: 比較相手に対するスキルの効果を測る (Pi)
 ├── docs/
 │   ├── skills/                非 runtime のスキル文書 (ユーザガイド・authoring contract)
 │   │   ├── index.md           以下のスキル文書ディレクトリのインデックス
