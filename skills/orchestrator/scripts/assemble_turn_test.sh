@@ -144,12 +144,13 @@ if (process.argv[3] === '--negative-control') {
     const o = args({harness:'cc', description:'Inspect example source', model:'sonnet'});
     assert.deepEqual(o,{description:'Inspect example source',prompt:args({}).task,subagent_type:'general-purpose',model:'sonnet',run_in_background:true});
   });
-  test('Claude Code names the approved agent as subagent_type and general-purpose when none is approved', () => {
+  test('Claude Code names the approved agent as subagent_type and takes no default of its own', () => {
     const cc = {harness:'cc', description:'Inspect example source', model:'sonnet'};
     assert.equal(args({...cc, agent:'reviewer'}).subagent_type, 'reviewer');
     assert.equal(args({...cc, agent:'llm-wiki:wiki-lint'}).subagent_type, 'llm-wiki:wiki-lint');
-    assert.equal(args({...cc, agent:undefined}).subagent_type, 'general-purpose');
-    assert.equal(args({...cc, agent:null}).subagent_type, 'general-purpose');
+    checkRejected(generate({...cc, agent:undefined}), /agent: expected non-empty string/);
+    checkRejected(generate({...cc, agent:null}), /agent: expected non-empty string/);
+    assert.equal(args({...cc, agent:'orchestrator-turn'}).subagent_type, 'orchestrator-turn');
     assert.deepEqual(Object.keys(args({...cc, agent:'reviewer'})).sort(), ['description','model','prompt','run_in_background','subagent_type']);
   });
   test('a decision-rerun gives the previous attempt record by path: Pi in handoff, Claude Code as its own paragraph', () => {

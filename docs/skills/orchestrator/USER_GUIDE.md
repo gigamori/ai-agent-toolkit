@@ -14,7 +14,8 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
 - Takes one document holding a todolist + related context.
 - Each turn has one responsibility: it picks a **mode** (and optionally a
   **role**), assembles a prompt carrying that mode's NEVER/DO rules, and runs
-  as **one isolated subagent turn** — `general-purpose` unless the step names
+  as **one isolated subagent turn** — as the run's default agent (`general-purpose`
+  on Pi, the bundled `orchestrator-turn` on Claude Code) unless the step names
   another agent (see "Choosing the agent for a step"). A step is split when its
   mode, role, model, agent, authority, or deliverable changes; multiple files or tool
   calls alone do not split it. One mode — and at most one role — per turn; they
@@ -111,9 +112,13 @@ that. A child may still load other skills. On Pi the check reads the host's
 `delegation_contract` answer (its `scope`); if that call fails or its `scope`
 cannot be read, the run stops and is handed to you, and a Pi session with no
 such tool stops `blocked`, naming it. Claude Code has no such tool, so the
-check does nothing there; it is not needed, because a Claude Code subagent
-cannot invoke a skill. A session that has `ORCHESTRATOR_DEPTH` set also stops
-at once.
+check does nothing there. What stops the skill inside a Claude Code child is
+that the child has no `Agent` tool: the agent every turn runs as withholds it,
+and a session without `Agent` stops `blocked` before it delegates anything. A
+Claude Code child can still start a subagent through a skill that forks one
+(`context: fork`); that path is not closed, and "Choosing the agent for a step"
+records it as an accepted risk. A session that has `ORCHESTRATOR_DEPTH` set also
+stops at once.
 
 ## Invoking it — flags
 
@@ -236,7 +241,7 @@ row is always the **close** (see "How a run ends"). The columns are:
 | `#` | The turn key. |
 | `Step` | The item number and the first line of the item. |
 | `Mode / Role` | The turn's mode and role (`—` when none). |
-| `Agent` | The agent the plan records for the turn and where it came from: `NAME (runtime) [scope]` for a named agent, `general-purpose (skill)` for the default. `— not found` or `— cannot write deliverable` follows when the agent's record says so. |
+| `Agent` | The agent the plan records for the turn and where it came from: `NAME (runtime) [scope]` for a named agent, `general-purpose (skill)` for the default on Pi and `orchestrator-turn (skill)` on Claude Code. `— not found`, `— cannot write deliverable` or, on Claude Code, `— can delegate` follows when the agent's record says so. |
 | `Effort` | The effort and where it came from. |
 | `Model` | The resolved model and granularity, with the request's original wording, source and scope. |
 | `Thinking` | The thinking state, value, source and wording. |
@@ -397,21 +402,23 @@ that run stops `needs-human` before starting and shows you the resolution.
 
 ### Choosing the agent for a step
 
-By default a turn's child runs as `general-purpose`. To run a step's turn as
-another agent, write `(agent: NAME)` on the step's first physical line, next to
+By default a turn's child runs as the run's default agent: `general-purpose` on
+Pi, the bundled `orchestrator-turn` on Claude Code (see "Claude Code: the
+default agent" below). To run a step's turn as another agent, write `(agent: NAME)` on the step's first physical line, next to
 the other metadata, or name the agent in the launch prompt, for the whole run or
 for a step. An empty or repeated `(agent: …)` blocks the run before approval, and
 steps that need different agents are separate steps. The agent is chosen apart
 from the model and the thinking.
 
 - **Priority.** An agent the launch prompt names, then an `(agent: NAME)` in the
-  input document you designated, then `general-purpose`. No host publishes a
-  setting that selects a child's agent, so that step is absent and is not looked
+  input document you designated, then the run's default agent. No host publishes
+  a setting that selects a child's agent, so that step is absent and is not looked
   for. There is no `--agent` flag.
-- **Checked before approval.** For every agent other than `general-purpose` that
-  a turn names, the skill checks that it exists and records its definition before
-  the plan is shown (under `--auto`, before anything is delegated), once per
-  agent and scope.
+- **Checked before approval.** For the run's default agent where it is not
+  `general-purpose` (every Claude Code run) and for every other agent a turn
+  names, the skill checks that it exists and records its definition before the
+  plan is shown (under `--auto`, before anything is delegated), once per agent
+  and scope.
   - On Pi it asks the host's `delegation_contract` `resolve` for the agent with
     `agentScope: both`. A project agent is used only where the host judges the
     workspace trusted; otherwise the host falls back to the user agent, and the
@@ -428,11 +435,13 @@ from the model and the thinking.
   `disallowedTools` and declared `model:`, plus warnings: tools unknown, no write
   tool or shell, a declared model that is not the turn's resolved one. On Claude
   Code only the tools are known.
-- **What stops approval.** An agent that is not found, and an agent whose known
-  tools hold no write tool and no shell (it cannot write the turn's deliverable).
-  The plan is shown with the reason and offers no approval; answer with another
-  agent or the default, and the changed plan is written into a new run directory
-  and shown again. `dispatch-check` refuses those turns too. An agent whose tools
+- **What stops approval.** An agent that is not found, an agent whose known
+  tools hold no write tool and no shell (it cannot write the turn's deliverable),
+  and, on Claude Code, an agent whose record does not show `Agent` withheld (it
+  can start a subagent; the built-in `general-purpose` is one). The plan is shown
+  with the reason and offers no approval; answer with another agent or the
+  default, and the changed plan is written into a new run directory and shown
+  again. `dispatch-check` refuses those turns too. An agent whose tools
   are unknown, or whose declared model differs from the resolved one, is a
   warning for you to weigh and does not stop approval.
 - **The model stays the plan's.** The call carries the model the plan approved,
@@ -440,12 +449,32 @@ from the model and the thinking.
   is shown so a mismatch is visible, not so it is applied.
 - **Under `--auto`.** No table is shown, so the skill runs `plan-table --auto`
   itself; the helper exits 1 when an agent is not found, cannot write the
-  deliverable, or declares a model that is not the turn's, and the run then stops
-  before any delegation, as `needs-human`.
-- **Inserted turns.** A recovery `debug` turn and a decision turn run as
-  `general-purpose`, whatever agent the turn they follow ran as. A re-execute
+  deliverable, can start a subagent on Claude Code, or declares a model that is
+  not the turn's, and the run then stops before any delegation, as `needs-human`.
+- **Inserted turns.** A recovery `debug` turn and a decision turn run as the
+  run's default agent, whatever agent the turn they follow ran as. A re-execute
   turn and a decision re-run carry the agent and scope of the turn they run
-  again. The restart judge keeps its own template.
+  again. The restart judge keeps its own template and runs as the run's default
+  agent; no code checks the judge's agent.
+- **Claude Code: the default agent.** The skill bundles
+  `subagents/orchestrator-turn.md`, which inherits every tool a subagent gets
+  except `Agent`, so a turn cannot start a subagent through the `Agent` tool. The
+  run records it as `default_agent` in its contract record. It is in the agent
+  listing only after you link it into your user agents directory and start a new
+  Claude Code process (definitions are not reloaded in a running one):
+  `ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-turn.md" "$HOME/.claude/agents/orchestrator-turn.md"`.
+  Without it the plan cannot be approved, and the skill tells you so. A step that
+  names another agent on Claude Code needs a definition that withholds `Agent`
+  (`disallowedTools: Agent`, or a `tools:` list without `Agent`); the built-in
+  `general-purpose` cannot be named there.
+- **Claude Code: what is not closed.** The Skill tool stays available to a turn
+  on purpose, so a turn can call a skill whose frontmatter has `context: fork`;
+  that starts a subagent which is `general-purpose` unless the skill names an
+  agent, and it holds `Agent`. This is an accepted risk, not measured. A turn's
+  `claude -p` from a shell, `SendMessage` and an MCP tool that starts an agent
+  are not covered either. Whether the agent listing shows the default agent's
+  `disallowedTools` as an exclusion has not been measured: if it does not, the
+  default agent is refused and no run starts.
 - **Restricted metadata.** `(agent: …)` is treated like `(model: …)`, `(thinking:
   …)` and `(pj: …)`: a model-written decision tail can carry it only on an item
   copied unchanged, and in an earlier run's deliverable used as a follow-up
@@ -1268,12 +1297,15 @@ directory holds:
 
   A `dispatch_plan` may also carry `agent` and, on Pi, `agent_scope`, and a
   `delegation` may carry `agent`: the agent the call is approved to name and the
-  one it actually named. Absent means `general-purpose`, and a recorded run
-  without them reads that way. `dispatch-check` refuses a saved call whose agent
+  one it actually named. Absent means the run's default agent (`general-purpose`
+  unless the contract record carries `default_agent`, as a Claude Code run's does),
+  and a recorded run without them reads that way. `dispatch-check` refuses a saved call whose agent
   (Pi: `agent` and `agentScope`; Claude Code: `subagent_type`) differs from the
   plan's, a Pi call carrying an `agentScope` the plan did not approve, a turn
-  whose approved agent (other than `general-purpose`) has no usable `agent`
-  record or whose record says not found or cannot write the deliverable, and an
+  whose approved agent (other than `general-purpose`, the run's default included
+  when it is another) has no usable `agent`
+  record or whose record says not found or cannot write the deliverable (for a
+  Claude Code call, also one whose record does not show `Agent` withheld), and an
   inserted turn whose agent breaks the rule in "Choosing the agent for a step".
   `validate` and `audit` check the same, and the values of every `agent`
   record.

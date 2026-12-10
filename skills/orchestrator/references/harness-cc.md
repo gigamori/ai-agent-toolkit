@@ -8,7 +8,11 @@ primitives `SKILL.md`'s `## Execution` refers to — **P1 delegation** and
 
 The only pre-delegation question is whether the native route exists: the
 `Agent` tool is listed in this session. If it is
-not, the run is `blocked` before delegating, naming that absence. A follow-up
+not, the run is `blocked` before delegating, naming that absence. This is also
+what stops this skill inside a Claude Code child that was withheld `Agent`
+(Residual risks): the session has no `Agent` tool, so it delegates nothing and
+writes no run directory; a task given to that child other than running this
+skill goes on without it. A follow-up
 run (`SKILL.md`, Follow-up runs) checks this again for itself. No
 permission state is read: Claude Code publishes none, and none is needed.
 Claude Code publishes no environment child-agent model setting either, so the
@@ -23,7 +27,10 @@ parent's. A `Read` deny rule refuses the child's read; a PreToolUse hook
 refuses the child's Bash call and its payload names the child (`agent_id`,
 `agent_type`). This was shown for `general-purpose` only; a named agent's own
 definition can widen its child (see Agent selection) and the claim is not
-extended to it. Not verified: other rule shapes and
+extended to it. That includes the default delegate, `orchestrator-turn`: its
+file carries `name`, `description` and `disallowedTools` and none of the keys
+that widen a child, but that is a reading of the file, not a measurement
+(UNVERIFIED). Not verified: other rule shapes and
 hook events, permission modes, user/managed/plugin layers, MCP tools in the
 child, other versions or models. Do not extend the claim past those.
 
@@ -33,16 +40,25 @@ another shape.
 
 ## Agent selection (before approval)
 
-The call's `subagent_type` is the turn's approved agent: `general-purpose`
-unless a step or the launch prompt names another (Delegation contract §2.2).
+The call's `subagent_type` is the turn's approved agent: the run's default
+agent unless a step or the launch prompt names another (Delegation contract
+§2.2). On Claude Code the default is `orchestrator-turn`, the agent this skill
+bundles (`subagents/orchestrator-turn.md`): it inherits every tool except
+`Agent`, so a turn cannot delegate again. The run records it as `default_agent`
+in its contract record, `{"record":"contract","version":"mo-delegation-v2","default_agent":"orchestrator-turn"}`;
+every launch that names no agent runs as it: a planned turn whose
+`dispatch_plan` names none, the close, the inserted `recovery-debug` and
+`decision-turn` turns, and the restart judge. The generator's `agent` input is
+that name, never omitted on this harness.
 Claude Code has no resolver and no scopes: nothing is called to find an agent,
 and no `agent_scope` is recorded (a `dispatch_plan` that records one is
 refused). The call's `model` is always the approved model, and Claude Code
 applies it over the agent's own frontmatter `model:`, so a declared model is
 always overridden.
 
-A turn that names another agent gets its `agent` record (Delegation contract
-§5) from the agent listing in this session's system messages: the lines
+The default agent and any other agent a turn names get an `agent` record
+(Delegation contract §5) from the agent listing in this session's system
+messages: the lines
 `- <type>: <description> (Tools: <tools>)` that the `Agent` tool's description
 points to (that description holds no list). You read it; never scan agent
 files, settings or plugins for it. Write the record, once per agent, before the
@@ -61,6 +77,28 @@ plan is presented:
 - No such listing in your context → `blocked` before approval, naming the
   missing listing. Never answer from memory of agent names.
 
+An agent that can start a subagent is not approved, as one that cannot write
+the deliverable is not (Delegation contract §2.2). Its record shows `Agent`
+withheld when `disallowedTools` holds `Agent` as a whole-tool entry, or when
+`tools` is a list holding none of `Agent`, `Task` and `*`. `Agent(type)` in
+`disallowedTools` withholds a type only, `Task` is read as a grant, and
+`tools-unknown` shows nothing. The built-in `general-purpose` (`(Tools: *)`)
+therefore shows no exclusion: the table marks the turn `— can delegate`,
+`dispatch-check` refuses it, and `--auto` stops the run. A step that needs such
+an agent needs a definition that withholds `Agent`, which the user provides.
+
+Installing the default agent: it is in the listing only after the user links
+its file into the user agents directory and starts a new Claude Code process
+(agent definitions are not reloaded in a running one):
+
+```
+ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-turn.md" "$HOME/.claude/agents/orchestrator-turn.md"
+```
+
+Without the link the listing has no `orchestrator-turn` line, its record is
+`not-found`, and the plan cannot be approved: say that the agent is not
+installed and give this command. Never fall back to `general-purpose`.
+
 Accepted limitations of this facet, not open work, not to be designed around:
 
 1. The types and their tools are read from the system-message listing, not
@@ -71,6 +109,10 @@ Accepted limitations of this facet, not open work, not to be designed around:
    show them and the approval does not cover them; do not read agent files to
    find them. A consequence of the same source: no declared model is visible,
    so the table never warns of a declared-model mismatch here.
+3. How the listing shows a custom agent's `disallowedTools` has not been
+   measured. If it prints `(Tools: …)` without the exclusion, the default
+   agent's record reads as every tool inherited, the check refuses it, and no
+   run starts until the listing is read again (UNVERIFIED).
 
 ## Thinking realization (before approval)
 
@@ -89,7 +131,7 @@ such a suffix is a model request only.
 - One turn = one subagent call, run in the background. The
   call's `subagent_type` is the turn's approved agent, as the generator
   outputs it (Agent selection); `dispatch-check` compares it with the turn's
-  `dispatch_plan.agent` (absent means `general-purpose`) and refuses a
+  `dispatch_plan.agent` (absent means the run's default agent) and refuses a
   difference. The call has no
   `agentScope`, so a `dispatch_plan` that records one is refused. Generate
   its complete argument object using `references/turn-assembly.md`, save it,
@@ -328,7 +370,8 @@ On `TIMEOUT`, on `STALL`, or on a reply whose last line is not a well-formed
    record=<record>, timeout=<seconds>, description=<d>)`; anything else (a
    refusal, exit 1; exit 64 or 70) is `needs-human`. The timeout counts from
    `issue`, so delegate the judge in the very next message: a
-   `general-purpose` Agent call in the background, with the model the `ultra`
+   Agent call in the background whose `subagent_type` is the run's default
+   agent (no code checks the judge's agent), with the model the `ultra`
    policy class resolves to under the delegation contract's source priority
    (the profile row is the default), the printed description
    verbatim, and only this message: `Read <prompt> and execute its
@@ -413,16 +456,24 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
 - A stop that cuts a running call, or a turn that started background work,
   stays `UNCONFIRMED`, so expect a deadline stop here to end at `needs-human`
   more often than in a re-run.
-- A Claude Code subagent cannot invoke a skill (stated by the user,
-  2026-12-02), so this skill does not start inside one; that, not `SKILL.md`
-  Step -1's child check, is what holds the line here, since the check finds no
-  `delegation_contract` tool and continues. A custom agent whose definition
-  preloads this skill through its `skills:` field is outside that statement and
-  is not guarded.
-- A Claude Code subagent cannot start a subagent of its own either (stated by
-  the user, 2026-12-02), so a turn cannot delegate again. Claude Code publishes
-  no child mark and its `Agent` call carries no per-call recursion flag; that
-  structural limit, not anything in this skill, is what stops recursion here.
+- A Claude Code subagent can invoke skills through the Skill tool, so this
+  skill can be started inside a child; `SKILL.md` Step -1's child check finds
+  no `delegation_contract` tool and continues. Claude Code publishes no child
+  mark and its `Agent` call carries no per-call recursion flag. What stops the
+  run there is the missing `Agent` tool (Route availability), which the default
+  agent and every approved agent lack. That is read from the code and this
+  file; no live child was made to start the skill (UNVERIFIED). A child that
+  starts this skill through a skill preloaded by its own definition is stopped
+  the same way, as it has no `Agent`.
+- A Claude Code subagent can start a subagent through `Agent` unless its agent
+  definition withholds it. Withholding `Agent` from the default and from every
+  approved agent is what stops delegating again here. Not stopped, and accepted
+  (the user's ruling of 2026-12-11; not measured): a child that calls a skill
+  with `context: fork`, whose subagent is `general-purpose` unless the skill
+  names an agent and so holds `Agent` and `Skill`; the Skill tool stays
+  available to the child on purpose. Not covered either: `claude -p` from Bash,
+  `SendMessage` and an MCP tool that starts an agent.
+- The restart judge's agent is named in prose only; no code checks it.
 - A child record's last reply is the last text block of the last message id in
   the transcript that has text, which is what the `Agent` tool returns when one
   message carries several (reported by the Pi Studio E2E on 25 transcripts whose last

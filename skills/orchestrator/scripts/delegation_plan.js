@@ -112,7 +112,7 @@ const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model
 const NO_VALUE = "\u2014";
 
 const FIELD_SETS = {
-  contract: { required: ["record", "version"], optional: [] },
+  contract: { required: ["record", "version"], optional: ["default_agent"] },
   plan: {
     required: ["record", "id", "replaces", "after_turn", "approval_ref", "contingency_policy_ref"],
     optional: ["digest"],
@@ -241,7 +241,7 @@ function closeRequestProblems(request) {
   probe.checkDispatchPlan(request.dispatch_plan, "close");
   if (isObject(request.dispatch_plan)) {
     probe.check(request.dispatch_plan.route === NATIVE_ROUTE_CURRENT, "close", `a close goes through ${NATIVE_ROUTE_CURRENT}`);
-    probe.check(!("agent" in request.dispatch_plan) && !("agent_scope" in request.dispatch_plan), "close", `a close runs as ${DEFAULT_AGENT} with no agent scope`);
+    probe.check(!("agent" in request.dispatch_plan) && !("agent_scope" in request.dispatch_plan), "close", "a close names no agent and no agent scope: it runs as the run default agent");
     probe.checkThinkingBinding(request.selection, request.dispatch_plan.args, "close", "dispatch_plan.args");
   }
   probe.check(Number.isInteger(request.deadline) && request.deadline > 0 && request.deadline <= PI_MAX_TIMEOUT_SECONDS, "close",
@@ -519,6 +519,28 @@ function lastAgentRecord(policy, name, scope) {
   return found;
 }
 
+// The agent a run's turns name when their dispatch_plan names none: the
+// contract record's default_agent, else the host's built-in default.
+function recordedDefaultAgent(ledger) {
+  const first = ledger?.records?.[0]?.entry;
+  if (!isObject(first) || first.record !== "contract") return undefined;
+  return isText(first.default_agent) ? first.default_agent : undefined;
+}
+
+// Why an agent can start a subagent of its own on Claude Code, or null when
+// its record shows the Agent tool withheld. Only a whole-tool exclusion of
+// Agent counts; Task, the older name, counts as a grant, never as a denial.
+function agentDelegationProblem(record) {
+  if (record === undefined) return "it has no agent record excluding Agent";
+  if (record.state === "not-found") return null;
+  if (record.state === "tools-unknown") return "its tools are unknown, so the exclusion of Agent cannot be shown";
+  const bare = (entry) => entry.replace(/\(.*$/s, "").trim().toLowerCase();
+  const denied = new Set((record.disallowedTools ?? []).filter((entry) => !entry.includes("(")).map(bare));
+  if (denied.has("agent")) return null;
+  if (record.tools === null) return "its record shows every tool inherited and no exclusion of Agent";
+  return record.tools.some((entry) => ["*", "agent", "task"].includes(bare(entry))) ? "its tools include Agent" : null;
+}
+
 function agentCannotWrite(record) {
   if (record.state !== "found") return false;
   const bare = (entry) => entry.replace(/\(.*$/s, "").trim().toLowerCase();
@@ -767,6 +789,17 @@ class Checker {
     this.evidence = evidence;
     this.violations = [];
     this.checks = 0;
+    this.ccCall = false;
+  }
+
+  get runDefault() {
+    return recordedDefaultAgent(this.ledger) ?? DEFAULT_AGENT;
+  }
+
+  // Claude Code is known from the call's shape (dispatch-check) or from the
+  // default_agent only a Claude Code run records.
+  get onClaudeCode() {
+    return this.ccCall || recordedDefaultAgent(this.ledger) !== undefined;
   }
 
   violation(where, message) {
@@ -885,7 +918,7 @@ class Checker {
     this.check(typeof entry.key === "string" && PLANNED_KEY.test(entry.key), where, "a close turn's key is a number");
     const plan = entry.dispatch_plan;
     this.check(isObject(plan) && NATIVE_ROUTES.includes(plan.route), where, "a close turn goes through a native route");
-    this.check(isObject(plan) && !("agent" in plan) && !("agent_scope" in plan), where, `a close turn runs as ${DEFAULT_AGENT} with no agent scope`);
+    this.check(isObject(plan) && !("agent" in plan) && !("agent_scope" in plan), where, "a close turn names no agent and no agent scope: it runs as the run default agent");
     const expected = closeInputs(earlier);
     this.check(sameJson(entry.inputs, expected), where, `a close turn's inputs are the planned turns before it that no amendment superseded (want ${JSON.stringify(expected)})`);
   }
@@ -953,11 +986,14 @@ class Checker {
   checkApprovedAgent(plan, where) {
     if (!isObject(plan) || !this.evidence.policy) return;
     if (plan.agent !== undefined && !isText(plan.agent)) return;
-    const name = plan.agent ?? DEFAULT_AGENT;
+    const name = plan.agent ?? this.runDefault;
     const scope = plan.agent_scope ?? null;
     const record = lastAgentRecord(this.evidence.policy, name, scope);
     if (record === undefined) {
       this.check(name === DEFAULT_AGENT, where, `agent ${name} has no agent record in the policy evidence (scope ${scope ?? "omitted"})`);
+      if (name === DEFAULT_AGENT && this.onClaudeCode) {
+        this.violation(where, `agent ${name} can start a subagent on Claude Code (${agentDelegationProblem(record)}): a plan using it cannot be approved or dispatched`);
+      }
       return;
     }
     const problems = agentRecordProblems(record);
@@ -967,6 +1003,10 @@ class Checker {
     }
     this.check(record.state !== "not-found", where, `agent ${name} was not found (scope ${scope ?? "omitted"}): a plan using it cannot be approved or dispatched`);
     this.check(!agentCannotWrite(record), where, `agent ${name} cannot write the turn's deliverable: its tools hold no write tool or shell`);
+    if (this.onClaudeCode) {
+      const reason = agentDelegationProblem(record);
+      this.check(reason === null, where, `agent ${name} can start a subagent on Claude Code (${reason}): a plan using it cannot be approved or dispatched`);
+    }
   }
 
   agents() {
@@ -985,7 +1025,7 @@ class Checker {
   }
 
   insertedAgents(only) {
-    const agentOf = (turn) => ({ name: turn.dispatch_plan.agent ?? DEFAULT_AGENT, scope: turn.dispatch_plan.agent_scope ?? null });
+    const agentOf = (turn) => ({ name: turn.dispatch_plan.agent ?? this.runDefault, scope: turn.dispatch_plan.agent_scope ?? null });
     const show = ({ name, scope }) => `${name}${scope === null ? "" : ` [${scope}]`}`;
     for (const { line, entry } of this.ledger.turns) {
       if (only !== undefined && entry.key !== only) continue;
@@ -993,7 +1033,7 @@ class Checker {
       const where = `line ${line} (turn ${entry.key})`;
       const own = agentOf(entry);
       if (entry.kind === "recovery-debug" || entry.kind === "decision-turn") {
-        this.check(own.name === DEFAULT_AGENT, where, `an inserted ${entry.kind} turn names ${DEFAULT_AGENT} (got ${show(own)})`);
+        this.check(own.name === this.runDefault, where, `an inserted ${entry.kind} turn names ${this.runDefault} (got ${show(own)})`);
         continue;
       }
       const originOf = originKey(entry.key);
@@ -1018,6 +1058,9 @@ class Checker {
         continue;
       }
       this.fieldSet(entry, where);
+      if (entry.record === "contract" && "default_agent" in entry && !isText(entry.default_agent)) {
+        this.violation(where, "contract.default_agent must be an agent name");
+      }
       if (entry.record === "turn") {
         if (typeof entry.key !== "string" || !TURN_KEY.test(entry.key)) {
           this.violation(where, `turn key shape: ${entry.key}`);
@@ -1242,7 +1285,7 @@ class Checker {
           this.check(entry.role === old.role, where, "rebind keeps role");
           this.check(entry.step === old.step, where, "rebind keeps the step's own work text");
           this.check(sameJson(entry.budget_refs, old.budget_refs), where, "rebind keeps budget_refs from the origin turn");
-          this.check((entry.dispatch_plan?.agent ?? DEFAULT_AGENT) === (old.dispatch_plan?.agent ?? DEFAULT_AGENT)
+          this.check((entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)
             && (entry.dispatch_plan?.agent_scope ?? null) === (old.dispatch_plan?.agent_scope ?? null), where, "rebind keeps the agent and agent scope");
           this.check(entry.plan !== old.plan, where, "a rebind's turn belongs to the new plan");
           this.check(entry.parent === this.mappedParent(old, entry), where, "rebind keeps the loop parent (mapped within the replacement tail)");
@@ -1538,8 +1581,8 @@ class Checker {
       if (!turn || turn.record !== "turn" || isParentTurn(turn)) continue;
       const where = `line ${line} (delegation ${entry.id})`;
       this.checkThinkingBinding(turn.selection, entry.actual_selection_args, where, "actual_selection_args");
-      const approvedAgent = turn.dispatch_plan?.agent ?? DEFAULT_AGENT;
-      const actualAgent = entry.agent ?? DEFAULT_AGENT;
+      const approvedAgent = turn.dispatch_plan?.agent ?? this.runDefault;
+      const actualAgent = entry.agent ?? this.runDefault;
       this.check(actualAgent === approvedAgent, where, `delegation agent differs from the approved dispatch_plan agent (${actualAgent} vs ${approvedAgent})`);
       this.reportContradictionDelegation(entry, turn, attemptsByDelegation.get(entry.id), where);
     }
@@ -1937,7 +1980,8 @@ function opDispatchCheck(args) {
     const planned = plannedHostRef(turnEntry);
     if (planned !== undefined) checker.check(call.args.resolution_ref === planned, where, "dispatch resolution_ref differs from the planned one");
   }
-  const approvedAgent = plan.agent === undefined ? DEFAULT_AGENT : plan.agent;
+  checker.ccCall = call.harness === "cc";
+  const approvedAgent = plan.agent === undefined ? checker.runDefault : plan.agent;
   checker.check(call.agent === approvedAgent, where, `dispatch agent differs from the approved one (${call.agent} vs ${approvedAgent})`);
   if (call.harness === "pi") {
     checker.check(call.agentScope === plan.agent_scope, where,
@@ -2288,14 +2332,16 @@ function opPlanTable(args) {
       for (const problem of agentRecordProblems(entry)) refuse(`policy.jsonl line ${line} (agent ${entry.key}): ${problem}`);
     }
   }
+  const onClaudeCode = recordedDefaultAgent(ledger) !== undefined;
   const agentInfo = new Map(turns.concat([close]).filter((turn) => !isParentTurn(turn)).map((turn) => {
-    const name = turn.dispatch_plan.agent ?? DEFAULT_AGENT;
+    const name = turn.dispatch_plan.agent ?? recordedDefaultAgent(ledger) ?? DEFAULT_AGENT;
     const scope = turn.dispatch_plan.agent_scope ?? null;
     const record = policy === null ? undefined : lastAgentRecord(policy, name, scope);
     if (record === undefined && name !== DEFAULT_AGENT) {
       refuse(`turn ${turn.key} names agent ${name} (scope ${scope ?? "omitted"}) but policy.jsonl has no agent record for it`);
     }
-    return [turn.key, { name, scope, explicit: turn.dispatch_plan.agent !== undefined, record }];
+    const delegation = onClaudeCode && record?.state !== "not-found" ? agentDelegationProblem(record) : null;
+    return [turn.key, { name, scope, explicit: turn.dispatch_plan.agent !== undefined, record, delegation }];
   }));
 
   const prose = proseLines(text);
@@ -2357,8 +2403,9 @@ function opPlanTable(args) {
     const status = info.record === undefined ? ""
       : info.record.state === "not-found" ? ` ${NO_VALUE} not found`
         : agentCannotWrite(info.record) ? ` ${NO_VALUE} cannot write deliverable` : "";
-    const agent = `${info.name} (${info.explicit ? "runtime" : "skill"})${scope}${status}`;
-    if (status !== "") autoStops.push(`turn ${turn.key} Agent: ${agent}`);
+    const delegates = status === "" && info.delegation !== null ? ` ${NO_VALUE} can delegate` : "";
+    const agent = `${info.name} (${info.explicit ? "runtime" : "skill"})${scope}${status}${delegates}`;
+    if (status !== "" || delegates !== "") autoStops.push(`turn ${turn.key} Agent: ${agent}`);
     const model = selection.resolved_model === null
       ? `${NO_VALUE} [effort-bound: ${turn.dispatch_plan.args?.effort ?? turn.effort ?? NO_VALUE}]`
       : `${selection.resolved_model} [${selection.granularity}]`;
@@ -2448,6 +2495,10 @@ function opPlanTable(args) {
     if (record.model !== null) parts.push(`declared model ${record.model.join(", ")}`);
     if (agentCannotWrite(record)) {
       parts.push("WARNING no write tool or shell, so it cannot write the deliverable and this plan cannot be approved");
+    }
+    if (onClaudeCode) {
+      const reason = agentDelegationProblem(record);
+      if (reason !== null) parts.push(`WARNING can start a subagent on Claude Code (${reason}), so this plan cannot be approved`);
     }
     for (const turn of using) {
       const note = declaredModelNote(record, turn);

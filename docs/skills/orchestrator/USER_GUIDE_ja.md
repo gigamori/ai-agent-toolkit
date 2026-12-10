@@ -5,7 +5,7 @@
 ## 何をするか
 
 - todolist + 関連 context を含む1つのドキュメントを受け取る。
-- 各ターンは1つの責務だけを担う。**mode**（任意で **role**）を選び、その mode の NEVER/DO ルールを載せたプロンプトを組み立て、**1つの隔離 subagent ターン**として実行する — ステップが別の agent を名指ししない限り `general-purpose`（「ステップの agent を選ぶ」を参照）。ステップは mode、role、model、agent、authority、deliverable が変わる箇所で分割する。複数ファイルや複数ツール呼び出しだけでは分割しない。1ターンにつき 1 mode（role は最大1つ）、混在なし。
+- 各ターンは1つの責務だけを担う。**mode**（任意で **role**）を選び、その mode の NEVER/DO ルールを載せたプロンプトを組み立て、**1つの隔離 subagent ターン**として実行する — ステップが別の agent を名指ししない限り run の既定 agent（Pi では `general-purpose`、Claude Code では同梱の `orchestrator-turn`。「ステップの agent を選ぶ」を参照）。ステップは mode、role、model、agent、authority、deliverable が変わる箇所で分割する。複数ファイルや複数ツール呼び出しだけでは分割しない。1ターンにつき 1 mode（role は最大1つ）、混在なし。
 - 実行されるのは **autonomous** mode のみ。interactive mode は実行せず、ネイティブ実行の提案として提示する。その項目は plan に `not run` の行として残る。
 - 各ターンは deliverable ファイルを書き、後続ターンは先行ファイルをパスで受け取る。
 - ステップは `(agent: NAME)` で、そのターンを走らせる agent を名指しできる。plan を示す前に、スキルがその agent の存在を確かめてツールを記録し、plan の表がそれを示す。見つからない agent や、deliverable を書くツールを持たない agent は承認できない（「ステップの agent を選ぶ」を参照）。
@@ -36,7 +36,7 @@ path/to/plan.md に orchestrator を使って
 
 **headless で起動する場合の前提が 1 つある**（`claude -p`、ラッパースクリプト、入れ子 run）。ゲートの前に、スキルはどのハーネス上に居るかを判定する小さなシェルコマンドを 1 回実行する。Claude Code ではこのコマンドに許可が要り、対話セッションならその場で承認できるが、**headless は尋ねる相手が居ないため拒否され、run はそこで止まる**。その run が読む設定でこの 1 コマンドを許可するか、`--allowedTools` で渡すこと。正確な文字列は `references/harness-cc.md` にある。ただし、これで足りるとは限らない: ターン watchdog の起動コマンド（`exec bash …/watchdog.sh …`）は、完全一致の allow rule があっても `--permission-mode default` と `acceptEdits` で拒否され（Claude Code 2.1.318、2026-11-06、各 1 回）、`--permission-prompts none` でも拒否された（2.1.286、2026-10-02、1 回）。その run は最初のターンで `blocked` になる。`--permission-mode auto` では実行され、run は完走した（headless と対話で各 1 回）。Claude Code では再投入ゲートのスクリプトも `node` で動き、`node` が無ければ中断したターンは再実行されない。通常の対話実行では何もしなくてよい。
 
-**子セッションの中では動かない。** Step 0 の前に、スキルは自分が、別のセッションから委譲された子セッションとして動いていないかも確かめる。子であれば、そこでは動けないと報告して止まる。子に渡された他のタスクは続き、子にこのスキルの実行を求めるタスクがあっても結果は変わらない。子が他のスキルを読むことは妨げない。Pi では、ホストの `delegation_contract` の答え（その `scope`）でこれを確かめる。その呼出しが失敗するか `scope` が読めなければ、run は止まってあなたに引き渡され、このツールが無い Pi セッションは、それを名指しして `blocked` で止まる。Claude Code にはこのツールが無く、そちらでは確認は何もしない。Claude Code の subagent はスキルを起動できないので、確認は要らない。`ORCHESTRATOR_DEPTH` が設定されたセッションも、その場で止まる。
+**子セッションの中では動かない。** Step 0 の前に、スキルは自分が、別のセッションから委譲された子セッションとして動いていないかも確かめる。子であれば、そこでは動けないと報告して止まる。子に渡された他のタスクは続き、子にこのスキルの実行を求めるタスクがあっても結果は変わらない。子が他のスキルを読むことは妨げない。Pi では、ホストの `delegation_contract` の答え（その `scope`）でこれを確かめる。その呼出しが失敗するか `scope` が読めなければ、run は止まってあなたに引き渡され、このツールが無い Pi セッションは、それを名指しして `blocked` で止まる。Claude Code にはこのツールが無く、そちらでは確認は何もしない。Claude Code の子の中でスキルを止めるのは、その子に `Agent` ツールが無いことである: 全ターンが動く agent がそれを外しており、`Agent` の無いセッションは何も委譲する前に `blocked` で止まる。Claude Code の子は、fork するスキル（`context: fork`）を通せば subagent を起動できる。その経路は塞がれておらず、「ステップの agent を選ぶ」が受け入れたリスクとして記す。`ORCHESTRATOR_DEPTH` が設定されたセッションも、その場で止まる。
 
 ## 起動 — フラグ
 
@@ -121,7 +121,7 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 | `#` | ターンの key。 |
 | `Step` | 項目番号と、項目の最初の行。 |
 | `Mode / Role` | ターンの mode と role（無いときは `—`）。 |
-| `Agent` | plan がそのターンに記録している agent とその出所: 名指しした agent は `NAME (runtime) [scope]`、既定は `general-purpose (skill)`。agent の記録がそう示すときは、続けて `— not found` または `— cannot write deliverable` が付く。 |
+| `Agent` | plan がそのターンに記録している agent とその出所: 名指しした agent は `NAME (runtime) [scope]`、既定は Pi では `general-purpose (skill)`、Claude Code では `orchestrator-turn (skill)`。agent の記録がそう示すときは、続けて `— not found`、`— cannot write deliverable`、または Claude Code では `— can delegate` が付く。 |
 | `Effort` | effort とその出所。 |
 | `Model` | 解決した model と粒度、要求の元の文言・ source・適用範囲。 |
 | `Thinking` | thinking の状態・値・ source・文言。 |
@@ -191,17 +191,19 @@ model 要求は、`--model` の値でも自由文でも、末尾に thinking を
 
 ### ステップの agent を選ぶ
 
-既定ではターンの子は `general-purpose` として動く。あるステップのターンを別の agent で走らせるには、ステップの最初の物理行に他の metadata と並べて `(agent: NAME)` を書くか、起動プロンプトで run 全体またはステップ単位に agent を名指しする。空の、または重複した `(agent: …)` は承認前に run を block し、異なる agent が要るステップは別のステップにする。agent は model や thinking とは別に選ばれる。
+既定ではターンの子は run の既定 agent として動く: Pi では `general-purpose`、Claude Code では同梱の `orchestrator-turn`（下の「Claude Code: 既定の agent」を参照）。あるステップのターンを別の agent で走らせるには、ステップの最初の物理行に他の metadata と並べて `(agent: NAME)` を書くか、起動プロンプトで run 全体またはステップ単位に agent を名指しする。空の、または重複した `(agent: …)` は承認前に run を block し、異なる agent が要るステップは別のステップにする。agent は model や thinking とは別に選ばれる。
 
-- **優先順位。** 起動プロンプトが名指しする agent、次にあなたが指定した入力文書の `(agent: NAME)`、最後に `general-purpose`。子の agent を選ぶ設定を公開するホストは無いので、その段は「absent」で、探しに行かない。`--agent` フラグは無い。
-- **承認前に確かめる。** ターンが名指しする `general-purpose` 以外の各 agent について、plan を示す前（`--auto` では何かを委譲する前）に、スキルがその存在を確かめて定義を記録する。agent と scope の組ごとに 1 回。
+- **優先順位。** 起動プロンプトが名指しする agent、次にあなたが指定した入力文書の `(agent: NAME)`、最後に run の既定 agent。子の agent を選ぶ設定を公開するホストは無いので、その段は「absent」で、探しに行かない。`--agent` フラグは無い。
+- **承認前に確かめる。** run の既定 agent が `general-purpose` でないとき（Claude Code の run はすべて）のその既定 agent と、ターンが名指しするそれ以外の各 agent について、plan を示す前（`--auto` では何かを委譲する前）に、スキルがその存在を確かめて定義を記録する。agent と scope の組ごとに 1 回。
   - Pi では、ホストの `delegation_contract` の `resolve` に agent を `agentScope: both` で問い合わせる。project の agent を使うのは、ホストが workspace を trusted と判断するときだけで、そうでなければホストは user の agent に落とし、plan はそれを `Warnings:` に書く。ホストは agent の出所（`user`、`project`、組み込みの `general-purpose`）、定義ファイル、`tools:` と `disallowedTools`、宣言された `model:`、trust の状態を返す。これより前のホストのビルド（pi-extensions の変更 `c87db96` より前）はどれも返さない: agent は存在するがツールが不明で、表がそれを警告する。
   - Claude Code では、セッションの system メッセージが持つ agent 一覧（`<type>: <description> (Tools: …)`）をスキルが読む。一覧が示すのは type のツールだけで、定義の他のことは示さない。
 - **表が示すもの。** `Agent` 列は agent とその scope を示す。`Agents:` 行は agent ごとに、定義の出所とファイル、`tools`、`disallowedTools`、宣言された `model:` と、警告（ツール不明、書込ツールも shell も無い、宣言 model がそのターンの解決済み model ではない）を示す。Claude Code で分かるのはツールだけ。
-- **承認を止めるもの。** 見つからない agent、および分かっているツールに書込ツールも shell も無い agent（ターンの deliverable を書けない）。plan は理由とともに示され、承認は求めない。別の agent か既定にするかを答えると、変更後の plan が新しい run ディレクトリに書かれて再び示される。`dispatch-check` もそれらのターンを拒否する。ツールが不明な agent、または宣言 model が解決済み model と違う agent は、あなたが量る警告であり、承認は止めない。
+- **承認を止めるもの。** 見つからない agent、分かっているツールに書込ツールも shell も無い agent（ターンの deliverable を書けない）、そして Claude Code では、記録が `Agent` を外していると示さない agent（subagent を起動できる。組み込みの `general-purpose` がそれに当たる）。plan は理由とともに示され、承認は求めない。別の agent か既定にするかを答えると、変更後の plan が新しい run ディレクトリに書かれて再び示される。`dispatch-check` もそれらのターンを拒否する。ツールが不明な agent、または宣言 model が解決済み model と違う agent は、あなたが量る警告であり、承認は止めない。
 - **model は plan のもののまま。** 呼出しは plan が承認した model を運ぶ。どちらの harness も、agent 自身の `model:` でそれを置き換えることはしない。宣言 model を示すのは食い違いが見えるようにするためで、適用するためではない。
-- **`--auto` では。** 表を示さないので、スキル自身が `plan-table --auto` を走らせる。agent が見つからない、deliverable を書けない、またはターンの model と違う model を宣言しているとき、helper は exit 1 を返し、run は委譲の前に `needs-human` で止まる。
-- **挿入されるターン。** リカバリの `debug` ターンと decision ターンは、直前のターンがどの agent で動いていたかに関わらず `general-purpose` で動く。再 execute ターンと decision の再実行は、やり直すターンの agent と scope を引き継ぐ。restart judge は専用のテンプレートのまま。
+- **`--auto` では。** 表を示さないので、スキル自身が `plan-table --auto` を走らせる。agent が見つからない、deliverable を書けない、Claude Code で subagent を起動できる、またはターンの model と違う model を宣言しているとき、helper は exit 1 を返し、run は委譲の前に `needs-human` で止まる。
+- **挿入されるターン。** リカバリの `debug` ターンと decision ターンは、直前のターンがどの agent で動いていたかに関わらず run の既定 agent で動く。再 execute ターンと decision の再実行は、やり直すターンの agent と scope を引き継ぐ。restart judge は専用のテンプレートのままで、run の既定 agent で動く。judge の agent を検査するコードは無い。
+- **Claude Code: 既定の agent。** スキルは `subagents/orchestrator-turn.md` を同梱する。これは subagent が得るツールのうち `Agent` だけを除いてすべて継承するので、ターンは `Agent` ツールで subagent を起動できない。run はこれを契約 record の `default_agent` に記録する。agent 一覧に載るのは、あなたが user の agents ディレクトリへリンクし、新しい Claude Code プロセスを起動した後だけである（定義は動いているプロセスには再読込されない）: `ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-turn.md" "$HOME/.claude/agents/orchestrator-turn.md"`。無ければ plan は承認できず、スキルはそう伝える。Claude Code で別の agent を名指しするステップには、`Agent` を外した定義（`disallowedTools: Agent`、または `Agent` を含まない `tools:` リスト）が要る。組み込みの `general-purpose` はそこでは名指しできない。
+- **Claude Code: 塞がれていないもの。** Skill ツールはターンに意図して残してあるので、ターンは frontmatter が `context: fork` のスキルを呼べる。それが起動する subagent は、スキルが agent を指定しない限り `general-purpose` で、`Agent` を持つ。これは受け入れたリスクで、実測はしていない。ターンがシェルから動かす `claude -p`、`SendMessage`、agent を起動する MCP ツールも同様に対象外。agent 一覧が既定 agent の `disallowedTools` を除外として示すかは実測していない: 示さなければ既定 agent は拒否され、run は始まらない。
 - **制限付き metadata。** `(agent: …)` は `(model: …)`、`(thinking: …)`、`(pj: …)` と同じ扱い: モデルが書いた decision の tail が持てるのは変更なしで写した項目だけで、後続 run の入力とする前の run の deliverable にあっても無視され、`Ignored metadata:` に出る。
 
 これが扱わないことと、Claude Code 側の、未解決の課題ではなく許容している 2 つの限界:
@@ -469,7 +471,7 @@ run ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` に run ディレクトリを
 
   名指しされた agent の定義は `policy.jsonl` の `agent` 記録にあり、plan を示す前に agent と scope の組ごとに 1 つ書く: `name`、`scope`、`effective_scope`、`project_trusted`、`source`（`user`、`project`、`built-in`）、`file`、`tools`、`disallowedTools`、`model`、`description`、`state`（`found`、`not-found`、`tools-unknown`）、`grounds`。`tools: null` は全ツールを継承、`tools: []` はツールなしを意味し、同じ name と scope の最後の記録が使われる。記録が持つのはホストが公開するものだけなので、Claude Code では一覧に無い欄はすべて `null` になる。
 
-  `dispatch_plan` は `agent`（Pi では `agent_scope` も）を、`delegation` は `agent` を持てる。call が名指すことを承認された agent と、実際に名指した agent である。無ければ `general-purpose` と読み、これらを持たない記録済みの run もそう読む。`dispatch-check` は、保存した call の agent（Pi は `agent` と `agentScope`、Claude Code は `subagent_type`）が plan のものと違うとき、plan が承認していない `agentScope` を Pi の call が持っているとき、承認済みの agent（`general-purpose` 以外）が使える `agent` 記録を持たないターンや、記録が not found または deliverable を書けないと示すターン、挿入されたターンの agent が「ステップの agent を選ぶ」の規則を破っているときに拒否する。`validate` と `audit` も同じことを検査し、すべての `agent` 記録の値も検査する。
+  `dispatch_plan` は `agent`（Pi では `agent_scope` も）を、`delegation` は `agent` を持てる。call が名指すことを承認された agent と、実際に名指した agent である。無ければ run の既定 agent（契約 record が `default_agent` を持たなければ `general-purpose`。Claude Code の run は持つ）と読み、これらを持たない記録済みの run もそう読む。`dispatch-check` は、保存した call の agent（Pi は `agent` と `agentScope`、Claude Code は `subagent_type`）が plan のものと違うとき、plan が承認していない `agentScope` を Pi の call が持っているとき、承認済みの agent（`general-purpose` 以外。既定が別の agent ならそれも含む）が使える `agent` 記録を持たないターンや、記録が not found または deliverable を書けないと示すターン（Claude Code の call では、`Agent` を外していると記録が示さないターンも）、挿入されたターンの agent が「ステップの agent を選ぶ」の規則を破っているときに拒否する。`validate` と `audit` も同じことを検査し、すべての `agent` 記録の値も検査する。
 
   検査用インデックスであり、再開可能なスケジューラではない。後続 run は自分の index と台帳を持つ新しい run で、一連の作業を追うには `continues:` 行を辿る。以前の `adaptive-effort-v1` の run は読取り専用で保持される。
 

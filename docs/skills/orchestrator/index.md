@@ -12,7 +12,9 @@ execution spec is `SKILL.md` under `skills/orchestrator/` (not here).
 
 Runtime files (read during execution) live inside the skill dir:
 `SKILL.md`, `modes/`, `workflows/` (the bundled `dev` and `research` specs),
-`references/` (harness-specific delegation and time-bound mechanics — `SKILL.md`
+`subagents/orchestrator-turn.md` (Claude Code's default delegate agent: it
+withholds the `Agent` tool; linked into the user agents directory by the user,
+see the user guide), `references/` (harness-specific delegation and time-bound mechanics — `SKILL.md`
 Step -1 resolves Claude Code vs. Pi and reads `harness-cc.md` or
 `harness-pi.md` accordingly), `scripts/watchdog.sh` (Claude Code only —
 started per turn to bound it in wall-clock time; Pi uses a native `subagent` call's

@@ -191,10 +191,15 @@ setting → skill default**.
 - `environment` — no host publishes a setting that selects a child's agent, so
   its state is `absent`: it is not looked for, and no file is scanned to find
   one.
-- `skill` — `general-purpose`.
+- `skill` — the run's default agent: `general-purpose`, or the agent the
+  contract record's `default_agent` names. A Claude Code run names the bundled
+  `orchestrator-turn` there (`references/harness-cc.md`, Agent selection); a Pi
+  run names none.
 
-A turn whose agent is `general-purpose` records neither `dispatch_plan.agent`
-nor `agent_scope`. Where the host's published evidence shows that
+A turn whose agent is the run's default agent records neither
+`dispatch_plan.agent` nor `agent_scope`. When `default_agent` names an agent
+other than `general-purpose`, that agent has an `agent` record like any other,
+written before the plan is presented. Where the host's published evidence shows that
 `general-purpose` is a user's or a project's own definition rather than the
 built-in (Pi: the model resolve returns its `agent` with that `source`), the
 run also holds one `agent` record for it, `scope` `null` where none was
@@ -215,12 +220,20 @@ What the plan table and the approval do with the record:
 - An agent whose known tools hold no write tool and no shell cannot write the
   turn's deliverable: the same treatment. An agent whose tools are unknown is a
   warning only.
+- On a Claude Code run (one whose contract record has `default_agent`, or a
+  call of the Claude Code shape at `dispatch-check`), an agent whose record
+  does not show `Agent` withheld can start a subagent: the same treatment, the
+  table marking it `— can delegate`, and an agent with no record at all (the
+  built-in `general-purpose`) shows nothing withheld. Whether a record shows
+  `Agent` withheld is the harness reference's reading of its `tools` and
+  `disallowedTools`. Pi has no such check.
 - A declared `model:` is shown, with a warning when it is not the turn's
   resolved model. It never changes how the model is chosen: the call carries
   the approved binding.
 - Under `--auto` no table is presented, so `plan-table --auto` (§8) decides:
-  a not-found agent, an agent that cannot write the deliverable and a
-  declared-model mismatch make it exit 1 with `VIOLATION auto-stop:` lines, and
+  a not-found agent, an agent that cannot write the deliverable, a Claude
+  Code agent that can start a subagent and a declared-model mismatch make it
+  exit 1 with `VIOLATION auto-stop:` lines, and
   the run stops before any delegation, as `needs-human`.
 - `agent` and `agent_scope` ride the approval: a call naming another agent or
   scope is refused (§8). The record is a copy made at planning; a definition
@@ -230,7 +243,8 @@ What the plan table and the approval do with the record:
   not show, the table cannot show and the approval does not cover; the harness
   reference says what its host shows.
 
-Inserted turns: `recovery-debug` and `decision-turn` run as `general-purpose`.
+Inserted turns: `recovery-debug` and `decision-turn` run as the run's default
+agent.
 `recovery-reexecute` and `decision-rerun` carry the agent and scope of the turn
 they re-run, never a new choice. The restart judge keeps its dedicated launch
 and takes no agent. `(agent:)` is restricted metadata like `(model:)`,
@@ -428,7 +442,7 @@ and the prose line `continues: <earlier run directory>` is the only link.
 
 | record | fields besides `record` |
 |---|---|
-| `contract` | `version` = `mo-delegation-v2`; must be the block's first line |
+| `contract` | `version` = `mo-delegation-v2`; must be the block's first line; `default_agent` optional: the agent a turn runs as when its `dispatch_plan` names none (absent: `general-purpose`) |
 | `plan` | `id`, `replaces`, `after_turn`, `approval_ref`, `contingency_policy_ref` |
 | `turn` | `key`, `plan`, `kind`, `step`, `parent`, `inherits`, `inputs`, `mode`, `effort`, `effort_source`, `budget_refs`, `rebinds`, `amendment_ref`, `selection`, `dispatch_plan`, `deadline`; `role` optional; `amendment_item` required when `amendment_ref` is non-null |
 | `delegation` | `id`, `owner`, `owner_kind`, `plan`, `approval_ref`, `resolution_ref`, `policy_ref`, `route`, `actual_selection_args`, `call_ref`, `reported_model`, `reported_thinking`, `deadline`; `agent` optional |
@@ -466,8 +480,8 @@ and the prose line `continues: <earlier run directory>` is the only link.
   `effort_source` `policy-effort`, its own key in all three `budget_refs`, and
   `inputs` the keys of the planned turns recorded before it that no amendment
   superseded, route-parent steps included. It is no row of the source table,
-  is named on no `taskflow-pj:` or `groups:` line, and runs as
-  `general-purpose`. An amendment supersedes the close of the plan it replaces
+  is named on no `taskflow-pj:` or `groups:` line, and runs as the run's
+  default agent. An amendment supersedes the close of the plan it replaces
   while that close is unexecuted, and the new plan gets a close of its own; a
   close is never rebound. Its Task line is the fixed one `assemble_turn.js`
   writes, and its deliverable is the run's final report: it begins with a
@@ -520,14 +534,16 @@ and the prose line `continues: <earlier run directory>` is the only link.
   and, on Pi, `agent_scope` (`user|project|both`).
 - `agent`, `agent_scope`: the agent the call is approved to name, and on Pi
   the scope it is approved to pass. A `dispatch_plan` without `agent` approves
-  `general-purpose`; one without `agent_scope` approves no scope, so a Pi call
+  the run's default agent (`general-purpose` unless the contract record's
+  `default_agent` names another); one without `agent_scope` approves no scope, so a Pi call
   that carries `agentScope` is refused against it, and a Claude Code call
   (which has none) is refused against a plan that records one. A
   `delegation`'s optional `agent` is the agent its call actually named, read
-  as `general-purpose` when absent; `audit` compares it with the plan's. A run
-  recorded without these fields reads as `general-purpose` throughout.
+  as the run's default agent when absent; `audit` compares it with the plan's.
+  A run recorded without these fields reads as `general-purpose` throughout.
 - `agent` record (`policy.jsonl`), one per agent name and scope the plan uses
-  other than `general-purpose`, the last of the same name and scope winning:
+  other than `general-purpose` (the run's default agent included, when it is
+  another), the last of the same name and scope winning:
   `key`, `name`, `scope` (the requested scope; `null` where none was passed or
   the harness has none), `effective_scope`, `project_trusted`, `source`
   (`user|project|built-in|plugin`), `file`, `tools`, `disallowedTools`,
@@ -717,8 +733,8 @@ A one-to-one model/route rebind's new turn carries `rebinds: <previous key>`
 kind and one work identity, and rejects branching concurrent successors or
 merges into different work. `kind`, mode/role, the `step` value, the
 loop relations (`parent` / `inherits`), the agent and its scope
-(`dispatch_plan.agent` / `agent_scope`, `general-purpose` and no scope when
-absent), and the continuation rules are kept.
+(`dispatch_plan.agent` / `agent_scope`, the run's default agent and no scope
+when absent), and the continuation rules are kept.
 The replacement map is fixed for the whole tail first; a `parent` /
 `inherits` / `inputs` reference into the replaced tail is rewritten to the
 corresponding new key, any reference outside it is untouched, and references
@@ -776,10 +792,11 @@ table needs, a source item that neither is interactive nor owns a turn, a
 planned turn in no item or in two, a `taskflow-pj:` or `groups:` line that
 names a planned turn 0 or two or more times, and a turn that names an agent
 other than `general-purpose` for which `policy.jsonl` has no `agent` record or a
-malformed one. It draws a not-found or write-incapable agent into the table
-instead of refusing it; with `--auto` it also prints one `VIOLATION auto-stop:
-<text>` line per turn whose `Agent` cell says `not found` or `cannot write
-deliverable` and per declared-model `WARNING`, and exits 1 (table written and
+malformed one. It draws a not-found, write-incapable or (on a Claude Code run)
+delegating agent into the table instead of refusing it; with `--auto` it also
+prints one `VIOLATION auto-stop:
+<text>` line per turn whose `Agent` cell says `not found`, `cannot write
+deliverable` or `can delegate` and per declared-model `WARNING`, and exits 1 (table written and
 printed first; no such line, exit 0). It checks that the data names
 each turn once, not that the mode or the model was well chosen. It refuses a
 plan with no close turn, or one that is not the plan's last turn, and draws
@@ -843,7 +860,12 @@ values, and that each unsuperseded turn's approved agent has its record, is
 found, and can write the turn's deliverable (a tool list with no write tool or
 shell cannot; the names counted as writing are `write`, `edit`, `multiedit`,
 `notebookedit`, `bash` and `powershell`, any case, a specifier after `(`
-ignored, `*` meaning all). From the ledger alone they check the inserted turns
+ignored, `*` meaning all), and, on a Claude Code run, shows `Agent` withheld:
+`disallowedTools` holds `Agent` whole, or `tools` is a list with none of
+`Agent`, `Task` and `*` (a missing record, `tools: null` and `tools-unknown`
+show no exclusion). The run's default agent is the contract record's
+`default_agent`, else `general-purpose`, wherever these checks name a turn's
+agent. From the ledger alone they check the inserted turns
 of §2.2. `validate` and `audit` run with the run's three evidence files: a rule whose evidence file is not
 provided is a violation naming the missing file, never a silent skip.
 `dispatch-check` checks one planned call against the approved resolution. It
@@ -856,7 +878,9 @@ call's agent (Pi: `agent` and `agentScope`; Claude Code: `subagent_type`)
 with the turn's `dispatch_plan.agent` and `agent_scope` (§5); a well-formed
 call naming another agent or scope is a refusal (exit 1), not a usage error.
 With `--policy` it also refuses a turn whose approved agent has no record, was
-not found or cannot write the deliverable, and from the ledger alone an
+not found or cannot write the deliverable (for a call of the Claude Code shape,
+also one that can start a subagent, whether or not the contract record has
+`default_agent`), and from the ledger alone an
 inserted turn that breaks the agent rule of §2.2. For fixed runtime or
 skill thinking, it requires a resolution ref both in the plan and the saved
 call; `audit` also checks the recorded actual arguments. It refuses a key an

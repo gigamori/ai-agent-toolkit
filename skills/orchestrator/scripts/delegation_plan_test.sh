@@ -102,6 +102,11 @@ function baseEvidence() {
         record: "route-policy", key: "rp1", route: "native-subagent", state: "available",
         constraints: { nested: false, child_skills: "disabled" }, grounds: "published delegation contract",
       },
+      {
+        record: "agent", key: "ag-gp", name: "general-purpose", scope: null, effective_scope: null, project_trusted: null,
+        source: "user", file: "/a/general-purpose.md", tools: null, disallowedTools: ["Agent"], model: null, description: null,
+        state: "found", grounds: "agent listing line",
+      },
     ],
   };
 }
@@ -1731,6 +1736,41 @@ const scenarios = {
     }
     emit(built, { model: "opus" });
   },
+  "cc-default"() {
+    const variant = process.argv[3];
+    const built = buildBase();
+    built.ledger[0].default_agent = variant === "bad-default" ? "" : "orchestrator-turn";
+    const record = (fields) => agentRecord({ name: "orchestrator-turn", file: "/a/orchestrator-turn.md", ...fields });
+    const records = {
+      ok: () => [record({ disallowedTools: ["Agent"] })],
+      "listed-and-denied": () => [record({ tools: ["Agent", "Read", "Write"], disallowedTools: ["agent"] })],
+      allowlist: () => [record({ tools: ["Read", "Write", "Bash"] })],
+      inherits: () => [record({})],
+      "skill-denied": () => [record({ disallowedTools: ["Skill"] })],
+      specifier: () => [record({ disallowedTools: ["Agent(Explore)"] })],
+      "task-denied": () => [record({ disallowedTools: ["Task"] })],
+      "grants-agent": () => [record({ tools: ["Read", "Write", "Agent"] })],
+      "grants-task": () => [record({ tools: ["Read", "Write", "Task"] })],
+      unknown: () => [record({ state: "tools-unknown" })],
+      "no-record": () => [],
+      "bad-default": () => [record({ disallowedTools: ["Agent"] })],
+    };
+    built.evidence.policy.push(...records[variant]());
+    emit(built);
+    fs.writeFileSync("cc-default.json", JSON.stringify({ ...ccCall("sonnet"), subagent_type: "orchestrator-turn" }));
+  },
+  "cc-general-purpose"() {
+    const variant = process.argv[3];
+    const built = buildBase();
+    built.evidence.policy = built.evidence.policy.filter((r) => r.key !== "ag-gp");
+    if (variant === "inherits") {
+      built.evidence.policy.push(agentRecord({ name: "general-purpose", tools: null, disallowedTools: null }));
+    }
+    if (variant === "denied") {
+      built.evidence.policy.push(agentRecord({ name: "general-purpose", tools: null, disallowedTools: ["Agent"] }));
+    }
+    emit(built);
+  },
   "inserted-agents"() {
     const variant = process.argv[3];
     const built = buildDecisionAmend(true);
@@ -1899,6 +1939,32 @@ const scenarios = {
       delete record.grounds;
       policyRecords = [record];
     }
+    let defaultCell = "general-purpose (skill)";
+    let defaultSuffix = "";
+    const turnRecord = { name: "orchestrator-turn", file: "/a/orchestrator-turn.md" };
+    const turnLine = "orchestrator-turn: source user; file /a/orchestrator-turn.md";
+    const delegatesWarning = (reason) => `WARNING can start a subagent on Claude Code (${reason}), so this plan cannot be approved`;
+    const inheritedReason = "its record shows every tool inherited and no exclusion of Agent";
+    if (variant.startsWith("cc-")) {
+      built.ledger[0].default_agent = "orchestrator-turn";
+      defaultCell = "orchestrator-turn (skill)";
+    }
+    if (variant === "cc-default") {
+      policyRecords = [agentRecord({ ...turnRecord, disallowedTools: ["Agent"] })];
+      agents = `${turnLine}; disallowedTools Agent`;
+    }
+    if (variant === "cc-default-delegates") {
+      policyRecords = [agentRecord(turnRecord)];
+      defaultSuffix = ` ${dash} can delegate`;
+      agents = `${turnLine}; ${delegatesWarning(inheritedReason)}`;
+    }
+    if (variant === "cc-named-delegates") {
+      namesReviewer();
+      rows[2][3] += ` ${dash} can delegate`;
+      policyRecords = [agentRecord({ ...turnRecord, disallowedTools: ["Agent"] }), agentRecord({ ...reviewerBase, tools: null })];
+      agents = `${turnLine}; disallowedTools Agent | reviewer [user]: source user; file /a/reviewer.md; ${delegatesWarning(inheritedReason)}`;
+    }
+    if (variant === "cc-default-no-record") policyRecords = [];
     if (variant === "thinking") {
       turn("01").selection.thinking = { state: "fixed", value: "high", source: "runtime", request: "think high" };
       rows[0][6] = `fixed high (runtime) ${arrow} "think high"`;
@@ -2001,7 +2067,8 @@ const scenarios = {
     if (variant === "contingency-no-file") fs.rmSync("approvals.jsonl", { force: true });
     else writeJsonl("approvals.jsonl", approvals);
     if (variant === "table-exists") fs.writeFileSync("r0-table.md", "other content\n");
-    rows.push(["04", "close: final report, each item done or open", `review-process / ${dash}`, "general-purpose (skill)", "pro (policy-effort)",
+    for (const cells of rows) if (cells[3] === "general-purpose (skill)") cells[3] = defaultCell + defaultSuffix;
+    rows.push(["04", "close: final report, each item done or open", `review-process / ${dash}`, defaultCell + defaultSuffix, "pro (policy-effort)",
       `sonnet [harness-ref] ${arrow} "(default profile)" (skill, close turn)`, "undisclosed", "native-subagent / 1800s", rows[rows.length - 1][8],
       String(Number(rows[rows.length - 1][9]) + 1)]);
     const lines = [
@@ -2529,7 +2596,17 @@ for variant in found tools-inherited star-tools shell-with-specifier specifier-d
   expect_ok "agent-status $variant: validate accepts the agent record" validate --file ledger.jsonl "${EV[@]}"
   expect_ok "agent-status $variant: audit accepts the agent record" audit --file ledger.jsonl "${EV[@]}"
   expect_ok "agent-status $variant: dispatch-check passes a Pi call naming the agent" dispatch-check --file ledger.jsonl --turn 02 --call pi-reviewer.json "${EV[@]}"
-  expect_ok "agent-status $variant: dispatch-check passes a Claude Code call naming the agent" dispatch-check --file ledger.jsonl --turn 02 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+  case "$variant" in
+    tools-inherited) cc_reason="agent reviewer can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)" ;;
+    star-tools) cc_reason="agent reviewer can start a subagent on Claude Code (its tools include Agent)" ;;
+    tools-unknown) cc_reason="agent reviewer can start a subagent on Claude Code (its tools are unknown, so the exclusion of Agent cannot be shown)" ;;
+    *) cc_reason= ;;
+  esac
+  if [ -z "$cc_reason" ]; then
+    expect_ok "agent-status $variant: dispatch-check passes a Claude Code call naming the agent" dispatch-check --file ledger.jsonl --turn 02 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+  else
+    expect_violation "agent-status $variant: dispatch-check rejects a Claude Code call naming an agent that can delegate" "$cc_reason" dispatch-check --file ledger.jsonl --turn 02 --call cc-reviewer.json --deadline 1800 "${EV[@]}"
+  fi
 done
 build agent-status default-found
 expect_ok "a recorded built-in general-purpose passes validate" validate --file ledger.jsonl "${EV[@]}"
@@ -2575,7 +2652,7 @@ while IFS='|' read -r variant reason; do
 done <<'CASES'
 missing-grounds|agent misses grounds
 extra-key|agent has unlisted keys: digest
-duplicate-key|duplicate agent key at line 3: agx
+duplicate-key|duplicate agent key at line 4: agx
 CASES
 build agent-superseded
 expect_ok "a superseded turn that names a not-found agent does not fail the audit" audit --file ledger.jsonl "${EV[@]}"
@@ -2606,6 +2683,44 @@ debug-agent|an inserted recovery-debug turn names general-purpose (got reviewer)
 CASES
 build inserted-agents rerun-default
 expect_violation "dispatch-check rejects an inserted rerun whose agent is not its origin turn's" "an inserted decision-rerun turn carries the agent of its origin turn 02" dispatch-check --file ledger.jsonl --turn 02b --call pi.json "${EV[@]}"
+
+for variant in ok listed-and-denied allowlist; do
+  build cc-default "$variant"
+  expect_ok "cc-default $variant: validate accepts the recorded default agent" validate --file ledger.jsonl "${EV[@]}"
+  expect_ok "cc-default $variant: audit accepts the recorded default agent" audit --file ledger.jsonl "${EV[@]}"
+  expect_ok "cc-default $variant: dispatch-check passes a Claude Code call naming the default agent" dispatch-check --file ledger.jsonl --turn 02 --call cc-default.json --deadline 1800 "${EV[@]}"
+done
+build cc-default ok
+expect_violation "a Claude Code call naming general-purpose against a recorded default agent is rejected" "dispatch agent differs from the approved one (general-purpose vs orchestrator-turn)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+expect_violation "a Pi call naming general-purpose against a recorded default agent is rejected" "dispatch agent differs from the approved one (general-purpose vs orchestrator-turn)" dispatch-check --file ledger.jsonl --turn 02 --call pi.json "${EV[@]}"
+while IFS='|' read -r variant reason; do
+  build cc-default "$variant"
+  expect_violation "cc-default $variant: validate rejects the recorded default agent" "$reason" validate --file ledger.jsonl "${EV[@]}"
+  expect_violation "cc-default $variant: audit rejects the recorded default agent" "$reason" audit --file ledger.jsonl "${EV[@]}"
+  expect_violation "cc-default $variant: dispatch-check rejects a Claude Code call naming it" "$reason" dispatch-check --file ledger.jsonl --turn 02 --call cc-default.json --deadline 1800 "${EV[@]}"
+done <<'CASES'
+inherits|agent orchestrator-turn can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)
+skill-denied|agent orchestrator-turn can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)
+specifier|agent orchestrator-turn can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)
+task-denied|agent orchestrator-turn can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)
+grants-agent|agent orchestrator-turn can start a subagent on Claude Code (its tools include Agent)
+grants-task|agent orchestrator-turn can start a subagent on Claude Code (its tools include Agent)
+unknown|agent orchestrator-turn can start a subagent on Claude Code (its tools are unknown, so the exclusion of Agent cannot be shown)
+no-record|agent orchestrator-turn has no agent record in the policy evidence (scope omitted)
+CASES
+build cc-default bad-default
+expect_violation "a contract default_agent that is not a name is rejected by validate" "contract.default_agent must be an agent name" validate --file ledger.jsonl "${EV[@]}"
+expect_violation "a contract default_agent that is not a name is rejected by audit" "contract.default_agent must be an agent name" audit --file ledger.jsonl "${EV[@]}"
+
+build cc-general-purpose none
+expect_ok "a run recording no default agent still validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "a Pi call naming the built-in general-purpose passes without an agent record" dispatch-check --file ledger.jsonl --turn 02 --call pi.json "${EV[@]}"
+expect_violation "a Claude Code call naming the built-in general-purpose is rejected: no record excludes Agent" "agent general-purpose can start a subagent on Claude Code (it has no agent record excluding Agent)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+build cc-general-purpose inherits
+expect_ok "a Pi call naming a recorded general-purpose that inherits every tool passes" dispatch-check --file ledger.jsonl --turn 02 --call pi.json "${EV[@]}"
+expect_violation "a Claude Code call naming a recorded general-purpose that inherits every tool is rejected" "agent general-purpose can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
+build cc-general-purpose denied
+expect_ok "a Claude Code call naming a recorded general-purpose with Agent excluded passes" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 
 build inserted-agents plain
 (cd "$tmp" && node -e '
@@ -2678,6 +2793,39 @@ unwritable agent|this.check(!agentCannotWrite(record),|this.check(true,|agent-st
 missing agent record|this.check(name === DEFAULT_AGENT, where, `agent ${name} has no agent record|this.check(true, where, `agent ${name} has no agent record|agent-status no-record|02|pi-reviewer.json|agent reviewer has no agent record
 inserted agent|this.check(own.name === inherited.name && own.scope === inherited.scope,|this.check(true,|inserted-agents rerun-default|02b|pi.json|an inserted decision-rerun turn carries the agent of its origin turn 02
 CASES
+while IFS='|' read -r label original replacement family variant call reason; do
+  cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+  (cd "$tmp" && node -e '
+    const fs = require("fs");
+    const [file, original, replacement] = process.argv.slice(1);
+    const source = fs.readFileSync(file, "utf8");
+    if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+    fs.writeFileSync(file, source.replace(original, replacement));
+  ' "$mutant_dir/delegation_plan.js" "$original" "$replacement")
+  build "$family" "$variant"
+  script="$mutant_dir/delegation_plan.js"
+  expect_ok "control: a dispatch-check without the $label passes $call" dispatch-check --file ledger.jsonl --turn 02 --call "$call" --deadline 1800 "${EV[@]}"
+  script=$real_script
+  expect_violation "the revised dispatch-check rejects $call under $label" "$reason" dispatch-check --file ledger.jsonl --turn 02 --call "$call" --deadline 1800 "${EV[@]}"
+done <<'CASES'
+delegation grant check|this.check(reason === null, where,|this.check(true, where,|cc-default|grants-agent|cc-default.json|agent orchestrator-turn can start a subagent on Claude Code (its tools include Agent)
+built-in default record check|if (name === DEFAULT_AGENT && this.onClaudeCode) {|if (false) {|cc-general-purpose|none|cc.json|agent general-purpose can start a subagent on Claude Code (it has no agent record excluding Agent)
+run default comparison|? checker.runDefault : plan.agent;|? DEFAULT_AGENT : plan.agent;|cc-default|ok|cc.json|dispatch agent differs from the approved one (general-purpose vs orchestrator-turn)
+call-shape trigger|checker.ccCall = call.harness === "cc";|checker.ccCall = false;|cc-general-purpose|inherits|cc.json|agent general-purpose can start a subagent on Claude Code (its record shows every tool inherited and no exclusion of Agent)
+CASES
+build plan-table cc-default-delegates
+cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+(cd "$tmp" && node -e '
+  const fs = require("fs");
+  const file = process.argv[1];
+  const source = fs.readFileSync(file, "utf8");
+  const original = "if (status !== \"\" || delegates !== \"\") autoStops.push";
+  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+  fs.writeFileSync(file, source.replace(original, "if (status !== \"\") autoStops.push"));
+' "$mutant_dir/delegation_plan.js")
+script="$mutant_dir/delegation_plan.js"
+expect_table "control: a plan-table without the can-delegate auto-stop passes a delegating default agent under --auto" plan-table --file index.md --auto
+script=$real_script
 build "dispatch-calls"
 cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
 (cd "$tmp" && node -e '
@@ -2698,9 +2846,9 @@ cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
   const fs = require("fs");
   const file = process.argv[1];
   const source = fs.readFileSync(file, "utf8");
-  const original = "this.check((entry.dispatch_plan?.agent ?? DEFAULT_AGENT) === (old.dispatch_plan?.agent ?? DEFAULT_AGENT)";
+  const original = "this.check((entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)";
   if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
-  fs.writeFileSync(file, source.replace(original, "this.check(true || (entry.dispatch_plan?.agent ?? DEFAULT_AGENT) === (old.dispatch_plan?.agent ?? DEFAULT_AGENT)"));
+  fs.writeFileSync(file, source.replace(original, "this.check(true || (entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)"));
 ' "$mutant_dir/delegation_plan.js")
 script="$mutant_dir/delegation_plan.js"
 expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the agent" audit --file ledger.jsonl "${EV[@]}"
@@ -3396,7 +3544,7 @@ stale-table|does not name plan r1
 all-done|no remaining step
 CASES
 
-for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins thinking crlf next-steps next-steps-prior ignored ignored-other-file steps steps-one steps-delivered steps-carried contingency; do
+for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins cc-default cc-default-delegates cc-named-delegates thinking crlf next-steps next-steps-prior ignored ignored-other-file steps steps-one steps-delivered steps-carried contingency; do
   build plan-table "$variant"
   expect_table "plan-table draws the $variant plan before any approval record exists" plan-table --file index.md
   expect_table "plan-table draws the $variant plan again with the same bytes" plan-table --file index.md
@@ -3410,7 +3558,7 @@ if cmp -s "$tmp/r0-table.md" "$tmp/altered.md" || ! cmp -s "$tmp/r0-table.md" "$
 fi
 pass=$((pass + 1))
 
-for variant in default agents agents-model-level agents-tools-unknown agents-default-record agents-last-wins; do
+for variant in default agents agents-model-level agents-tools-unknown agents-default-record agents-last-wins cc-default; do
   build plan-table "$variant"
   expect_table "plan-table --auto draws the $variant plan and stops nothing" plan-table --file index.md --auto
 done
@@ -3422,6 +3570,12 @@ build plan-table agents-cannot-write
 expect_auto_stop "plan-table --auto stops on an agent without a write tool" "turn 02 Agent: reviewer (runtime) [user] — cannot write deliverable" 1 plan-table --file index.md --auto
 build plan-table agents-tools-empty
 expect_auto_stop "plan-table --auto stops on an agent with no tools" "turn 02 Agent: reviewer (runtime) [user] — cannot write deliverable" 1 plan-table --file index.md --auto
+build plan-table cc-default-delegates
+expect_auto_stop "plan-table --auto stops on a Claude Code default agent that can start a subagent" "turn 01 Agent: orchestrator-turn (skill) — can delegate" 4 plan-table --file index.md --auto
+build plan-table cc-named-delegates
+expect_auto_stop "plan-table --auto stops on a named agent that can start a subagent on Claude Code" "turn 02 Agent: reviewer (runtime) [user] — can delegate" 1 plan-table --file index.md --auto
+build plan-table cc-default-no-record
+expect_refused "plan-table refuses a recorded default agent that has no agent record" "turn 01 names agent orchestrator-turn (scope omitted) but policy.jsonl has no agent record for it" plan-table --file index.md
 build plan-table agents-not-found
 cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
 (cd "$tmp" && node -e '
@@ -3654,7 +3808,7 @@ pass=$((pass + 1))
 expect_refused "append-close refuses a second, different close" "plan r0 holds a close turn already" append-close --file index.md --input close-request.json
 build close-parent fresh
 (cd "$tmp" && node -e 'const fs=require("node:fs"); const r=JSON.parse(fs.readFileSync("close-request.json","utf8")); r.dispatch_plan.agent="reviewer"; fs.writeFileSync("close-request.json", JSON.stringify(r));')
-expect_usage "append-close refuses a close request that names an agent" "a close runs as general-purpose" append-close --file index.md --input close-request.json
+expect_usage "append-close refuses a close request that names an agent" "a close names no agent and no agent scope" append-close --file index.md --input close-request.json
 build close-parent fresh-null-mode-native
 expect_out "append-close appends the close whatever the item modes" "append-close plan=r0 turn=04" append-close --file index.md --input close-request.json
 expect_refused "plan-table refuses an item carried by route-parent steps alone that names a mode" "item 3 is carried by route-parent steps alone, so its mode is null (got execute)" plan-table --file index.md
