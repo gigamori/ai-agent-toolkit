@@ -4,7 +4,7 @@
 //
 //   node child_record.js extract --out <file.md>
 //        (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>])
-//        [--deliverable <file.md>]
+//        [--deliverable <file.md>] [--label <text>]
 //
 // The record is a Pi child session file (the `childSessionPath` that the
 // subagent tool's wait / status results carry), or, on Claude Code, the
@@ -28,6 +28,9 @@
 //
 // Prints one line, `OK child-record file=<out> source=<record> reply=<state>
 // decision-request=<copied|none|->`, and never any of the record's content.
+// With --label (one line of text, no newline) it prints a second line,
+// `child-record: <label>; file: <out>; reply: <state>`, that the caller copies
+// as it is into the run index and into a stop report.
 // The output file is created, never overwritten.
 //
 // Exit 0 written. Exit 1 refused (no record, unreadable, output exists).
@@ -172,7 +175,7 @@ function readable(file) {
 }
 
 function opExtract(args) {
-  const { flags, positional } = parseArguments(args, ["out", "pi-session", "cc-desc", "cc-root", "deliverable"]);
+  const { flags, positional } = parseArguments(args, ["out", "pi-session", "cc-desc", "cc-root", "deliverable", "label"]);
   if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
   const outGiven = requireFlag(flags, "out");
   if (!path.isAbsolute(outGiven)) throw new UsageError(`--out must be an absolute path: ${outGiven}`);
@@ -182,6 +185,8 @@ function opExtract(args) {
   const cc = flags["cc-desc"];
   if ((pi === undefined) === (cc === undefined)) throw new UsageError("give exactly one of --pi-session and --cc-desc");
   if (flags["cc-root"] !== undefined && cc === undefined) throw new UsageError("--cc-root goes with --cc-desc");
+  const label = flags.label;
+  if (label !== undefined && (label.trim() === "" || /[\r\n]/.test(label))) throw new UsageError("--label must be one non-empty line");
 
   let source;
   if (pi !== undefined) {
@@ -223,11 +228,12 @@ function opExtract(args) {
     throw new Refusal(`cannot create ${out} (${(err && err.code) || "IO"})`);
   }
   process.stdout.write(`OK child-record file=${out.split(path.sep).join("/")} source=${source.split(path.sep).join("/")} reply=${state} decision-request=${request}\n`);
+  if (label !== undefined) process.stdout.write(`child-record: ${label}; file: ${out.split(path.sep).join("/")}; reply: ${state}\n`);
   return 0;
 }
 
 const USAGE = [
-  `usage: node ${SCRIPT}.js extract --out <file.md> (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>]) [--deliverable <file.md>]`,
+  `usage: node ${SCRIPT}.js extract --out <file.md> (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>]) [--deliverable <file.md>] [--label <text>]`,
 ];
 
 runCli(SCRIPT, USAGE, function main(args) {

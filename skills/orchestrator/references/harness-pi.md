@@ -227,9 +227,11 @@ not show an agent's extensions.
   the JSONL block); the delegation record's `call_ref` follows the `call_ref` rule of the Delegation contract (delegation records).
 - Before reporting that stop, make the `aborted` attempt's child record file
   (`SKILL.md`, Child records), with no `--deliverable`. The stop report
-  (Execution step 8) always carries the line `child-record: <file>; reply:
-  <complete|cut|none>` with the printed state, and says in words what it
-  means: for `complete`, that the child's last reply ended cleanly and is kept
+  (Execution step 8) always carries the record line that `child_record.js`
+  printed (`child-record: <turn key> attempt <n>; file: <file>; reply:
+  <complete|cut|none>`), copied as it is and written as a line of its own, not
+  inside a list item or inline code, and says in words what it means: for
+  `complete`, that the child's last reply ended cleanly and is kept
   as it was; for `cut`, that the last reply was cut off and is kept as it was;
   for `none`, that the child gave no reply (a last message whose text is empty
   counts as none, and no earlier message's text stands in for it). For an

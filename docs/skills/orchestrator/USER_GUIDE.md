@@ -648,7 +648,7 @@ is worth diagnosing. Four other outcomes deliberately bypass the loop:
   can be confirmed, so every abort stops the run; before it does, a script
   copies the turn's last reply, as it was, from the child's session into
   `<deliverable name>-last-reply.md` (`(no reply)` when there was none), and the
-  stop report names that file. Nothing runs the turn again: ask for a follow-up
+  stop report carries a `child-record:` line naming that file and its state. Nothing runs the turn again: ask for a follow-up
   run if you want it run again.
 
 Each turn ends its reply with a fixed final line — `status: <...>; file: <path>`

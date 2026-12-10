@@ -215,6 +215,20 @@ test('pi: an empty text in the last message is no reply, with that message kept 
   assert.match(head, /^stop-reason: aborted$/m);
 });
 
+test('label: a second line carries the index line to copy, and a bad label is a usage error', () => {
+  const session = piSession((add) => { add({role:'assistant', content:[{type:'text', text:'x'}], stopReason:'stop'}); });
+  const out = fresh('p-last-reply.md');
+  const r = run(['extract', '--out', out, '--pi-session', session, '--label', '01 attempt 1']);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split('\n');
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /^OK child-record file=\S+ source=\S+ reply=complete decision-request=-$/);
+  assert.equal(lines[1], `child-record: 01 attempt 1; file: ${out.split(path.sep).join('/')}; reply: complete`);
+  assert.equal(lines[2], '');
+  assert.equal(run(['extract', '--out', fresh('q.md'), '--pi-session', session, '--label', 'a\nb']).status, 64);
+  assert.equal(run(['extract', '--out', fresh('r.md'), '--pi-session', session, '--label', '  ']).status, 64);
+});
+
 test('refusals and usage errors', () => {
   const session = piSession((add) => { add({role:'assistant', content:[{type:'text', text:'x'}], stopReason:'stop'}); });
   const out = fresh('i-last-reply.md');
