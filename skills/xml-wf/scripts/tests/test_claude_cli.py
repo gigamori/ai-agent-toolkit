@@ -150,6 +150,41 @@ class RunClaudeLaunchTests(unittest.TestCase):
         self.assertIn("--verbose", cmd)
         self.assertIn("--no-session-persistence", cmd)
 
+    def _launched_cmd(self, call):
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return _fake_completed(0, _stream(_result_event(
+                0, result="x", structured_output={"answer": True, "reason": "r"})))
+
+        with mock.patch.object(claude_cli, "_run_bound", side_effect=fake_run):
+            call()
+        return captured["cmd"]
+
+    def test_run_claude_withholds_no_tool_unless_asked(self):
+        cmd = self._launched_cmd(lambda: claude_cli.run_claude("q", tools="Read"))
+        self.assertNotIn("--disallowedTools", cmd,
+                         "steps, diagnoses and builders must keep Agent")
+
+    def test_run_claude_forwards_disallowed_tools(self):
+        cmd = self._launched_cmd(lambda: claude_cli.run_claude(
+            "q", tools="Read", disallowed_tools="Agent"))
+        self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "Agent")
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1], "Read")
+
+    def test_ask_llm_withholds_agent_and_only_agent(self):
+        cmd = self._launched_cmd(lambda: claude_cli.ask_llm("q?"))
+        withheld = cmd[cmd.index("--disallowedTools") + 1].split(",")
+        self.assertEqual(withheld, ["Agent"],
+                         "Skill is not withheld, as for xml-wf-step")
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1], "Read")
+
+    def test_ask_llm_argv_loses_the_flag_when_the_constant_is_emptied(self):
+        with mock.patch.object(claude_cli, "ASK_DISALLOWED_TOOLS", None):
+            cmd = self._launched_cmd(lambda: claude_cli.ask_llm("q?"))
+        self.assertNotIn("--disallowedTools", cmd)
+
     def test_text_only_system_prompt_stays_inline_even_when_the_file_flag_is_supported(self):
         stdout = json.dumps({"result": "ok", "is_error": False,
                              "permission_denials": []})

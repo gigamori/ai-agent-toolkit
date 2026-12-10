@@ -546,7 +546,8 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
            tools: str | None = None, schema: str | None = None,
            timeout: int = 600, cwd: str | None = None,
            permission_mode: str | None = None,
-           kill_tree: bool = False) -> CliResult | tuple[int, str, str]:
+           kill_tree: bool = False,
+           disallowed_tools: str | None = None) -> CliResult | tuple[int, str, str]:
     """Resolve the executable, build argv, and execute -- the "command
     construction" + "execution" thirds of reliability-spec.md §3.1's
     three-way split (classification is `classify_result()`).
@@ -633,6 +634,8 @@ def _launch(prompt: str, *, system_prompt: str | None = None,
         cmd += ["--effort", effort]
     if tools:
         cmd += ["--allowedTools", tools]
+    if disallowed_tools:
+        cmd += ["--disallowedTools", disallowed_tools]
     if schema:
         cmd += ["--json-schema", schema]
     if permission_mode:
@@ -688,15 +691,22 @@ def run_claude(prompt: str, *, system_prompt: str | None = None,
                schema: str | None = None, timeout: int = 600,
                cwd: str | None = None,
                permission_mode: str | None = None,
-               kill_tree: bool = False) -> CliResult:
+               kill_tree: bool = False,
+               disallowed_tools: str | None = None) -> CliResult:
     result = _launch(prompt, system_prompt=system_prompt,
                      system_prompt_file=system_prompt_file, model=model,
                      effort=effort, tools=tools, schema=schema, timeout=timeout,
-                     cwd=cwd, permission_mode=permission_mode, kill_tree=kill_tree)
+                     cwd=cwd, permission_mode=permission_mode, kill_tree=kill_tree,
+                     disallowed_tools=disallowed_tools)
     if isinstance(result, CliResult):
         return result
     returncode, stdout, stderr = result
     return classify_result(returncode, stdout, stderr, schema=schema)
+
+
+# The ask= judge reads files and answers; it has no reason to delegate, so
+# Agent is withheld. Skill is not, as for xml-wf-step.
+ASK_DISALLOWED_TOOLS = "Agent"
 
 
 # model= takes a post-resolution concrete CLI model name, never a tier.
@@ -710,7 +720,8 @@ def ask_llm(question: str, *, model: str = "haiku", cwd: str | None = None,
     cost = 0.0
     for _ in range(2):
         res = run_claude(prompt, model=model, tools="Read", schema=ASK_SCHEMA,
-                         timeout=timeout, cwd=cwd)
+                         timeout=timeout, cwd=cwd,
+                         disallowed_tools=ASK_DISALLOWED_TOOLS)
         cost += res.cost_usd
         if res.ok and isinstance(res.structured, dict) and "answer" in res.structured:
             return bool(res.structured["answer"]), str(res.structured.get("reason", "")), cost

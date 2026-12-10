@@ -523,7 +523,8 @@ Write only the **difficulty class**, never a real model id:
 - A branch or loop uses **exactly one** of `test=` (a mechanical expression) or
   `ask=` (an AI yes/no judgment, `{var}`-interpolated). Prefer `test=` whenever
   the condition can be decided mechanically; reserve `ask=` for genuine semantic
-  judgments.
+  judgments. The judgment helper can read files; on Claude Code it is started
+  without the `Agent` tool, so it cannot start further agents.
 - `<while>` always needs `max`. If the condition is still true after `max`
   loops, it records a warning and continues — it is not a failure.
 - `<each>` gives you `{x}` (the item) and `{x_index}` (0, 1, 2, …) inside the

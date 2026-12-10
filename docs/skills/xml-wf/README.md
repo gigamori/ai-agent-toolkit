@@ -436,7 +436,8 @@ models` resolves, and otherwise stops before it creates a run dir (see [Pi
 setup](#pi-setup)). It never falls back to a `claude -p` or `pi -p` process and
 never moves to `--run-cc` / `--run-pi` by itself. `ask=` is the one exception:
 `wfrun ask` starts a CLI itself, is not a delegation, and works where
-delegation does not. On Pi an interrupted step is recorded and the run stops:
+delegation does not. On Claude Code that child is started without the `Agent`
+tool (`Skill` is kept). On Pi an interrupted step is recorded and the run stops:
 nothing observes a `subagent` child's stop, so there is no confirmed stop, judge
 or restart, and the run dir cannot be resumed. The options are `--run-pi`,
 `--run-cc` or a new run. A delegation the parent steered is not recorded

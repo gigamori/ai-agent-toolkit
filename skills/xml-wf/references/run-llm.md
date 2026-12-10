@@ -514,7 +514,7 @@ attempt files, and printed both paths.
      turn. No quoting the result or calling `record`. On a later turn, only
      if the person confirms they wrote the answer for that same unambiguous
      pending request, invoke move 2 once with its canonical answer path and
-     the same flags. Do not re-present, read, write, or watch the answer file.
+     move 2's human-path flags. Do not re-present, read, write, or watch the answer file.
    - **`decider: llm` — delegate it, the same way you delegate a step.**
      First issue the delegation:
      `$WFRUN decide <xml> <id> --result <run>/steps/<id>_result.md` prints

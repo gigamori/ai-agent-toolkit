@@ -408,6 +408,7 @@ Claude Code では、これを Agent 呼び出しの description にそのまま
 作る前に停止する（[Pi setup](#pi-setup) を参照）。`claude -p` や `pi -p` のプロセスへ
 フォールバックすることはなく、`--run-cc` / `--run-pi` へ自動で移ることもない。`ask=` だけが
 例外で、`wfrun ask` は自分で CLI を起動し、委譲ではなく、委譲が使えない環境でも動く。
+Claude Code では、その子は `Agent` ツール無しで起動される（`Skill` は残す）。
 Pi で中断したステップは記録されて run が止まる。`subagent` の子の停止を観測するものは
 無いので、確認された停止も判定役も再投入も無く、その run dir は再開できない。選択肢は
 `--run-pi`、`--run-cc`、新しい run である。親が steer した委譲も記録されない。
