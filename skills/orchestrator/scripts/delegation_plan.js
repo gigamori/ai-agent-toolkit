@@ -98,7 +98,7 @@ const NATIVE_ROUTES = [NATIVE_ROUTE_CURRENT, "native", "subagent"];
 const POLICY_REF_RECORDS = ["route-policy", "permission"];
 
 const CALL_SHAPES = {
-  pi: { required: ["agent", "task", "expectedResolution", "nested", "timeout"], optional: ["agentScope"] },
+  pi: { required: ["agent", "task", "expectedResolution", "nested", "timeout"], optional: ["agentScope", "contextMode", "handoff"] },
   cc: { required: ["description", "prompt", "subagent_type", "model", "run_in_background"], optional: [] },
 };
 const PI_AGENT_SCOPES = ["user", "project", "both"];
@@ -539,6 +539,16 @@ function declaredModelNote(record, turn) {
   return `WARNING turn ${turn.key} resolved ${resolved}, not among the declared ${declared.join(", ")}; the turn's model is used`;
 }
 
+// The path the assemble_turn.js lastReply sentence names, or null when the
+// handoff is not that sentence.
+function lastReplyPath(handoff) {
+  const template = require("./prompt_fragments.json").lastReply;
+  const [before, after] = template.split("<last reply path>");
+  if (typeof handoff !== "string" || handoff.length <= before.length + after.length) return null;
+  if (!handoff.startsWith(before) || !handoff.endsWith(after)) return null;
+  return handoff.slice(before.length, handoff.length - after.length);
+}
+
 // The harness and selection args of a saved assemble_turn.js call.
 function readCall(file) {
   let text;
@@ -569,6 +579,8 @@ function readCall(file) {
     ? isText(call.agent) && isText(call.task) && isText(call.expectedResolution) && call.nested === false
       && Number.isInteger(call.timeout) && call.timeout > 0 && call.timeout <= PI_MAX_TIMEOUT_SECONDS
       && (call.agentScope === undefined || PI_AGENT_SCOPES.includes(call.agentScope))
+      && (call.contextMode === undefined) === (call.handoff === undefined)
+      && (call.contextMode === undefined || (call.contextMode === "handoff" && isText(call.handoff)))
     : isText(call.description) && isText(call.prompt) && isText(call.subagent_type)
       && isText(call.model) && call.run_in_background === true;
   if (!valid) throw new UsageError(`${file}: ${harness} call field values do not match the assemble_turn.js output`);
@@ -578,6 +590,7 @@ function readCall(file) {
     deadline: harness === "pi" ? call.timeout : undefined,
     agent: harness === "pi" ? call.agent : call.subagent_type,
     agentScope: harness === "pi" ? call.agentScope : undefined,
+    handoff: harness === "pi" ? call.handoff : undefined,
   };
 }
 
@@ -1931,6 +1944,23 @@ function opDispatchCheck(args) {
       `dispatch agentScope differs from the approved one (${call.agentScope ?? "omitted"} vs ${plan.agent_scope ?? "omitted"})`);
   } else {
     checker.check(plan.agent_scope === undefined, where, `a Claude Code call carries no agentScope; the plan approved ${plan.agent_scope}`);
+  }
+  if (call.handoff !== undefined) {
+    if (turnEntry.kind !== "decision-rerun") {
+      checker.violation(where, `only a decision-rerun carries a handoff; ${turnKey} is ${turnEntry.kind}`);
+    } else {
+      const record = lastReplyPath(call.handoff);
+      let regular = false;
+      try {
+        regular = record !== null && util.samePath(path.dirname(util.absolutePath(record)), path.dirname(util.absolutePath(file)))
+          && fs.lstatSync(util.absolutePath(record)).isFile();
+      } catch {
+        regular = false;
+      }
+      checker.check(regular, where, record === null
+        ? "the handoff is not the assemble_turn.js sentence naming the previous attempt's record"
+        : `the handoff names ${record}, which is not a regular file in the run directory`);
+    }
   }
   checker.checkApprovedAgent(plan, where);
   checker.insertedAgents(turnKey);

@@ -96,7 +96,15 @@ function checkBody(value, name, quotations = true) {
 }
 const baseMode = (mode) => mode.replace(/^auto-/, "");
 
-function prompt(input) {
+function lastReplySentence(input) {
+  if (input.lastReply == null) return null;
+  if (input.kind !== "decision-rerun") fail("lastReply: only a decision-rerun takes the previous attempt's record");
+  const sentence = fragments.lastReply.replaceAll("<last reply path>", () => absolutePath(input.lastReply, "lastReply"));
+  checkBody(sentence, "lastReply", false);
+  return sentence;
+}
+
+function prompt(input, handoff) {
   if (!input || typeof input !== "object" || Array.isArray(input)) fail("input: expected object");
   const { mode, kind, role, task, part, inputs, project, deliverable, remaining, routedModelFork } = input;
   if (!modes.has(mode)) fail("mode: invalid autonomous mode");
@@ -128,6 +136,7 @@ function prompt(input) {
   if (part != null) pieces.push(`Part: ${part}`);
   if (hasAsk) pieces.push(input.taskSource === "user" ? fragments.approvedTask : fragments.modelTask);
   if (inputs.length) pieces.push(`Context to read: ${inputs.join(", ")}`);
+  if (handoff !== null && input.harness === "cc") pieces.push(handoff);
   if (project !== null) {
     if (!project || typeof project !== "object" || Array.isArray(project)) fail("project: expected resolved object or null");
     const name = text(project.name, "project.name");
@@ -175,7 +184,8 @@ function main() {
   } catch (error) {
     fail(`cannot read input: ${error.code ?? "not valid JSON"}`);
   }
-  const task = prompt(input);
+  const handoff = input && typeof input === "object" && !Array.isArray(input) ? lastReplySentence(input) : null;
+  const task = prompt(input, handoff);
   let result;
   if (input.harness === "pi") {
     text(input.agent, "agent");
@@ -185,6 +195,10 @@ function main() {
     if (input.agentScope != null) {
       if (!["user", "project", "both"].includes(input.agentScope)) fail("agentScope: invalid");
       result.agentScope = input.agentScope;
+    }
+    if (handoff !== null) {
+      result.contextMode = "handoff";
+      result.handoff = handoff;
     }
   } else if (input.harness === "cc") {
     text(input.description, "description");

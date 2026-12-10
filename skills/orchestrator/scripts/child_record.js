@@ -1,0 +1,231 @@
+// child_record.js -- pulls what a delegated turn left in its own record into a
+// small file in the run directory, so that the orchestrator never reads the
+// record itself.
+//
+//   node child_record.js extract --out <file.md>
+//        (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>])
+//        [--deliverable <file.md>]
+//
+// The record is a Pi child session file (the `childSessionPath` that the
+// subagent tool's wait / status results carry), or, on Claude Code, the
+// transcript of this session's agent delegated under `description`, found the
+// way cc_transcripts.js finds it.
+//
+// The last reply is the one the host itself reports as the child's output:
+// the first text block of the last assistant message that has a text block
+// (Pi: getFinalOutput of the subagent tool; Claude Code: the last message id,
+// its text blocks in order). It is written byte for byte after a fixed marker
+// line, up to the end of the file, with nothing added. `reply:` says whether
+// that message ended cleanly (`complete`), did not (`cut`), or no assistant
+// message has text (`none`, and the body reads `(no reply)`).
+//
+// With --deliverable the `## Decision request` section of that file (to the
+// next heading of level 1 or 2 outside code fences) is copied verbatim above
+// the marker.
+//
+// Prints one line, `OK child-record file=<out> source=<record> reply=<state>
+// decision-request=<copied|none|->`, and never any of the record's content.
+// The output file is created, never overwritten.
+//
+// Exit 0 written. Exit 1 refused (no record, unreadable, output exists).
+// Exit 64 usage. Exit 70 internal.
+//
+// Node's standard library only.
+
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const util = require("./gate_util");
+const { delegationTranscripts } = require("./cc_transcripts");
+
+const { Refusal, UsageError, jsonLines, parseArguments, requireFlag, runCli } = util;
+
+const SCRIPT = "child_record";
+const MARKER = "--- last reply (verbatim, to the end of this file) ---";
+const NO_REPLY = "(no reply)";
+const PI_CLEAN_STOP = "stop";
+const CC_CLEAN_STOP = "end_turn";
+const DECISION_HEADING = /^## Decision request[ \t]*$/;
+const SECTION_END = /^#{1,2}[ \t]/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+function textOf(block) {
+  return block && typeof block === "object" && block.type === "text" && typeof block.text === "string"
+    ? block.text
+    : null;
+}
+
+// The entries on the branch that ends at the last entry carrying an id, in
+// order from the root. A chain that breaks falls back to file order.
+function piBranch(entries) {
+  const byId = new Map();
+  let leaf = null;
+  for (const { entry } of entries) {
+    if (typeof entry.id === "string") {
+      byId.set(entry.id, entry);
+      leaf = entry;
+    }
+  }
+  if (leaf === null) return entries.map(({ entry }) => entry);
+  const branch = [];
+  const seen = new Set();
+  for (let at = leaf; at && !seen.has(at.id); at = byId.get(at.parentId)) {
+    seen.add(at.id);
+    branch.push(at);
+    if (at.parentId == null) return branch.reverse();
+  }
+  return entries.map(({ entry }) => entry);
+}
+
+function piReply(file) {
+  const entries = jsonLines(file);
+  const branch = piBranch(entries);
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    const message = entry.type === "message" ? entry.message : null;
+    if (!message || message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    const text = message.content.map(textOf).find((value) => value !== null);
+    if (text === undefined) continue;
+    return {
+      text,
+      entry: typeof entry.id === "string" ? entry.id : "-",
+      stopReason: typeof message.stopReason === "string" ? message.stopReason : "-",
+      clean: message.stopReason === PI_CLEAN_STOP,
+    };
+  }
+  return null;
+}
+
+function ccReply(file) {
+  const groups = [];
+  for (const { entry } of jsonLines(file)) {
+    const message = entry.message;
+    if (entry.type !== "assistant" || !message || message.role !== "assistant") continue;
+    const id = typeof message.id === "string" ? message.id : null;
+    let group = groups.length > 0 ? groups[groups.length - 1] : null;
+    if (group === null || id === null || group.id !== id) {
+      group = { id, texts: [], stopReason: null };
+      groups.push(group);
+    }
+    for (const block of Array.isArray(message.content) ? message.content : []) {
+      const text = textOf(block);
+      if (text !== null) group.texts.push(text);
+    }
+    if (typeof message.stop_reason === "string") group.stopReason = message.stop_reason;
+  }
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index];
+    if (group.texts.length === 0) continue;
+    return {
+      text: group.texts.join("\n"),
+      entry: group.id || "-",
+      stopReason: group.stopReason || "-",
+      clean: group.stopReason === CC_CLEAN_STOP,
+    };
+  }
+  return null;
+}
+
+function decisionRequest(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    throw new Refusal(`cannot read ${file} (${(err && err.code) || "IO"})`);
+  }
+  const lines = text.split("\n");
+  let fence = null;
+  let start = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].replace(/\r$/, "");
+    const open = FENCE.exec(line);
+    if (fence !== null) {
+      if (open && open[1][0] === fence[0] && open[1].length >= fence.length && line.trim() === open[1]) fence = null;
+      continue;
+    }
+    if (open) {
+      fence = open[1];
+      continue;
+    }
+    if (start < 0) {
+      if (DECISION_HEADING.test(line)) start = index;
+    } else if (SECTION_END.test(line)) {
+      return lines.slice(start, index).join("\n").replace(/\s+$/, "");
+    }
+  }
+  return start < 0 ? null : lines.slice(start).join("\n").replace(/\s+$/, "");
+}
+
+function readable(file) {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function opExtract(args) {
+  const { flags, positional } = parseArguments(args, ["out", "pi-session", "cc-desc", "cc-root", "deliverable"]);
+  if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
+  const outGiven = requireFlag(flags, "out");
+  if (!path.isAbsolute(outGiven)) throw new UsageError(`--out must be an absolute path: ${outGiven}`);
+  if (!outGiven.endsWith(".md")) throw new UsageError(`--out must end in .md: ${outGiven}`);
+  const out = util.absolutePath(outGiven);
+  const pi = flags["pi-session"];
+  const cc = flags["cc-desc"];
+  if ((pi === undefined) === (cc === undefined)) throw new UsageError("give exactly one of --pi-session and --cc-desc");
+  if (flags["cc-root"] !== undefined && cc === undefined) throw new UsageError("--cc-root goes with --cc-desc");
+
+  let source;
+  if (pi !== undefined) {
+    source = util.absolutePath(pi);
+    if (!readable(source)) throw new Refusal(`no readable child session at ${source}`);
+  } else {
+    const root = flags["cc-root"] === undefined ? undefined : util.absolutePath(flags["cc-root"]);
+    const found = delegationTranscripts(cc, root);
+    if (found.transcripts.length === 0) throw new Refusal(found.reason);
+    source = found.transcripts[0];
+  }
+  const reply = pi !== undefined ? piReply(source) : ccReply(source);
+
+  let request = "-";
+  let section = null;
+  if (flags.deliverable !== undefined) {
+    section = decisionRequest(util.absolutePath(flags.deliverable));
+    request = section === null ? "none" : "copied";
+  }
+
+  const state = reply === null ? "none" : reply.clean ? "complete" : "cut";
+  const head = [
+    `source: ${source.split(path.sep).join("/")}`,
+    `entry: ${reply === null ? "-" : reply.entry}`,
+    `stop-reason: ${reply === null ? "-" : reply.stopReason}`,
+    `reply: ${state}`,
+  ];
+  if (flags.deliverable !== undefined) {
+    head.push(`decision-request: ${request === "copied" ? `copied from ${util.absolutePath(flags.deliverable).split(path.sep).join("/")}` : "none"}`);
+  }
+  const parts = [head.join("\n")];
+  if (section !== null) parts.push(section);
+  const body = `${parts.join("\n\n")}\n\n${MARKER}\n${reply === null ? NO_REPLY : reply.text}`;
+
+  try {
+    fs.writeFileSync(out, body, { encoding: "utf8", flag: "wx" });
+  } catch (err) {
+    throw new Refusal(`cannot create ${out} (${(err && err.code) || "IO"})`);
+  }
+  process.stdout.write(`OK child-record file=${out.split(path.sep).join("/")} source=${source.split(path.sep).join("/")} reply=${state} decision-request=${request}\n`);
+  return 0;
+}
+
+const USAGE = [
+  `usage: node ${SCRIPT}.js extract --out <file.md> (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>]) [--deliverable <file.md>]`,
+];
+
+runCli(SCRIPT, USAGE, function main(args) {
+  const operation = args[0];
+  if (operation === "extract") return opExtract(args.slice(1));
+  throw new UsageError(`unknown operation: ${operation}`);
+});
