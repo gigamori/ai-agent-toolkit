@@ -423,7 +423,12 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
   the user, 2026-12-02), so a turn cannot delegate again. Claude Code publishes
   no child mark and its `Agent` call carries no per-call recursion flag; that
   structural limit, not anything in this skill, is what stops recursion here.
-- A child record's last reply is the text blocks, joined by one newline, of
-  the last message id in the transcript that has text. That this matches what
-  the `Agent` tool returned when one message carries several text blocks is
-  unverified; the usual reply is one block.
+- A child record's last reply is the last text block of the last message id in
+  the transcript that has text, which is what the `Agent` tool returns when one
+  message carries several (reported by the Pi Studio E2E on 25 transcripts whose last
+  message has two or more, and checked on one; the blocks before it, ahead of an
+  advisor call, are not kept).
+  A message with no `stop_reason` on any entry reads as `complete`: Claude Code
+  extracts only for a child the host returned as completed. A child resumed
+  after it returned has a longer transcript than the one the host reported; a
+  `decision-rerun`'s raising child is not normally resumed, so that case is not guarded.

@@ -154,6 +154,67 @@ test('cc: the transcript found by description gives the last message id text', (
   assert.match(missing.stderr, /no transcript of an agent delegated as 'no such turn'/);
 });
 
+function ccExtract(entries) {
+  const root = fresh('projects');
+  const agents = path.join(root, 'proj', 'sess-1', 'subagents');
+  fs.mkdirSync(agents, {recursive:true});
+  fs.writeFileSync(path.join(agents, 'agent-a1.meta.json'), JSON.stringify({description:'mo-run 05 decision-rerun'}));
+  jsonl(path.join(agents, 'agent-a1.jsonl'), entries);
+  const out = fresh('cc-last-reply.md');
+  const r = run(['extract', '--out', out, '--cc-desc', 'mo-run 05 decision-rerun', '--cc-root', root], {CLAUDE_CODE_SESSION_ID:'sess-1'});
+  assert.equal(r.status, 0, r.stderr);
+  return {r, ...lastReply(out)};
+}
+
+test('cc: several text blocks in the last message give only the last block, as the Agent tool returns it', () => {
+  const block = (content, stop) => ({type:'assistant', message:{id:'m2', role:'assistant', content:[content], stop_reason:stop}});
+  const {r, head, reply} = ccExtract([
+    {type:'user', message:{role:'user', content:'task'}},
+    block({type:'text', text:'before the advisor call'}, null),
+    block({type:'server_tool_use', id:'s1', name:'advisor', input:{}}, null),
+    block({type:'advisor_tool_result', tool_use_id:'s1', content:[]}, null),
+    block({type:'thinking', thinking:''}, null),
+    block({type:'text', text:replyText}, 'end_turn'),
+  ]);
+  assert.match(r.stdout, / reply=complete /);
+  assert.equal(reply, replyText, 'the extraction must equal the final text block the host returns');
+  assert.match(head, /^entry: m2$/m);
+});
+
+test('cc: a last message whose entries all lack stop_reason is complete', () => {
+  const {r, head, reply} = ccExtract([
+    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'done'}], stop_reason:null}},
+    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'final'}]}},
+  ]);
+  assert.match(r.stdout, / reply=complete /);
+  assert.equal(reply, 'final');
+  assert.match(head, /^reply: complete$/m);
+  assert.match(head, /^stop-reason: -$/m);
+});
+
+test('cc: a stop_reason other than end_turn stays cut', () => {
+  const {r, head} = ccExtract([
+    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'half'}], stop_reason:'max_tokens'}},
+  ]);
+  assert.match(r.stdout, / reply=cut /);
+  assert.match(head, /^stop-reason: max_tokens$/m);
+});
+
+test('pi: an empty text in the last message is no reply, with that message kept in the header', () => {
+  const session = piSession((add) => {
+    add({role:'assistant', content:[{type:'thinking', thinking:'h'}, {type:'text', text:'Running sleep now.'}, {type:'toolCall', id:'t1', name:'bash', arguments:{}}], stopReason:'toolUse'});
+    add({role:'assistant', content:[{type:'text', text:''}], stopReason:'aborted'});
+  });
+  const out = fresh('empty-last-reply.md');
+  const r = run(['extract', '--out', out, '--pi-session', session]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, / reply=none /);
+  const {head, reply} = lastReply(out);
+  assert.equal(reply, '(no reply)', 'an earlier message text must not stand in for an empty final reply');
+  assert.match(head, /^reply: none$/m);
+  assert.match(head, /^stop-reason: aborted$/m);
+});
+
 test('refusals and usage errors', () => {
   const session = piSession((add) => { add({role:'assistant', content:[{type:'text', text:'x'}], stopReason:'stop'}); });
   const out = fresh('i-last-reply.md');

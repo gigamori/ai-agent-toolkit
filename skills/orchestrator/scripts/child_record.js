@@ -13,11 +13,14 @@
 //
 // The last reply is the one the host itself reports as the child's output:
 // the first text block of the last assistant message that has a text block
-// (Pi: getFinalOutput of the subagent tool; Claude Code: the last message id,
-// its text blocks in order). It is written byte for byte after a fixed marker
-// line, up to the end of the file, with nothing added. `reply:` says whether
-// that message ended cleanly (`complete`), did not (`cut`), or no assistant
-// message has text (`none`, and the body reads `(no reply)`).
+// (Pi: getFinalOutput of the subagent tool), or the last text block of the
+// last message id that has one (Claude Code: what the Agent tool returns).
+// It is written byte for byte after a fixed marker line, up to the end of the
+// file, with nothing added. `reply:` says whether that message ended cleanly
+// (`complete`), did not (`cut`), or the host's reply is empty or no assistant
+// message has a text block (`none`, and the body reads `(no reply)`). A Claude
+// Code message that carries no stop_reason at all is read as `complete`: the
+// extraction runs only for a child the host returned as completed.
 //
 // With --deliverable the `## Decision request` section of that file (to the
 // next heading of level 1 or 2 outside code fences) is copied verbatim above
@@ -90,6 +93,7 @@ function piReply(file) {
     if (text === undefined) continue;
     return {
       text,
+      empty: text.trim() === "",
       entry: typeof entry.id === "string" ? entry.id : "-",
       stopReason: typeof message.stopReason === "string" ? message.stopReason : "-",
       clean: message.stopReason === PI_CLEAN_STOP,
@@ -106,23 +110,24 @@ function ccReply(file) {
     const id = typeof message.id === "string" ? message.id : null;
     let group = groups.length > 0 ? groups[groups.length - 1] : null;
     if (group === null || id === null || group.id !== id) {
-      group = { id, texts: [], stopReason: null };
+      group = { id, last: null, stopReason: null };
       groups.push(group);
     }
     for (const block of Array.isArray(message.content) ? message.content : []) {
       const text = textOf(block);
-      if (text !== null) group.texts.push(text);
+      if (text !== null) group.last = text;
     }
     if (typeof message.stop_reason === "string") group.stopReason = message.stop_reason;
   }
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index];
-    if (group.texts.length === 0) continue;
+    if (group.last === null) continue;
     return {
-      text: group.texts.join("\n"),
+      text: group.last,
+      empty: group.last.trim() === "",
       entry: group.id || "-",
       stopReason: group.stopReason || "-",
-      clean: group.stopReason === CC_CLEAN_STOP,
+      clean: group.stopReason === null || group.stopReason === CC_CLEAN_STOP,
     };
   }
   return null;
@@ -197,7 +202,8 @@ function opExtract(args) {
     request = section === null ? "none" : "copied";
   }
 
-  const state = reply === null ? "none" : reply.clean ? "complete" : "cut";
+  const noReply = reply === null || reply.empty;
+  const state = noReply ? "none" : reply.clean ? "complete" : "cut";
   const head = [
     `source: ${source.split(path.sep).join("/")}`,
     `entry: ${reply === null ? "-" : reply.entry}`,
@@ -209,7 +215,7 @@ function opExtract(args) {
   }
   const parts = [head.join("\n")];
   if (section !== null) parts.push(section);
-  const body = `${parts.join("\n\n")}\n\n${MARKER}\n${reply === null ? NO_REPLY : reply.text}`;
+  const body = `${parts.join("\n\n")}\n\n${MARKER}\n${noReply ? NO_REPLY : reply.text}`;
 
   try {
     fs.writeFileSync(out, body, { encoding: "utf8", flag: "wx" });
