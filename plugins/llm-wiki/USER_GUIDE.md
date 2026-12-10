@@ -728,7 +728,7 @@ copy leaves it in place, and a plain re-run does not offer its turns again, so r
 "not in planned cluster" means Stage 2 returned a page the plan did not contain. With the
 granular CLI a left-out page is caught by `finish success`, which rolls back, exits 3 and names
 the pages after "omits planned rel_path(s)". A page the plan did not contain is refused by
-`ingest-apply` itself when the call carries its cluster ordinal: it exits 1 with
+`ingest-apply` itself (every call carries its cluster ordinal): it exits 1 with
 `REJECTED cluster_pageset` and "not in planned cluster", writes nothing and records no receipt,
 and leaves the transaction open for `finish fail`.
 

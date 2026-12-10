@@ -124,7 +124,7 @@ def test_rollback_restores_the_prior_log_content(tmp_path):
 
     first = drv.begin(str(tmp_path), _src(tmp_path, "one.txt", "kept"),
                       kind="fe_b", external="https://example.com/one")
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="one", txn=txn_of(str(tmp_path)))
+    drv.finish(str(tmp_path), "success", title="one", txn=txn_of(str(tmp_path)))
     assert len(srl.read_entries(tmp_path)) == 1
 
     drv.begin(str(tmp_path), _src(tmp_path, "two.txt", "discarded"),
@@ -154,7 +154,7 @@ def test_dedup_noop_appends_nothing(tmp_path):
     body = "same content twice"
     drv.begin(str(tmp_path), _src(tmp_path, "one.txt", body), kind="fe_b",
               external="https://example.com/first")
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="one", txn=txn_of(str(tmp_path)))
+    drv.finish(str(tmp_path), "success", title="one", txn=txn_of(str(tmp_path)))
     assert len(srl.read_entries(tmp_path)) == 1
 
     out = drv.begin(str(tmp_path), _src(tmp_path, "two.txt", body), kind="fe_b",

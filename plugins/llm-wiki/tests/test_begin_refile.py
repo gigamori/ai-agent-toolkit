@@ -64,7 +64,7 @@ def _begin(root, sid, kind, turns_path, **kw):
 
 
 def _commit(root, title=None):
-    return drv.finish(str(root), "success", expected_pages=[], title=title, txn=txn_of(str(root)))
+    return drv.finish(str(root), "success", title=title, txn=txn_of(str(root)))
 
 
 def _raw_text(root, out):

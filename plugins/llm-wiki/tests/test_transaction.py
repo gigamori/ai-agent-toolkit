@@ -19,7 +19,8 @@ def test_lock_excludes_concurrent_ingest(tmp_path):
 
 def test_stale_lock_only_residue_reclaimed_when_owner_dead(tmp_path):
     lock = tmp_path / tx.LOCK_NAME
-    lock.write_text(str(2**31 - 1), encoding="utf-8")
+    lock.write_text(json.dumps({"pid": 2**31 - 1, "token": "abc"}),
+                    encoding="utf-8")
     h = tx.acquire_lock(tmp_path)
     try:
         assert json.loads(lock.read_text(encoding="utf-8"))["pid"] == os.getpid()
@@ -29,15 +30,17 @@ def test_stale_lock_only_residue_reclaimed_when_owner_dead(tmp_path):
 
 def test_live_lock_not_reclaimed(tmp_path):
     lock = tmp_path / tx.LOCK_NAME
-    lock.write_text(str(os.getpid()), encoding="utf-8")
+    lock.write_text(json.dumps({"pid": os.getpid(), "token": "abc"}),
+                    encoding="utf-8")
     with pytest.raises(tx.LockHeld):
         tx.acquire_lock(tmp_path)
     lock.unlink()
 
 
-def test_unparseable_lock_not_reclaimed(tmp_path):
+@pytest.mark.parametrize("content", ["not-a-pid", str(2**31 - 1)])
+def test_unparseable_lock_not_reclaimed(tmp_path, content):
     lock = tmp_path / tx.LOCK_NAME
-    lock.write_text("not-a-pid", encoding="utf-8")
+    lock.write_text(content, encoding="utf-8")
     with pytest.raises(tx.LockHeld):
         tx.acquire_lock(tmp_path)
     lock.unlink()

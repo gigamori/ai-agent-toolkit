@@ -149,10 +149,8 @@ def _pid_alive(pid: int) -> bool:
 def _read_lock(path: Path) -> "dict | None":
     """Parse the lock file's `{pid, token}` record, or None if unreadable.
 
-    The lock is JSON since DEC-R1=D (was a bare pid). A legacy bare-int lock
-    (written by a pre-DEC version mid-upgrade) is tolerated as `{pid, token:None}`
-    so an in-flight upgrade does not wedge. Unreadable/garbage -> None (the caller
-    fails closed and treats the lock as held).
+    Anything but a JSON object (unreadable, garbage, a bare pid) -> None: the
+    caller fails closed and treats the lock as held.
     """
     try:
         raw = path.read_text(encoding="utf-8").strip()
@@ -164,8 +162,6 @@ def _read_lock(path: Path) -> "dict | None":
         data = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    if isinstance(data, int):                   # legacy bare-int lock content
-        return {"pid": data, "token": None}     # (a bare int is valid JSON)
     if isinstance(data, dict):
         return data
     return None

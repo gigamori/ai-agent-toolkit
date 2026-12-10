@@ -52,6 +52,10 @@ def test_missing_verb_is_ex_usage():
     ["promote", "/x"],
     ["lint"],
     ["ingest-apply", "/x"],
+    ["ingest-apply", "/x", "fe_b", "--txn=t"],
+    ["ingest-apply", "/x", "fe_b", "--txn=t", ""],
+    ["resolve-root", "/x"],
+    ["resolve-root", "--bogus"],
     ["reindex"],
     ["toggle"],
     ["toggle", "set", "/x"],
@@ -82,7 +86,7 @@ def test_declare_not_a_wiki_is_sentinel_rc2(tmp_path):
 
 def test_ingest_apply_no_journal_is_sentinel_rc2(tmp_path):
     root = _make_wiki(tmp_path)
-    rc, _, err = _run(["ingest-apply", root, "fe_b", "--txn=x"], stdin="[]")
+    rc, _, err = _run(["ingest-apply", root, "fe_b", "--txn=x", "0"], stdin="[]")
     assert rc == 2 and "REFUSED no-journal" in err
 
 
@@ -185,49 +189,19 @@ def test_resolve_root_sid_explain_line_absent_on_happy_path(tmp_path, monkeypatc
     assert "pj-skip:" not in err
 
 
-def test_resolve_root_without_sid_emits_no_explain_line(tmp_path, monkeypatch):
+def test_resolve_root_without_sid_skips_pj_without_an_explain_line(tmp_path, monkeypatch):
     monkeypatch.delenv("TASKFLOW_PROJECT_ROOTS", raising=False)
     monkeypatch.chdir(tmp_path)
     projects = tmp_path / "_projects"
     state = projects / "_state"
     state.mkdir(parents=True)
     _make_pj_wiki(projects, "projA")
-    _make_pj_wiki(projects, "projB")
-    fileA = state / f"{_sid(1)}.json"
-    fileA.write_text(json.dumps({"project": "projA"}), encoding="utf-8")
-    fileB = state / f"{_sid(2)}.json"
-    fileB.write_text(json.dumps({"project": "projB"}), encoding="utf-8")
-    os.utime(fileA, (1_000, 1_000))
-    os.utime(fileB, (2_000, 2_000))
+    (state / f"{_sid(1)}.json").write_text(json.dumps({"project": "projA"}),
+                                          encoding="utf-8")
 
     rc, out, err = _run(["resolve-root"])
-    assert rc == 0
+    assert rc == 2 and "NO-WIKI" in err, "without --sid no state file is read"
     assert "pj-skip:" not in err
-
-
-def test_resolve_root_without_sid_uses_mtime_latest(tmp_path, monkeypatch):
-    monkeypatch.delenv("TASKFLOW_PROJECT_ROOTS", raising=False)
-    monkeypatch.chdir(tmp_path)
-    projects = tmp_path / "_projects"
-    state = projects / "_state"
-    state.mkdir(parents=True)
-    _make_pj_wiki(projects, "projA")
-    wiki_b = _make_pj_wiki(projects, "projB")
-    fileA = state / f"{_sid(1)}.json"
-    fileA.write_text(json.dumps({"project": "projA"}), encoding="utf-8")
-    fileB = state / f"{_sid(2)}.json"
-    fileB.write_text(json.dumps({"project": "projB"}), encoding="utf-8")
-    os.utime(fileA, (1_000, 1_000))
-    os.utime(fileB, (2_000, 2_000))
-
-    rc, out, _ = _run(["resolve-root"])
-    assert rc == 0
-    root_line = out.splitlines()[0].strip()
-    assert (
-        root_line == str(wiki_b.resolve())
-        or root_line == str(wiki_b)
-        or root_line == wiki_b.resolve().as_posix()
-    )
 
 
 def test_file_content_file_is_read_instead_of_stdin(tmp_path):

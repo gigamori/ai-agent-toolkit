@@ -39,7 +39,7 @@ Verbs (bin/llmwiki, dep-free):
     promote      <root> <rel> -> promote.promote (move; AFTER human approval)
     lint         <root>       -> link_lint.{build_graph,lint} + wiki_index.check_integrity
     init         <root>       -> wiki_init.main (argv-CLI, subordinated)
-    ingest-apply <root> <origin> --txn=<token> [<cluster_ordinal>]
+    ingest-apply <root> <origin> --txn=<token> <cluster_ordinal>
                               -> write_tool.WriteSession (STDIN JSON manifest;
                                  every origin: a dated line an existing page has
                                  and its replacement lacks is added at the end of
@@ -94,14 +94,12 @@ def _resolve_root(argv: list[str]) -> int:
 
     # `resolve-root [--root R] [--sid S]`: `--root` is the explicit root override
     # (documented surface); `--sid` is the session id threaded to the resolver so
-    # the pj scope reads `_projects/_state/<sid>.json` first (theme1 i:63 — without
-    # it concurrent sessions on different pj cross-talk via mtime-latest). Both may
-    # also use `--flag=value`. A bare positional is still accepted as the root
-    # (back-compat). An empty value falls through to existence-based resolution.
+    # the pj scope reads `_projects/_state/<sid>.json` (theme1 i:63); without it
+    # the pj scope is skipped. Both may also use `--flag=value`. Any other argument is a usage error (EX_USAGE). An
+    # empty value falls through to existence-based resolution.
     #
     # `explain=True`: when a `--sid` WAS given and `_projects/_state/<sid>.json`
-    # carries no usable `project`, the resolver skips pj rather than falling back
-    # to a mtime-latest scan of another session's state, and prints one
+    # carries no usable `project`, the resolver skips pj and prints one
     # `pj-skip: ...` line on stderr. Diagnostic only — stdout (root, then scope)
     # and the exit code (0 / 2 NO-WIKI) are unchanged, and readers must keep
     # branching on the exit status, not on stderr text.
@@ -130,9 +128,9 @@ def _resolve_root(argv: list[str]) -> int:
             sid = val if val else None
             i += 1
             continue
-        if arg is None and a:
-            arg = a
-        i += 1
+        print(f"resolve-root: unexpected argument {a!r}; "
+              "usage: resolve-root [--root R] [--sid S]", file=sys.stderr)
+        return EX_USAGE
     res = wiki_root_resolver.resolve(arg, session_id=sid, explain=True)
     if res is None:
         print("NO-WIKI", file=sys.stderr)
@@ -639,24 +637,20 @@ def _ingest_apply(argv: list[str]) -> int:
         else:
             rest.append(tok)
     argv = rest
-    if len(argv) < 2 or not txn_token:
+    if len(argv) < 3 or not txn_token:
         print("usage: ingest-apply <root> <origin> --txn=<token> "
-              "[<cluster_ordinal>] (manifest JSON on STDIN)", file=sys.stderr)
+              "<cluster_ordinal> (manifest JSON on STDIN)", file=sys.stderr)
         return EX_USAGE
     root, fe_origin = argv[0], argv[1]
-    # C2 (Option C): the OPTIONAL 3rd arg is the 0-based cluster ordinal that
-    # plan-fanout assigned to this cluster. When present, this run appends a
-    # dispatch receipt to the sidecar (below) so `finish` can prove the cluster
-    # ran; when absent, behavior is unchanged (single-file / non-clustered
-    # callers and the existing origin/utf8 tests pass no ordinal).
-    cluster_ordinal: "int | None" = None
-    if len(argv) >= 3 and argv[2] != "":
-        try:
-            cluster_ordinal = int(argv[2])
-        except ValueError:
-            print(f"ingest-apply: cluster ordinal must be an integer, got "
-                  f"{argv[2]!r}", file=sys.stderr)
-            return EX_USAGE
+    # C2 (Option C): the 3rd arg is the 0-based cluster ordinal that plan-fanout
+    # assigned to this cluster. This run appends a dispatch receipt to the
+    # sidecar (below) so `finish` can prove the cluster ran.
+    try:
+        cluster_ordinal = int(argv[2])
+    except ValueError:
+        print(f"ingest-apply: cluster ordinal must be an integer, got "
+              f"{argv[2]!r}", file=sys.stderr)
+        return EX_USAGE
     # The mark goes up before the sidecar is read, so `abort` (which claims the
     # sidecar, then looks for live marks) cannot roll the transaction back under
     # this call. No journal dir -> no mark, and the check below refuses anyway.
@@ -668,7 +662,7 @@ def _ingest_apply(argv: list[str]) -> int:
 
 
 def _ingest_apply_owned(root: str, fe_origin: str,
-                        cluster_ordinal: "int | None", txn_token: str) -> int:
+                        cluster_ordinal: int, txn_token: str) -> int:
     from pathlib import Path
 
     from llmwiki.core import history
@@ -710,11 +704,10 @@ def _ingest_apply_owned(root: str, fe_origin: str,
             raise WriteRejected(exc.reason, exc.gate) from exc
         # A cluster ordinal names the planned cluster this call belongs to: a
         # page outside that cluster is rejected before any write or receipt, the
-        # same gate `apply-finish` uses. Without an ordinal, or without a plan or
-        # a cluster at that ordinal, there is nothing to compare with.
+        # same gate `apply-finish` uses. Without a plan or a cluster at that
+        # ordinal, there is nothing to compare with.
         planned = txn.get("planned_clusters")
-        if (cluster_ordinal is not None and planned is not None
-                and 0 <= cluster_ordinal < len(planned)):
+        if planned is not None and 0 <= cluster_ordinal < len(planned):
             planned_rels = {p.replace("\\", "/") for p in planned[cluster_ordinal]}
             extra = {e["rel_path"].replace("\\", "/") for e in manifest} - planned_rels
             if extra:
@@ -738,17 +731,16 @@ def _ingest_apply_owned(root: str, fe_origin: str,
             print(note, file=sys.stderr)
         # C2 (Option C): append this cluster's dispatch receipt to the sidecar
         # (driver-owned state, never LLM-threaded — same file the budget read
-        # above came from). `finish` (expected_pages omitted) checks every
+        # above came from). `finish` checks every
         # plan-fanout ordinal has a receipt and every planned rel_path appears in
         # `applied_written`. An empty manifest still records its ordinal (written
         # may be []), so `finish` can name the planned pages it left out rather
         # than read the call as a dropped cluster. Read-modify-write preserves the begin/plan-fanout
         # keys already in the sidecar.
-        if cluster_ordinal is not None:
-            txn.setdefault("applied_clusters", []).append(cluster_ordinal)
-            txn.setdefault("applied_written", []).extend(written)
-            sidecar.write_text(json.dumps(txn, ensure_ascii=False, indent=2),
-                               encoding="utf-8")
+        txn.setdefault("applied_clusters", []).append(cluster_ordinal)
+        txn.setdefault("applied_written", []).extend(written)
+        sidecar.write_text(json.dumps(txn, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
     except WriteRejected as e:
         print("REJECTED", e.gate, e.reason)
         raise

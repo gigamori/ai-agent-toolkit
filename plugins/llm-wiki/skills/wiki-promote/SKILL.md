@@ -21,9 +21,8 @@ pass it as `prompt_root`, else pass nothing:
 Also capture the running session's own id as `SID` via the `${CLAUDE_SESSION_ID}`
 skill-template substitution (the harness replaces this placeholder with the literal
 session id before you see this text — it is NOT an OS env var) and thread it as `--sid`
-so the resolver's session-aware pj fast-path (`_projects/_state/<sid>.json` read first,
-D6) fires instead of degrading to a mtime-latest scan that can cross-talk between
-concurrent sessions on different projects:
+so the resolver's pj scope reads this session's own `_projects/_state/<sid>.json` (D6);
+without `--sid` the pj scope is skipped:
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root --sid "${CLAUDE_SESSION_ID}"

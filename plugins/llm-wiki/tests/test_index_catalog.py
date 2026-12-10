@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from txn_support import txn_of
+from txn_support import stage1_file, txn_of
 from llmwiki import cli
 from llmwiki.core import catalog, wiki_index
 from llmwiki.ingest import apply_finish as af
@@ -162,7 +162,7 @@ def test_apply_finish_leaves_a_catalog_row_for_the_new_page(tmp_path):
     src = tmp_path / "input.txt"
     src.write_text("catalog row fixture", encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k="1")
-    drv.plan_fanout(str(tmp_path), '["wiki/topic.md"]', txn=txn_of(str(tmp_path)))
+    drv.plan_fanout(str(tmp_path), stage1_file(str(tmp_path), ["wiki/topic.md"]), txn=txn_of(str(tmp_path)))
     manifest = tmp_path.parent / "catalog-row-manifest.json"
     manifest.write_text(
         '[{"rel_path": "wiki/topic.md", "content": "# Topic\\n\\nAbout the topic.\\n"}]',

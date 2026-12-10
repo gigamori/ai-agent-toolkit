@@ -100,8 +100,8 @@ taking the range flag and the narrowing text (Step 0a) from the rest of `$ARGUME
 Capture the running session's own id as `SID` via the `${CLAUDE_SESSION_ID}`
 skill-template substitution (the harness replaces this placeholder with the literal
 session id before you see this text — it is not an OS env var). `SID` is BOTH the
-resolver's session-aware pj fast-path input (`--sid`, so it does not degrade to a
-mtime-latest scan that can cross-talk between concurrent sessions) AND this command's
+resolver's pj-scope input (`--sid`: the pj scope reads this session's own state file,
+and is skipped without it) AND this command's
 ingest source:
 
 ```bash
@@ -310,7 +310,7 @@ line as a reader who has not seen this conversation."
 
 Stage1 returns a single JSON object — `{"touched": [rel_path, …], "edits": [{rel_path,
 op, title, summary, proposal}, …], "contradictions": […], "doc_type": …}` (its agent-def Step 3
-contract; a prose/Markdown blob makes `plan-fanout` fail `neither a file nor JSON`).
+contract; a prose/Markdown blob makes `plan-fanout` fail `stage1 proposal file is not JSON`).
 **Write it once**, exactly as returned, to the absolute `stage1_blob_path` from `begin`'s
 JSON — **use that path verbatim; do not reconstruct a temp path yourself** (#1). Call it
 `$STAGE1_BLOB_PATH`. From here the blob is passed by path only, never re-inlined.

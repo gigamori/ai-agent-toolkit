@@ -10,6 +10,7 @@ import pytest
 from llmwiki import cli
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.write import transaction as tx
+from txn_support import stage1_file
 
 _PKG_ROOT = Path(__file__).resolve().parent.parent
 _DEAD_PID = 2**31 - 1
@@ -57,7 +58,7 @@ def _open(tmp_path, planned=True, body="content owned by A"):
     drv.begin(str(root), str(_source(tmp_path, "a.txt", body)), kind="fe_b")
     txn = json.loads((root / drv.SIDECAR_NAME).read_text(encoding="utf-8"))["lock_token"]
     if planned:
-        assert drv.main(["plan-fanout", str(root), "[]", f"--txn={txn}"]) == 0
+        assert drv.main(["plan-fanout", str(root), stage1_file(str(root), []), f"--txn={txn}"]) == 0
     return root, txn
 
 
@@ -73,9 +74,9 @@ def _proc(*args):
 def _invoke(verb, root, txn_args, monkeypatch):
     if verb == "ingest-apply":
         monkeypatch.setattr(sys, "stdin", io.StringIO("[]"))
-        return cli._ingest_apply([str(root), "fe_b", *txn_args])
+        return cli._ingest_apply([str(root), "fe_b", *txn_args, "0"])
     if verb == "plan-fanout":
-        return drv.main(["plan-fanout", str(root), "[]", *txn_args])
+        return drv.main(["plan-fanout", str(root), stage1_file(str(root), []), *txn_args])
     if verb == "apply-finish":
         from llmwiki.ingest import apply_finish as af
         return af.run_apply_finish_cli([str(root), "fe_b", *txn_args])
@@ -119,7 +120,7 @@ def test_loser_of_a_lock_held_begin_cannot_close_or_roll_back_the_winner(tmp_pat
     assert bare_abort.returncode == 2
     assert _snapshot(root) == before, (
         "neither call may change a byte of the winner's lock, sidecar, journal or raw")
-    nxt = _proc("plan-fanout", root, "[]", f"--txn={token_a}")
+    nxt = _proc("plan-fanout", root, stage1_file(str(root), []), f"--txn={token_a}")
     assert nxt.returncode == 0, nxt.stderr
     done = _proc("finish", root, "success", f"--txn={token_a}")
     assert done.returncode == 0, done.stderr
@@ -178,7 +179,7 @@ def test_plan_fanout_leaves_an_in_progress_mark_while_it_runs(tmp_path, monkeypa
         return real(proposal)
 
     monkeypatch.setattr(drv, "_load_touched", spy)
-    drv.plan_fanout(str(root), "[]", txn=txn)
+    drv.plan_fanout(str(root), stage1_file(str(root), []), txn=txn)
     assert seen["marks"] == [f"active-{os.getpid()}"]
 
 
@@ -341,7 +342,7 @@ def test_a_verb_started_after_the_claim_finds_no_sidecar(tmp_path, monkeypatch, 
     root, txn = _open(tmp_path)
 
     def late_verb(r):
-        return drv.main(["plan-fanout", str(r), "[]", f"--txn={txn}"])
+        return drv.main(["plan-fanout", str(r), stage1_file(str(r), []), f"--txn={txn}"])
 
     seen = _interrupt_after_claim(monkeypatch, late_verb)
     assert drv.main(["abort", str(root), f"--txn={txn}"]) == 0

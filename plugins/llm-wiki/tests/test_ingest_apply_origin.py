@@ -23,7 +23,7 @@ def _init_wiki_with_txn(tmp_path, origin="fe_b", max_bytes=10485760):
 
 def _run_ingest_apply(monkeypatch, root, origin, manifest) -> int:
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(manifest)))
-    return cli._ingest_apply([str(root), origin, "--txn=tok-fixture"])
+    return cli._ingest_apply([str(root), origin, "--txn=tok-fixture", "0"])
 
 
 def test_fe_pi_log_maps_to_derived_tier(tmp_path, monkeypatch):

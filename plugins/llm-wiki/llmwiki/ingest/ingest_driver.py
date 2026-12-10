@@ -72,10 +72,10 @@ budget, opening no transaction):
     `<ts>_<sid>.jsonl` (NOT `<sid>.jsonl` like cc), so `Path(source).stem` on a
     pi filename would extract the wrong value. A path passed by mistake fails
     closed as a pi ProjectionError (file-not-found for the bogus "sid") -> exit 3.
-    F-1: when `--turns` is given, the turns JSON's `"origin"` is checked against
-    the resolved `--kind`; a mismatch is a fail-closed DriverError (a missing
-    `"origin"` key, from older project-batch output, is treated as `fe_b_prime`
-    for backward compatibility).
+    F-1: when `--turns` is given, the turns JSON must be the `{sid, origin,
+    turns}` object `project-batch` writes, and its `"origin"` is checked against
+    the resolved `--kind`; a missing `"origin"` or a mismatch is a fail-closed
+    DriverUsageError.
     D14: `--turns` entries are additionally HASH-VERIFIED — each entry's carried
     `hash` must equal `ledger.compute_hash(role, text)` of that same entry, so a
     caller (the `/wiki-file` narrowing flow) may only REMOVE entries, never edit
@@ -129,7 +129,7 @@ budget, opening no transaction):
     value used to be dropped silently at the `_FE_BY_ORIGIN` dispatch. A local
     absolute path is refused too (D12 keeps absolute paths out of a wiki).
 
-  plan-fanout <root> <stage1_proposal_path_or_json> --txn=<token>
+  plan-fanout <root> <stage1_proposal_path> --txn=<token>
     touched <= k -> one cluster; touched > k -> ceil(touched/k) clusters each
     <= k. touched > max_count -> DriverError (F2 ingest-grain budget / human gate,
     since the per-worker WriteSession budget would otherwise be multiplied by the
@@ -142,8 +142,8 @@ budget, opening no transaction):
     sidecar.
 
   finish <root> <outcome:success|fail> --txn=<token>
-    reconstruct lock handle + checkpoint from the sidecar -> join (confirm
-    expected pages on disk) -> wiki_index.regenerate -> wiki_log.append
+    reconstruct lock handle + checkpoint from the sidecar -> join (every
+    plan-fanout cluster has an ingest-apply receipt) -> wiki_index.regenerate -> wiki_log.append
     (FE-dispatched prefix) -> transaction.commit (discard journal, success) OR
     transaction.rollback (replay journal, fail) -> transaction.release_lock
     (always) -> delete the sidecar. Print {committed:true} or {rolled_back:true}.
@@ -925,11 +925,13 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
             # source's sid (a mismatched pairing would silently mis-attribute a
             # session's turns). The batch file records its sid under "sid"; each
             # turn's provenance also carries the owning sid on the first entry.
-            turns_sid = extracted.get("sid") if isinstance(extracted, dict) else None
-            turns_origin = (extracted.get("origin") if isinstance(extracted, dict)
-                            else None)
-            turn_list = (extracted.get("turns") if isinstance(extracted, dict)
-                         else extracted)
+            if not isinstance(extracted, dict):
+                raise DriverUsageError(
+                    "--turns JSON must be the {sid, origin, turns:[...]} object "
+                    "project-batch writes")
+            turns_sid = extracted.get("sid")
+            turns_origin = extracted.get("origin")
+            turn_list = extracted.get("turns")
             if turns_sid is not None and turns_sid != sid:
                 raise DriverUsageError(
                     f"--turns sid mismatch: file is for {turns_sid!r} but source "
@@ -939,18 +941,21 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
             # a cc-extracted turn dict (key `projected_text`) reach the pi
             # projector's `project_from_turns` (which reads `turn["text"]`),
             # silently skipping every turn as textless -> an empty "successful"
-            # ingest. A missing "origin" key (older project-batch output,
-            # pre-dating this field) is treated as `fe_b_prime` (backward-compat
-            # default; F-1 design note / R-OI1-11).
-            effective_turns_origin = (
-                turns_origin if turns_origin is not None else ORIGIN_FE_B_PRIME)
-            if effective_turns_origin != origin:
+            # ingest. A file with no "origin" names no origin, so it is refused
+            # the same way.
+            if turns_origin is None:
+                raise DriverUsageError(
+                    "--turns JSON has no \"origin\"; re-extract it with "
+                    "project-batch (fail-closed, F-1)")
+            if turns_origin != origin:
                 raise DriverUsageError(
                     f"--turns origin mismatch: file is for "
-                    f"{effective_turns_origin!r} but --kind resolves to "
+                    f"{turns_origin!r} but --kind resolves to "
                     f"{origin!r} (fail-closed, F-1)")
             if not isinstance(turn_list, list):
-                raise DriverUsageError("--turns JSON must be a list or {sid, turns:[...]}")
+                raise DriverUsageError(
+                    "--turns JSON must be the {sid, origin, turns:[...]} object "
+                    "project-batch writes")
             # D14: the caller-supplied list must be a SUBSET of what the
             # projector emitted — every surviving entry hashes to its own
             # role+text, so the narrowing channel can only DROP.
@@ -1302,30 +1307,22 @@ def handle_pid(handle: transaction.LockHandle) -> "int | None":
 # verb: plan-fanout
 # --------------------------------------------------------------------------- #
 def _parse_proposal(stage1_proposal: str):
-    text = stage1_proposal
     p = Path(stage1_proposal)
-    if p.is_file():
-        text = p.read_text(encoding="utf-8")
+    if not p.is_file():
+        raise DriverUsageError(
+            f"stage1 proposal file not found: {stage1_proposal}")
     try:
-        return json.loads(text)
+        return json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise DriverUsageError(f"stage1 proposal is neither a file nor JSON: {exc}") from exc
+        raise DriverUsageError(f"stage1 proposal file is not JSON: {exc}") from exc
 
 
 def _load_touched(stage1_proposal: str) -> list[str]:
-    """Accept either a path to a JSON file or an inline JSON string.
-
-    The proposal carries the Stage1 touched-page set. Accepted shapes:
-      - {"touched": [rel_path, ...]}
-      - [rel_path, ...]
-    """
+    """The Stage1 touched-page set from the proposal file's `{"touched": [...]}`."""
     data = _parse_proposal(stage1_proposal)
-    if isinstance(data, dict):
-        touched = data.get("touched", [])
-    elif isinstance(data, list):
-        touched = data
-    else:
-        raise DriverUsageError("stage1 proposal JSON must be a list or {touched: [...]}")
+    if not isinstance(data, dict):
+        raise DriverUsageError("stage1 proposal JSON must be an object {touched: [...]}")
+    touched = data.get("touched", [])
     if not all(isinstance(t, str) for t in touched):
         raise DriverUsageError("touched entries must be rel_path strings")
     return list(touched)
@@ -1410,12 +1407,9 @@ def _plan_fanout_owned(root: Path, stage1_proposal: str, txn: str) -> dict:
         clusters = [touched[i * k:(i + 1) * k] for i in range(num)]
     # B-6 (F-2): one code-authored ABSOLUTE manifest path per cluster ordinal, so
     # the orchestrator/worker never reconstructs a temp path across turns (same
-    # defect class + rationale as #1 stage1_blob_path above). Directory, uniform
-    # over ALL _load_touched input forms: a FILE-path proposal inherits the blob's
-    # dir (Path A this run's `llmwiki-stage1-*` dir / Path B $OUT_DIR, so the
-    # manifest rides the project-batch-cleanup sweep on Path B); an inline-JSON /
-    # bare-list proposal (legacy/direct callers, no parent dir) falls back to the
-    # system temp dir.
+    # defect class + rationale as #1 stage1_blob_path above). Directory: the
+    # proposal file's own dir (Path A this run's `llmwiki-stage1-*` dir / Path B
+    # $OUT_DIR, so the manifest rides the project-batch-cleanup sweep on Path B).
     # Filename keys the txn's fe_hash[:12] (already in the sidecar `state`) + the
     # 0-based ordinal (== cluster list INDEX == the ordinal `finish` checks).
     # NOTE the inheritance is what makes the manifests run-unique too: fe_hash is
@@ -1423,11 +1417,7 @@ def _plan_fanout_owned(root: Path, stage1_proposal: str, txn: str) -> dict:
     # the same `fe_hash12` — identical manifest FILENAMES. Only the per-run parent
     # dir separates them, so this must keep deriving from the blob's parent rather
     # than re-deriving a temp path of its own.
-    manifest_dir = (
-        Path(stage1_proposal).parent
-        if Path(stage1_proposal).is_file()
-        else Path(tempfile.gettempdir())
-    )
+    manifest_dir = Path(stage1_proposal).parent
     fe_hash12 = str(state.get("fe_hash", ""))[:12]
     manifest_paths = [
         str(manifest_dir / f"manifest-{fe_hash12}-{i}.json")
@@ -1465,18 +1455,16 @@ def _log_header_for_origin(origin: str) -> tuple[str, str]:
 
 
 def finish(wiki_root: str, outcome: str, *, txn: str,
-           expected_pages: "list[str] | None" = None,
            title: "str | None" = None) -> dict:
     if outcome not in ("success", "fail"):
         raise DriverUsageError(f"outcome must be success|fail, got {outcome!r}")
     require_txn(txn, "finish")
     root = Path(wiki_root)
     with active_verb(root):
-        return _finish_owned(root, outcome, txn, expected_pages, title)
+        return _finish_owned(root, outcome, txn, title)
 
 
 def _finish_owned(root: Path, outcome: str, txn: str,
-                  expected_pages: "list[str] | None",
                   title: "str | None") -> dict:
     # reconstruct lock handle + checkpoint from the sidecar (zero LLM-threaded
     # state — single transaction, D23 central join).
@@ -1498,47 +1486,35 @@ def _finish_owned(root: Path, outcome: str, txn: str,
             # of commit / rollback before release_lock (wiki-ingest-docs/SKILL.md §finish),
             # symmetric with begin's post-lock except.
             try:
-                # join (D23 central). Two modes:
-                #  - explicit `expected_pages` (a list, incl. empty []): the
-                #    current on-disk page check — backward compatible with the
-                #    caller-supplied LLM-collected written set.
-                #  - `expected_pages` omitted (None): C2 (Option C) cluster-receipt
-                #    check. Every planned cluster (plan-fanout persisted, 0-based
-                #    ordinal = index in `planned_clusters`) MUST carry an
-                #    ingest-apply receipt in `applied_clusters`. A missing ordinal
-                #    is a whole cluster that was never dispatched -> rollback. A
-                #    cluster is never planned empty, so an apply that left a
-                #    planned rel_path out of `applied_written` (a partial or empty
-                #    manifest) is a dropped page -> rollback. No plan-fanout
-                #    (dedup / no clusters) -> planned empty -> no check
-                #    (current-equivalent).
-                if expected_pages is not None:
-                    missing = [p for p in expected_pages
-                               if not (root / Path(p)).exists()]
-                    if missing:
-                        raise DriverOpError(
-                            f"expected pages missing on disk: {missing}")
-                else:
-                    planned = state.get("planned_clusters") or []
-                    applied = set(state.get("applied_clusters") or [])
-                    missing_clusters = [i for i in range(len(planned))
-                                        if i not in applied]
-                    if missing_clusters:
-                        raise DriverOpError(
-                            "cluster(s) never dispatched (no ingest-apply "
-                            f"receipt): ordinals {missing_clusters} "
-                            f"(planned {len(planned)}, applied {sorted(applied)})")
-                    written = {w.replace("\\", "/")
-                               for w in state.get("applied_written") or []}
-                    omitted = {
-                        i: [p for p in cluster
-                            if p.replace("\\", "/") not in written]
-                        for i, cluster in enumerate(planned)}
-                    omitted = {i: ps for i, ps in omitted.items() if ps}
-                    if omitted:
-                        raise DriverOpError(
-                            "ingest-apply omits planned rel_path(s) "
-                            f"(none written for them): {omitted}")
+                # join (D23 central), C2 (Option C) cluster-receipt check.
+                # Every planned cluster (plan-fanout persisted, 0-based ordinal =
+                # index in `planned_clusters`) MUST carry an ingest-apply
+                # receipt in `applied_clusters`. A missing ordinal is a whole
+                # cluster that was never dispatched -> rollback. A cluster is
+                # never planned empty, so an apply that left a planned rel_path
+                # out of `applied_written` (a partial or empty manifest) is a
+                # dropped page -> rollback. No plan-fanout (dedup / no clusters)
+                # -> planned empty -> no check.
+                planned = state.get("planned_clusters") or []
+                applied = set(state.get("applied_clusters") or [])
+                missing_clusters = [i for i in range(len(planned))
+                                    if i not in applied]
+                if missing_clusters:
+                    raise DriverOpError(
+                        "cluster(s) never dispatched (no ingest-apply "
+                        f"receipt): ordinals {missing_clusters} "
+                        f"(planned {len(planned)}, applied {sorted(applied)})")
+                written = {w.replace("\\", "/")
+                           for w in state.get("applied_written") or []}
+                omitted = {
+                    i: [p for p in cluster
+                        if p.replace("\\", "/") not in written]
+                    for i, cluster in enumerate(planned)}
+                omitted = {i: ps for i, ps in omitted.items() if ps}
+                if omitted:
+                    raise DriverOpError(
+                        "ingest-apply omits planned rel_path(s) "
+                        f"(none written for them): {omitted}")
                 # central index/log regenerate + append (inside the single tx).
                 # Journal index.md/log.md AND the turn ledger before the central
                 # writers mutate them (raw + pages were already journaled by
@@ -1943,7 +1919,7 @@ def enumerate_files(wiki_root: str, glob: str) -> dict:
 # --------------------------------------------------------------------------- #
 # The taskflow state dir is a WORKSPACE concept (keyed off the process CWD),
 # NOT under the wiki `<root>`: it lives at `<cwd>/_projects/_state/*.json`, the
-# exact location wiki_root_resolver._latest_state_project reads (each file is
+# exact location wiki_root_resolver._session_state_project reads (each file is
 # `<sid>.json` with a `{"project": ...}` body). We locate it the same way. The
 # directory also holds non-session JSON (e.g. `kanban-port-*.json`), so the
 # scans below keep to `wiki_root_resolver.is_session_state_file`.
@@ -1990,7 +1966,7 @@ _CURRENT_SID_ENV = "CLAUDE_CODE_SESSION_ID"
 def _state_dir(cwd: "Path | None" = None) -> Path:
     """The taskflow state dir `<cwd>/_projects/_state` (process CWD, not wiki root).
 
-    Mirrors wiki_root_resolver._latest_state_project's location rule so pj
+    Mirrors wiki_root_resolver._session_state_project's location rule so pj
     resolution agrees with the rest of the toolkit on where the workspace is.
     """
     base = cwd if cwd is not None else Path.cwd()
@@ -2797,7 +2773,7 @@ def main(argv: "list[str] | None" = None) -> int:
         elif verb == "plan-fanout":
             if len(pos) < 2:
                 raise DriverUsageError(
-                    "plan-fanout requires <root> <stage1_proposal_path_or_json> "
+                    "plan-fanout requires <root> <stage1_proposal_path> "
                     "--txn=<token>")
             result = plan_fanout(pos[0], pos[1], txn=require_txn(
                 opts.get("txn"), "plan-fanout"))
@@ -2805,11 +2781,12 @@ def main(argv: "list[str] | None" = None) -> int:
             if len(pos) < 2:
                 raise DriverUsageError(
                     "finish requires <root> <outcome:success|fail> --txn=<token>")
-            expected = opts.get("expected_pages")
-            expected_pages = expected.split(",") if expected else None
+            if "expected_pages" in opts:
+                raise DriverUsageError(
+                    "finish: --expected_pages was removed; finish checks the "
+                    "ingest-apply receipts of every plan-fanout cluster itself")
             result = finish(pos[0], pos[1],
                             txn=require_txn(opts.get("txn"), "finish"),
-                            expected_pages=expected_pages,
                             title=opts.get("title"))
         elif verb == "abort":
             if len(pos) < 1:
