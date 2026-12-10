@@ -152,6 +152,28 @@ if (process.argv[3] === '--negative-control') {
     assert.equal(args({...cc, agent:null}).subagent_type, 'general-purpose');
     assert.deepEqual(Object.keys(args({...cc, agent:'reviewer'})).sort(), ['description','model','prompt','run_in_background','subagent_type']);
   });
+  test('a decision-rerun gives the previous attempt record by path: Pi in handoff, Claude Code as its own paragraph', () => {
+    const record = path.join(ws, '02-review-dev-$&-last-reply.md');
+    const sentence = JSON.parse(fs.readFileSync(path.join(scripts, 'prompt_fragments.json'), 'utf8')).lastReply.replace('<last reply path>', () => record);
+    const rerun = {kind:'decision-rerun', mode:'review-dev', taskSource:undefined, lastReply:record};
+    const pi = args(rerun);
+    assert.deepEqual(Object.keys(pi).sort(), ['agent','contextMode','expectedResolution','handoff','nested','task','timeout']);
+    assert.equal(pi.contextMode, 'handoff');
+    assert.equal(pi.handoff, sentence);
+    assert.ok(!pi.task.includes(record), 'the Pi task repeats the record path');
+    assert.deepEqual(pi.task, args({...rerun, lastReply:undefined}).task);
+    const cc = args({...rerun, harness:'cc', description:'d', model:'sonnet'});
+    assert.deepEqual(Object.keys(cc).sort(), ['description','model','prompt','run_in_background','subagent_type']);
+    assert.ok(cc.prompt.includes(`\n\n${sentence}\n\n`), 'the sentence is not its own paragraph');
+    assert.ok(cc.prompt.indexOf(`Context to read: ${base.inputs[0]}`) < cc.prompt.indexOf(sentence));
+    assert.ok(cc.prompt.indexOf(sentence) < cc.prompt.indexOf('Project rules:'));
+    assert.deepEqual(Object.keys(args({kind:'decision-rerun', mode:'review-dev', taskSource:undefined})).sort(), ['agent','expectedResolution','nested','task','timeout']);
+  });
+  test('only a decision-rerun takes lastReply, and only as an absolute path', () => {
+    checkRejected(generate({lastReply:path.join(ws,'x-last-reply.md')}), /lastReply: only a decision-rerun/);
+    checkRejected(generate({kind:'recovery-reexecute', lastReply:path.join(ws,'x-last-reply.md')}), /lastReply: only a decision-rerun/);
+    checkRejected(generate({kind:'decision-rerun', mode:'review-dev', taskSource:undefined, lastReply:'x-last-reply.md'}), /lastReply: expected absolute path/);
+  });
   test('planned split, amendment, recovery, decision and rerun preserve their contracts', () => {
     const cases = [['planned','execute','ok|failed|blocked|needs-human|needs-decision'],['planned','review-doc','ok|blocked|needs-human|needs-decision'],
       ['recovery-debug','debug','ok|blocked|needs-human|needs-decision'],['recovery-reexecute','execute','ok|failed|blocked|needs-human|needs-decision'],

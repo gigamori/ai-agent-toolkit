@@ -2607,6 +2607,33 @@ CASES
 build inserted-agents rerun-default
 expect_violation "dispatch-check rejects an inserted rerun whose agent is not its origin turn's" "an inserted decision-rerun turn carries the agent of its origin turn 02" dispatch-check --file ledger.jsonl --turn 02b --call pi.json "${EV[@]}"
 
+build inserted-agents plain
+(cd "$tmp" && node -e '
+  const fs = require("fs");
+  const path = require("path");
+  const sentence = require(process.argv[1]).lastReply;
+  const here = process.cwd().split(path.sep).join("/");
+  const base = JSON.parse(fs.readFileSync("pi.json", "utf8"));
+  const named = (file) => sentence.replace("<last reply path>", file);
+  fs.writeFileSync("02-review-last-reply.md", "reply: complete\n");
+  fs.mkdirSync("elsewhere", { recursive: true });
+  fs.writeFileSync("elsewhere/02-review-last-reply.md", "reply: complete\n");
+  const write = (name, extra) => fs.writeFileSync(name, JSON.stringify({ ...base, ...extra }));
+  write("pi-handoff.json", { contextMode: "handoff", handoff: named(`${here}/02-review-last-reply.md`) });
+  write("pi-handoff-missing.json", { contextMode: "handoff", handoff: named(`${here}/absent-last-reply.md`) });
+  write("pi-handoff-outside.json", { contextMode: "handoff", handoff: named(`${here}/elsewhere/02-review-last-reply.md`) });
+  write("pi-handoff-free.json", { contextMode: "handoff", handoff: "Read the earlier reply first." });
+  write("pi-handoff-half.json", { contextMode: "handoff" });
+  write("pi-handoff-inherit.json", { contextMode: "inherit", handoff: named(`${here}/02-review-last-reply.md`) });
+' "$(cd "$root/scripts" && (pwd -W 2>/dev/null || pwd))/prompt_fragments.json")
+expect_ok "dispatch-check passes a decision-rerun whose handoff names a record in the run directory" dispatch-check --file ledger.jsonl --turn 02b --call pi-handoff.json "${EV[@]}"
+expect_violation "dispatch-check refuses a handoff on a turn that is not a decision-rerun" "only a decision-rerun carries a handoff; 02 is planned" dispatch-check --file ledger.jsonl --turn 02 --call pi-handoff.json "${EV[@]}"
+expect_violation "dispatch-check refuses a handoff naming a missing record" "absent-last-reply.md, which is not a regular file in the run directory" dispatch-check --file ledger.jsonl --turn 02b --call pi-handoff-missing.json "${EV[@]}"
+expect_violation "dispatch-check refuses a handoff naming a record outside the run directory" "elsewhere/02-review-last-reply.md, which is not a regular file in the run directory" dispatch-check --file ledger.jsonl --turn 02b --call pi-handoff-outside.json "${EV[@]}"
+expect_violation "dispatch-check refuses a handoff that is not the generated sentence" "the handoff is not the assemble_turn.js sentence" dispatch-check --file ledger.jsonl --turn 02b --call pi-handoff-free.json "${EV[@]}"
+expect_usage "dispatch-check rejects contextMode without handoff" "pi call field values do not match" dispatch-check --file ledger.jsonl --turn 02b --call pi-handoff-half.json "${EV[@]}"
+expect_usage "dispatch-check rejects a contextMode other than handoff" "pi call field values do not match" dispatch-check --file ledger.jsonl --turn 02b --call pi-handoff-inherit.json "${EV[@]}"
+
 mutant_dir="$tmp/mutant"
 mkdir -p "$mutant_dir"
 for name in delegation_plan gate_util amend_todolist task_sources taskflow_pj parent_step; do

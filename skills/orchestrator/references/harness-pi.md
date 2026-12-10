@@ -165,7 +165,12 @@ not show an agent's extensions.
   edited, so a scope not recorded there is not passed); `dispatch-check`
   refuses a call whose agent or scope differs from them and treats an
   unrecorded scope as none), and the top-level `timeout` is the turn's deadline (P2),
-  counted from the call. A build without the published contract has no pinning field, and
+  counted from the call. A `decision-rerun` given a child record (`SKILL.md`,
+  Execution 7.3) also carries `contextMode: "handoff"` and a `handoff` that is the
+  generator's fixed sentence naming that file; the generator writes both, and
+  `dispatch-check` refuses them on any other turn or naming a file outside the run
+  directory. The sentence holds no project tag: the project still reaches the child
+  only through the prompt's project block (`references/taskflow-pj.md`). A build without the published contract has no pinning field, and
   the run has already stopped at Route selection: a call is never made with an
   unpinned free-form model.
 - The call that launches the child may return before the child has finished,
@@ -173,6 +178,19 @@ not show an agent's extensions.
   how to wait for the child, poll it, steer it and stop it: follow that
   description, and never take a status for the turn's result. The rules below
   read the result the tool returns once the child has ended.
+- **The child's session path.** A child's `childSessionPath` appears only in the
+  status header (the first JSON line) of a `wait` or `status` result, never in a
+  `stop` result or a `run` result. Take it from the first such result that
+  carries it (a `status` call right after the launch, or the next `wait`) and
+  write it at once in the run index prose: `child-session: <turn key> attempt
+  <n>; path: <childSessionPath>`. Before a `stop` for an attempt that has no such
+  line yet, call `status` once and take the path from it. A child whose results
+  never carry the field has its session in memory only (the parent session has no
+  file): once it has ended, write `path: none (in-memory)`. Take nothing else
+  from those results into the index.
+- **Child records.** `<source>` (`SKILL.md`, Child records) is `--pi-session
+  <the path on that attempt's child-session: line>`. An attempt whose line reads
+  `none (in-memory)`, or that has no line, has no record: extract nothing.
 - A steer is yours to send only as that description says, and its wording is
   the tool's, not this skill's. A steer counts as sent only when its own result
   says so (`ok: true`, with its `runId` and `sentAt`); a result with `ok: false`
@@ -207,6 +225,14 @@ not show an agent's extensions.
   `UNCONFIRMED` stop and Execution step 4's restart gate refuses it:
   `needs-human`. The control line's outcome goes in the run index prose (above
   the JSONL block); the delegation record's `call_ref` follows the `call_ref` rule of the Delegation contract (delegation records).
+- Before reporting that stop, make the `aborted` attempt's child record file
+  (`SKILL.md`, Child records), with no `--deliverable`. The stop report
+  (Execution step 8) names the file and its `reply:`: for `cut`, that the last
+  reply was cut off and is kept as it was; for `none`, that the child gave no
+  reply. For an attempt with no record, it says that no record exists. Running
+  the turn again is the user's to ask for, as a follow-up run (`SKILL.md`,
+  Follow-up runs); the file goes into no later call's `handoff` or inputs unless
+  that run's todolist names it.
 
 ## P1 — Delegation (CLI route)
 
@@ -493,6 +519,17 @@ afterwards (the contract's host-result table). Route selection reads
 availability, not permission.
 
 ## Residual risks specific to this harness
+
+- A `status` or `wait` result taken while the child still runs carries the
+  tool's `recentOutput`, a live tail of the child's output, beside
+  `childSessionPath`. Every poll already returns it; the session-path capture
+  adds at most the one `status` call after launch, and keeps none of it in the
+  index. A child record file never reaches the parent's context this way: only
+  `child_record.js` reads the session.
+- A child record's last reply is the first text block of the last assistant
+  message on the session's current branch that has one, as the subagent tool
+  reports its output; that the two agree on a live host is held by the
+  extraction rule, not checked on each attempt.
 
 - On a build whose `subagent` call blocks until its child ends and that runs
   the calls of one message one after another, a call already issued in that

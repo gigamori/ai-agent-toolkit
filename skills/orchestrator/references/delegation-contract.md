@@ -863,7 +863,10 @@ call; `audit` also checks the recorded actual arguments. It refuses a key an
 amendment has superseded or a turn sitting on a stale-plan or blocked
 attempt, refuses a turn whose own `step` fails the `step` checks above, and
 refuses a `decision-turn` whose `<key>-remaining.md` is not in the run
-directory. It refuses a route-parent turn outright: nothing dispatches it. For
+directory. A Pi call's `contextMode` and `handoff` come together or not at all
+(otherwise a usage error); a `handoff` is refused on any turn but a
+`decision-rerun`, and when it is not the generator's sentence naming a regular
+file in the run directory (`SKILL.md`, Child records). It refuses a route-parent turn outright: nothing dispatches it. For
 a close it adds one `VIOLATION` per reason the close cannot run yet: a planned
 turn of its plan that no amendment superseded has no attempt, or its last
 attempt is `stale-plan` or `aborted`; or the ledger holds a `blocked` attempt,

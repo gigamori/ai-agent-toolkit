@@ -126,6 +126,16 @@ such a suffix is a model request only.
 - `<S>`, the attempt's stem, is `<run dir>/<turn key>-<attempt>` (`05-1`,
   `05a-2`). It names the attempt's own files — its denial check, its stop and
   judge records — so no attempt's files are overwritten by another attempt's.
+- **Child records** (`SKILL.md`, Child records), made here only for a
+  `decision-rerun` (Execution 7.3): `<source>` is `--cc-desc "<the description
+  given on the raising attempt's call, verbatim>"`. The script finds that
+  attempt's transcript the way `watchdog.sh` and `deny_scan.sh` do, in this
+  session only (`CLAUDE_CODE_SESSION_ID` in the Bash environment); with no session
+  id or no transcript it refuses, and the rerun goes without `lastReply`. The
+  generator then puts its fixed sentence naming the file into the prompt as a
+  paragraph of its own, right after `Context to read:`: the `Agent` tool has no
+  `handoff` argument. An `aborted` attempt makes no child record on this
+  harness.
 
 ## P2 — Time-bound (the turn watchdog)
 
@@ -413,3 +423,7 @@ checks must behave identically every turn; the Step 0 gate stays in-prompt. The 
   the user, 2026-12-02), so a turn cannot delegate again. Claude Code publishes
   no child mark and its `Agent` call carries no per-call recursion flag; that
   structural limit, not anything in this skill, is what stops recursion here.
+- A child record's last reply is the text blocks, joined by one newline, of
+  the last message id in the transcript that has text. That this matches what
+  the `Agent` tool returned when one message carries several text blocks is
+  unverified; the usual reply is one block.

@@ -644,7 +644,12 @@ is worth diagnosing. Four other outcomes deliberately bypass the loop:
   clean, and a judge — one fixed `ultra` delegation, not a turn — must find in
   the attempt's evidence that running the turn again from the start cannot
   duplicate an effect it already had. Otherwise the run stops with `needs-human`
-  at the first abort. A re-run does not consume the cycle cap.
+  at the first abort. A re-run does not consume the cycle cap. On Pi no stop
+  can be confirmed, so every abort stops the run; before it does, a script
+  copies the turn's last reply, as it was, from the child's session into
+  `<deliverable name>-last-reply.md` (`(no reply)` when there was none), and the
+  stop report names that file. Nothing runs the turn again: ask for a follow-up
+  run if you want it run again.
 
 Each turn ends its reply with a fixed final line — `status: <...>; file: <path>`
 — and the orchestrator reads the outcome from that line alone. That is why a
@@ -745,7 +750,13 @@ than guessed: **`complete`** with a listed option → the deliverable stands and
 the decision evidence is added to the following turns' inputs; **`stopped`**, or
 an unlisted option was adopted → the raising turn is re-run. Its parent is the
 inserted decision turn where one decided, and the human decision record where
-you did. In both cases it retains the raising turn's model routing.
+you did. In both cases it retains the raising turn's model routing. The re-run
+also gets a small file that a script writes from the raising attempt's own
+record: its last reply, verbatim, and the Decision request it raised
+(`<deliverable name>-last-reply.md`). On Pi it reaches the child through the
+call's `handoff`, and on Claude Code as a paragraph of the prompt. The
+orchestrator itself never reads it. A Pi child whose session lived only in
+memory leaves no record, and its re-run goes without the file.
 
 Where an inserted turn decided, the orchestrator takes the Work state and
 whether the option was listed from that turn's `adjudication:` line; where you
@@ -1158,6 +1169,11 @@ directory holds:
 - For a parent step, `<key>-parent.md`: the session's report of what it did. The
   close's tail file, when it writes one, is named as a decision turn's is
   (`04-review-process-tail.md`).
+- `<deliverable name>-last-reply.md` (`05-execute-last-reply.md`): what a
+  script copied from one attempt's own session or transcript, for a decision
+  re-run or, on Pi, for an aborted turn (see above). The run index notes it on a
+  `child-record:` line, and on Pi notes each child's session path on a
+  `child-session:` line.
 - Three files only helpers write, outside the ledger and not checked by
   `validate` or `audit`: `direct-actions.jsonl` (one line for each piece of work
   the session did itself under `parent_step.js`: its time, how it was designated
