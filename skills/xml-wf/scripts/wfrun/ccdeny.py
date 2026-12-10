@@ -11,6 +11,11 @@ Claude Code marks as a refused call.
 Pi has no permission layer, so outside Claude Code (no session id) the check
 does not apply.
 
+The agent found is also checked for its type: run-llm delegates every step to
+the bundled `xml-wf-step` agent, which has no Agent tool, and a step run by any
+other type (`general-purpose` when the orchestrator left the type out) is
+reported as WRONG-AGENT.
+
 The same transcripts are what `wfrun stop` observes after a stop request on
 Claude Code (`delegation_transcripts`, `open_tool_calls`): whether any of them
 still grows, and whether any call in them may still have work running.
@@ -37,7 +42,10 @@ SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 CLEAN = "CLEAN"
 DENIED = "DENIED"
 NO_TRANSCRIPT = "NO-TRANSCRIPT"
+WRONG_AGENT = "WRONG-AGENT"
 NOT_APPLICABLE = "n/a"
+
+STEP_AGENT = "xml-wf-step"
 
 _META_SUFFIX = ".meta.json"
 _TRANSCRIPT_SUFFIX = ".jsonl"
@@ -58,6 +66,7 @@ class DenyCheck:
     kinds: tuple[str, ...] = ()
     transcript: str = ""
     reason: str = ""
+    agent_type: str = ""
 
     @property
     def label(self) -> str:
@@ -86,6 +95,12 @@ def check_delegation(handle: dict | None) -> DenyCheck:
     kinds = _denial_kinds([transcript, *_descendants(transcript)])
     if kinds:
         return DenyCheck(DENIED, len(kinds), tuple(sorted(set(kinds))), str(transcript))
+    agent_type = _agent_type(transcript)
+    if agent_type != STEP_AGENT:
+        return DenyCheck(WRONG_AGENT, transcript=str(transcript),
+                         agent_type=agent_type or "none",
+                         reason=f"the step ran as agent type {agent_type or 'none'}, "
+                                f"not {STEP_AGENT}")
     return DenyCheck(CLEAN, transcript=str(transcript))
 
 
@@ -166,6 +181,12 @@ def _read_json(path: Path) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _agent_type(transcript: Path) -> str:
+    meta = transcript.with_name(transcript.name[:-len(_TRANSCRIPT_SUFFIX)] + _META_SUFFIX)
+    value = _read_json(meta).get("agentType")
+    return value if isinstance(value, str) else ""
 
 
 def _transcript_of(meta: Path) -> Path:

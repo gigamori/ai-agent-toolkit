@@ -141,8 +141,8 @@ class CcCase(ClockCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def transcript(self, lines, agent="a1"):
-        meta = {"agentType": "general-purpose",
+    def transcript(self, lines, agent="a1", agent_type="xml-wf-step"):
+        meta = {"agentType": agent_type,
                 "description": self.handle()["delegation"]}
         (self.subagents / f"agent-{agent}.meta.json").write_text(
             json.dumps(meta), encoding="utf-8")
@@ -1183,6 +1183,29 @@ class TestJudgeContract(CcCase):
         code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
         self.assertEqual(code, 1)
         self.assertIn("cites no evidence", err)
+
+    def test_an_attempt_run_by_another_agent_type_is_never_judged(self):
+        self.prompt()
+        self.transcript(self.work_lines(), agent_type="general-purpose")
+        self.stop("cc", "--task-stop", "stopped")
+        code, out, _ = self.record()
+        self.assertEqual(code, 3, out)
+        self.assertIn("deny-check: WRONG-AGENT", out)
+        self.assertEqual(self.ledger()[-1]["deny_check"], "WRONG-AGENT")
+        code, _, err = self.judge()
+        self.assertEqual(code, 1)
+        self.assertIn("agent type general-purpose", err)
+
+    def test_another_agent_type_blocks_the_restart_after_the_judge(self):
+        path, record = self.judged()
+        self.transcript(self.work_lines(), agent_type="general-purpose")
+        code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
+        self.assertEqual(code, 1)
+        self.assertIn("agent type general-purpose", err)
+        self.transcript(self.work_lines(), agent_type="xml-wf-step")
+        code, _, err = self.prompt("s1", "--redispatch", f"allow {record}")
+        self.assertEqual(code, 0, "the same restart passes once the type is the "
+                                  f"bundled one: {err}")
 
     def test_a_refusal_in_an_agent_started_after_the_judge_blocks_the_restart(self):
         _, record = self.judged()

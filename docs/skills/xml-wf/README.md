@@ -65,8 +65,10 @@ discovery (`.claude/agents`, `$CLAUDE_CONFIG_DIR`) and `tools=` vocabulary
 target Claude Code. `run-cc` targets Claude Code. `run-llm` works on Claude Code
 and on Pi only: every delegation it makes goes through the host's native
 subagent facility (the Agent tool on Claude Code, the `subagent` tool on Pi) and
-it starts no `claude` or `pi` process to run a step. On Pi that tool comes from
-an extension you set up first (see [Pi setup](#pi-setup)). The one CLI `run-llm`
+it starts no `claude` or `pi` process to run a step. On Claude Code the agent it
+delegates to is a bundled one you link in once (see
+[Claude Code setup](#claude-code-setup)); on Pi the tool comes from an
+extension you set up first (see [Pi setup](#pi-setup)). The one CLI `run-llm`
 still starts is `wfrun ask`.
 
 **Multiple `claude` installs (Windows):** wfrun resolves the actual `claude`
@@ -88,7 +90,7 @@ extension registration. Standalone Pi without that tool, and Claude Code
 until the decision-card hooks are verified, present request and answer paths
 instead. Claude Code's hook definitions ship in the skill, not in user settings.
 
-Only `run-llm` on Pi needs this; Claude Code needs none of it. On Pi, `run-llm`
+Only `run-llm` on Pi needs this; Claude Code has its own setup below. On Pi, `run-llm`
 makes every delegation (step, debug diagnosis, `<replan>` builder, decider)
 through the native `subagent` tool, which the Pi subagent extension
 (`@gigamori/pi-subagent`) provides. A session without that tool (no
@@ -178,6 +180,43 @@ files you added), then `/reload`. `settings.json` is not touched by the setup.
 
 ---
 
+## Claude Code setup
+
+Only `run-llm` on Claude Code needs this; Pi and `--run-cc` need none of it. On
+Claude Code, `run-llm` makes every delegation (step, debug diagnosis,
+`<replan>` builder, decider, restart judge) as the bundled agent `xml-wf-step`.
+It has every tool a subagent gets except `Agent`, so a step cannot start
+further agents by that route. `Skill` is kept: a skill that forks an agent can
+still start one (an accepted limit).
+
+Claude Code reads agent definitions from its agents directory, not from the
+skill, so link the definition in once. In Git Bash on Windows use a native
+symlink (`MSYS=winsymlinks:nativestrict`, which needs Developer Mode or an
+elevated shell):
+
+```
+ln -s "$HOME/.claude/skills/xml-wf/subagents/xml-wf-step.md" "$HOME/.claude/agents/xml-wf-step.md"
+```
+
+Then start a new `claude` process: agent definitions are read at start-up. The
+link also lists `xml-wf-step` among the role candidates of Build, which is
+harmless; do not give a step that role.
+
+Without it, `run-llm` stops in Preparation, before it creates a run dir, and
+replies with a message pointing here. It stops the same way when the session
+has no `Agent` tool (for example, `run-llm` started inside a subagent), or when
+the session's agent list shows no `xml-wf-step` line, or one that still allows
+`Agent` (a definition of the same name in a project's `.claude/agents` takes
+precedence over the linked one).
+
+After the fact, `record` reads the agent type of each step attempt's subagent:
+any type other than `xml-wf-step` (for example `general-purpose`, when the
+orchestrator left the type out) makes the step `error: wrong-agent`, which is
+not retried, and `prompt` refuses to re-run it or to restart it after an abort.
+Builders, debug diagnoses, deciders and judges are not checked this way.
+
+---
+
 ## Skill layout
 
 ```
@@ -188,6 +227,8 @@ xml-wf/                        # the skill
 │   ├── build.md               # Build mode procedure
 │   ├── run-cc.md              # Run (batch) + Resume procedure
 │   └── run-llm.md             # LLM-orchestration procedure
+├── subagents/
+│   └── xml-wf-step.md         # run-llm's delegate on Claude Code (no Agent tool)
 └── scripts/
     ├── wfrun/                 # the runner (Python 3.12, stdlib only)
     │   ├── __main__.py        # CLI entry
@@ -221,7 +262,7 @@ Through the skill, the four modes are selected from natural language or flags:
 | `--build`, a task description, "ワークフロー化" | **Build** | Decompose the task into an approved plan table, then generate and validate the XML. Never executes the task. |
 | `--run-cc`, an `.xml` path, "run/execute" | **Run (batch)** | Validate → execute deterministically with `wfrun run`. The default execution mode. |
 | `--resume`, a run dir (holding `state.json`) | **Resume** | Continue a failed run from the point of failure. |
-| `--run-llm`, "run interactively" | **LLM orchestration** | The agent orchestrates step by step under human supervision, using `wfrun` helper subcommands and file-based exchange. A step's `effort=` is not applied in this mode: the Agent tool takes none, and the `effort` of a Pi `subagent` call selects a tier profile, not the step's attribute. On Pi it needs the subagent extension (see [Pi setup](#pi-setup)). |
+| `--run-llm`, "run interactively" | **LLM orchestration** | The agent orchestrates step by step under human supervision, using `wfrun` helper subcommands and file-based exchange. A step's `effort=` is not applied in this mode: the Agent tool takes none, and the `effort` of a Pi `subagent` call selects a tier profile, not the step's attribute. On Claude Code it needs the bundled `xml-wf-step` agent (see [Claude Code setup](#claude-code-setup)); on Pi it needs the subagent extension (see [Pi setup](#pi-setup)). |
 
 ---
 
@@ -371,6 +412,7 @@ unique to the attempt. On Claude Code, pass it verbatim as the Agent call's
 description:
 - `record` uses it to find that subagent's transcript, together with every agent the subagent started, and to check them for refused tool calls.
 - If it finds a refusal, the step is `error: denied` whatever its result file says, unless the attempt has a recorded stop and its result never completed: `record` then records the attempt `aborted` and prints the check's verdict on a second line, `deny-check: DENIED <n> (details: <transcript>)`.
+- If the subagent's agent type is not `xml-wf-step`, the step is `error: wrong-agent` (not retried), and the check's label is `WRONG-AGENT`.
 - If it cannot find the transcript, it still prints its verdict, followed by a second line `deny-check: NO-TRANSCRIPT: <reason>`, and never records the step as clean.
 - `steps.log` records the check's result as `deny_check`.
 
@@ -384,9 +426,11 @@ prints the `timeout=` to give its delegation.
 
 `run-llm` has no layer to choose and no CLI probe: every step, debug
 diagnosis, `<replan>` builder and decider runs through the orchestrating
-agent's native subagent facility, so it runs on the agent that is
-orchestrating, whatever else is installed. On Claude Code that is the Agent
-tool. On Pi it is the `subagent` tool: Preparation first checks that the host
+agent's native subagent facility. On Claude Code that is the Agent tool, called
+with `subagent_type: "xml-wf-step"`, the bundled agent (Preparation stops
+before it creates a run dir when it is not set up: see [Claude Code
+setup](#claude-code-setup)). On Pi it is the `subagent` tool, on the agent that
+is orchestrating: Preparation first checks that the host
 offers it (`delegation_contract`) and that every model request of `wfrun
 models` resolves, and otherwise stops before it creates a run dir (see [Pi
 setup](#pi-setup)). It never falls back to a `claude -p` or `pi -p` process and

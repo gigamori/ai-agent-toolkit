@@ -41,6 +41,7 @@ class CheckDelegationTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def agent(self, agent_id, lines, session=SESSION, **meta):
+        meta.setdefault("agentType", ccdeny.STEP_AGENT)
         subagents = self.config / "projects" / "proj" / session / "subagents"
         subagents.mkdir(parents=True, exist_ok=True)
         (subagents / f"agent-{agent_id}.meta.json").write_text(
@@ -127,6 +128,40 @@ class CheckDelegationTests(unittest.TestCase):
             "content": '"toolDenialKind":"permission-rule"'}]}}
         self.agent("a1", [quoted], description=DESCRIPTION)
         self.assertEqual(self.check().verdict, ccdeny.CLEAN)
+
+    def test_another_agent_type_is_wrong_agent(self):
+        transcript = self.agent("a1", [_agent_call("toolu_1")], description=DESCRIPTION,
+                                agentType="general-purpose")
+        check = self.check()
+        self.assertEqual(check.verdict, ccdeny.WRONG_AGENT)
+        self.assertEqual(check.agent_type, "general-purpose")
+        self.assertEqual(check.label, "WRONG-AGENT")
+        self.assertEqual(check.transcript, str(transcript))
+
+    def test_a_meta_without_an_agent_type_is_wrong_agent(self):
+        transcript = self.agent("a1", [_agent_call("toolu_1")], description=DESCRIPTION)
+        meta = transcript.with_name("agent-a1.meta.json")
+        meta.write_text(json.dumps({"description": DESCRIPTION}), encoding="utf-8")
+        check = self.check()
+        self.assertEqual(check.verdict, ccdeny.WRONG_AGENT)
+        self.assertEqual(check.agent_type, "none")
+
+    def test_a_denial_is_reported_ahead_of_the_agent_type(self):
+        self.agent("a1", [_denial()], description=DESCRIPTION,
+                   agentType="general-purpose")
+        self.assertEqual(self.check().verdict, ccdeny.DENIED)
+
+    def test_the_agent_type_is_the_delegated_agents_own(self):
+        self.agent("a1", [_agent_call("toolu_c")], description=DESCRIPTION)
+        self.agent("a2", [], description="child", toolUseId="toolu_c",
+                   agentType="general-purpose")
+        self.assertEqual(self.check().verdict, ccdeny.CLEAN)
+
+    def test_without_a_session_another_agent_type_is_not_checked(self):
+        self.agent("a1", [_agent_call("toolu_1")], description=DESCRIPTION,
+                   agentType="general-purpose")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}):
+            self.assertEqual(self.check().verdict, ccdeny.NOT_APPLICABLE)
 
     def test_newest_agent_wins_when_a_description_repeats(self):
         older = self.agent("a1", [_denial()], description=DESCRIPTION)

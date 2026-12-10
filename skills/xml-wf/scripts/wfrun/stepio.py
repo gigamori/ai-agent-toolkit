@@ -1117,8 +1117,9 @@ def record_result(step: model.Step, result_path: str | Path,
 
     On Claude Code the step subagent's transcript is checked for refused tool
     calls first (ccdeny): one found makes the step `error: denied` whatever
-    its result file says, and a transcript that cannot be resolved is
-    reported as NO-TRANSCRIPT, never read as clean. The verdict goes into the
+    its result file says, a subagent of another type than `xml-wf-step` makes
+    it `error: wrong-agent` the same way, and a transcript that cannot be
+    resolved is reported as NO-TRANSCRIPT, never read as clean. The verdict goes into the
     steps.log entry as `deny_check`. An attempt whose stop record is not
     `done` (`wfrun stop`: confirmed or unconfirmed) never gets here: `wfrun
     record` records it `aborted` (or refuses, if it has a verdict already)
@@ -1135,6 +1136,11 @@ def record_result(step: model.Step, result_path: str | Path,
         _append_log(log_path, step, "error", result_path, deny_check=check.label)
         _append_attempt(step.id, result_path, handle, "denied")
         return "error", f"error: denied (details: {check.transcript})"
+    if check.verdict == ccdeny.WRONG_AGENT:
+        _append_log(log_path, step, "error", result_path, deny_check=check.label)
+        _append_attempt(step.id, result_path, handle, "wrong-agent")
+        return "error", (f"error: wrong-agent ({check.agent_type}; expected "
+                         f"{ccdeny.STEP_AGENT}; details: {check.transcript})")
     deny_check = None if check.verdict == ccdeny.NOT_APPLICABLE else check.label
     status, message = _record_file(step, result_path, vars_path, log_path,
                                    reply, handle, deny_check, base_dir)

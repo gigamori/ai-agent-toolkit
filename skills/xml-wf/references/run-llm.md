@@ -3,16 +3,16 @@
 Alternative to `--run-cc` (wfrun batch execution). Use it for interactive
 sessions where the user wants to **watch each step land, grant permission,
 and step in between steps**. When deterministic guarantees matter, use
-`--run-cc`. (Intervening *between* steps is what this mode gives you; a step
-that needs a ruling mid-task has to ask for one, which is the `DECISION:`
-channel below — that works in both modes.)
+`--run-cc`. (This mode lets you intervene *between* steps; a step that
+needs a ruling mid-task asks for one through the `DECISION:` channel below,
+which works in both modes.)
 
 This mode runs on Claude Code and on Pi, and every delegation it makes goes
 through the host's native subagent facility: the Agent tool on Claude Code, the
 `subagent` tool on Pi. It never starts a `claude` or `pi` process to run a step,
-a debug diagnosis, a `<replan>` builder or a decider. `--run-cc` and `--run-pi`
-are the modes that do, and this mode never moves to either by itself. The one
-CLI it still starts is `wfrun ask`, under "Evaluating control structures".
+a diagnosis, a `<replan>` builder or a decider (`--run-cc` and `--run-pi` do,
+and this mode never moves to either by itself); the one CLI it starts is
+`wfrun ask` ("Evaluating control structures").
 Every platform other than Claude Code takes the Pi path, so one without Pi's
 `delegation_contract` tool stops at the first row of the gate in Preparation.
 
@@ -55,14 +55,21 @@ ok/error, and true/false**. All content flows through wfrun and files:
    present only when the name stands for `basic`, `pro` or `ultra`. `sites=`
    lists the step and `<replan>` ids that make the request, and `<id>:decider`
    for an llm decider. A step with no model has no line
-4. ⟦NATIVE-GATE⟧ **The native subagent gate.** With `harness=cc` there is no
-   gate: go on to step 5. With `harness=pi` every delegation of this run is a
-   `subagent` call, so confirm before anything is created that the host offers
-   it and can resolve every model of step 3. This step creates no file.
+4. ⟦NATIVE-GATE⟧ **The native subagent gate.** With `harness=cc` every Agent
+   call of this run uses the bundled agent `xml-wf-step` (no Agent tool). Reply
+   with the CC quote below and STOP unless this session has the Agent tool and
+   its agent list (never agent files or settings) has an
+   `- xml-wf-step:` line whose `(Tools: ...)` leaves out Agent (`All tools
+   except Agent`, or a list with none of `Agent`, `Task`, `*`). Never use
+   another type; otherwise go on to step 5. With `harness=pi` every
+   delegation of this run is a `subagent` call, so confirm before anything is
+   created that the host offers it and can resolve every model of step 3 (a to
+   c). This step creates no file.
 
-   Every stop in this step replies with one of its quotes: fill in the
-   `<...>` values and copy the rest verbatim, however short a report you were
-   asked for.
+   Every stop in this step replies with one of its quotes: fill in the `<...>`
+   values and copy the rest verbatim, however short a report you were asked for.
+
+   > CC quote: run-llm cannot run here: <what is missing>. Set it up as described in "Claude Code setup" in `docs/skills/xml-wf/README.md`, or run this workflow with `--run-cc`.
 
    a. Call `delegation_contract` with `{"operation":"observe"}`. Quote the
       `routes.native.state` it returns in your next output, then take the row
@@ -140,10 +147,11 @@ presentation of "On decision" is no stop: it waits for the answer.
 
 Every step runs through the host's native subagent facility — on Claude Code the
 Agent tool, on Pi the `subagent` call of "Delegating on Pi" — by the protocol
-below: the steps run on the agent you are orchestrating from, whatever else is
-installed. The model on the dispatch line comes from `model_map.json`'s `llm`
-table. (`wfrun dispatch` / `wait`, which run a step through the claude CLI
-instead, are not part of this mode.)
+below. On Claude Code every Agent call of this run (step, diagnosis, builder,
+decider, judge) passes `subagent_type: "xml-wf-step"`, never another or none.
+The model on the dispatch line comes from `model_map.json`'s `llm` table.
+(`wfrun dispatch` / `wait`, which run a step through the claude CLI instead,
+are not part of this mode.)
 
 ## Run dir and worktrees
 
@@ -157,9 +165,8 @@ that is recorded, not remembered:
   It is reused only within this run.
 - **When it may be deleted:** only after the run's final step is recorded, or
   when the user explicitly discards the run (a deadline or a missing reply is
-  neither); and only by the separate rule `run_owned_worktree_removal`. No
-  other worktree-removal rule, and no test or E2E cleanup procedure, is that
-  rule.
+  neither); and only by the separate rule `run_owned_worktree_removal` — no
+  other worktree-removal rule, test or E2E cleanup procedure is that rule.
 - **Nothing else is deleted:** not `<ws>`, not a worktree this run did not
   create, not the run dir.
 - **Keep the worktree** and report its deletion as pending, with every reason
@@ -177,7 +184,7 @@ the prompt, and a completion sentinel carrying its own key (cycle, sequence
 and a random token), so a late write by an earlier attempt can never pass for
 this one's; `<run>/steps/<id>_handle.json` now points at it, and no earlier
 attempt's result is deleted. `wfrun poll`'s deadline is measured from that
-moment, not from whenever you happen to get around to move 2. Assemble, then
+moment, not from when you get to move 2. Assemble, then
 delegate — don't batch several steps' move 1 before delegating any of them.
 
 **`prompt --result` is also the gate.** Before it writes anything it decides
@@ -185,8 +192,8 @@ whether a new attempt may start, and refuses (exit 1) when it may not: the
 step's latest attempt has no recorded verdict yet; that attempt was aborted
 and nothing has shown it safe to run again (see "On abort"); a decision of the
 step has no ruling; the debug diagnosis the step waits for is not recorded;
-run-cc's retry/debug rules would not re-run it (a refused tool call, spent
-retries, `--fix` without a recorded debug RETRY, a second fixed re-run); or
+run-cc's retry/debug rules would not re-run it (a refused tool call or another
+agent type, spent retries, `--fix` without a recorded debug RETRY, a second fixed re-run); or
 the cycle's attempt cap or the workflow's `max` is reached. The refusal ends
 in the one thing to do — do exactly that. The gate finds `<run>/steps.log` and
 `<run>/decisions/` from where `--result` points, so write the paths exactly as
@@ -200,17 +207,15 @@ is `<run>/steps.log`.
 #    runner-resolved through model_map.json's `llm` table ("model=X (mapped from
 #    Y)" when a mapping applied). A legacy name (haiku/sonnet/opus) on a step's
 #    model= is first read as its tier (haiku as basic, sonnet as pro, opus as
-#    ultra; model-legacy-name warns) and then looked up, so it prints a
-#    resolved model= and a tier=. tier= is present only when the name stands
-#    for basic, pro or ultra after that reading. On Claude Code pass model=
-#    verbatim; on Pi "Delegating on Pi" says what the line's tier= and model=
+#    ultra; model-legacy-name warns) and then looked up. tier= is present only
+#    when the name stands for basic, pro or ultra after that reading. On Claude
+#    Code pass model= verbatim; on Pi "Delegating on Pi" says what the line's tier= and model=
 #    become. Either way never translate a name or a tier yourself.
 #    Then the attempt's own facts: attempt=cNNaNN, result=<this attempt's
 #    result file>, timeout=<seconds>, description=<d>.
 #    The prompt file already contains the full role and
 #    mode text (joined into one file: neither delegation tool has a
-#    system-prompt input, unlike run-cc's --append-system-prompt), so any
-#    generic subagent will do. effort= is applied on neither harness: the
+#    system-prompt input, unlike run-cc's --append-system-prompt). effort= is applied on neither harness: the
 #    Agent tool has no effort input, and the `effort` of the Pi `subagent` call
 #    is the tier profile of tier=, not this attribute
 $WFRUN prompt <xml> <id> --vars <run>/vars.json \
@@ -232,8 +237,8 @@ $WFRUN prompt <xml> <id> --vars <run>/vars.json \
 "Read <run>/steps/<id>_prompt.md and execute its instructions. The response
  protocol is inside the file. Reply to me with a single line starting with
  OK <id> or ERROR: <gist>."
-#    On Claude Code, run the Agent call in the background, with the dispatch
-#    line's model= when it shows one, and give it the dispatch line's
+#    On Claude Code, run the Agent call in the background, with
+#    subagent_type "xml-wf-step", the dispatch line's model= when it shows one, and give it the dispatch line's
 #    description= value verbatim as its description. It is
 #    unique to this attempt, and wfrun finds the subagent's transcript by it
 #    (record, stop, judge, the restart gate); any other description leaves
@@ -269,6 +274,7 @@ $WFRUN record <xml> <id> --result <run>/steps/<id>_result.md \
 #                           one is found, is reported on a second line,
 #                           "deny-check: DENIED <n> (details: <transcript>)" --
 #                           see "On abort", 3
+#   error: wrong-agent (<type>; ...) (1) -> not run by `xml-wf-step`; never retried
 #   a second line "deny-check: NO-TRANSCRIPT: <reason>" after any verdict
 #                        -> the refusal check could not run. The verdict
 #                           stands but is unverified; say so in your report
@@ -305,8 +311,8 @@ previous iteration ended in a *failure the workflow tolerated*
 (`on-error="ignore"`) and you are moving on to the next iteration anyway —
 there the ledger cannot tell "accepted and moved on" from "about to retry", so
 you must say so. `prompt`'s refusal names the flag when this is the likely
-cause. It never follows an aborted attempt: `prompt` refuses it there, and the
-step goes on only as "On abort" says.
+cause; after an aborted attempt `prompt` refuses it, and the step goes on only
+as "On abort" says.
 
 ### Delegating on Pi
 
@@ -377,17 +383,16 @@ A diagnosis or a builder stops as its row says, with the report of step 2
 above, and that report ends with the same line, `<id>` being the step
 diagnosed or the `<replan>`. A decider goes on as its row says.
 
-**A reply cut off by the timeout is survivable.** A missing reply is what `poll`
-is for: once it returns `done`, `record` without `--reply` produces `ok` from
-the completed result file. Do not treat a step as aborted for a missing
-reply — poll first.
+**A reply cut off by the timeout is survivable.** Poll first: once `poll`
+returns `done`, `record` without `--reply` produces `ok` from the completed
+result file. A missing reply is never an abort by itself.
 
 ## No `<parallel>` support
 
-run-llm executes sequentially only. `<parallel>` children must be run one
-after another, each through the full 4-move protocol, same as a plain
-sequence. Do not delegate more than one step's subagent before that step's
-`record` has returned.
+run-llm executes sequentially only: run `<parallel>` children one after
+another, each through the full 4-move protocol, as in a plain sequence.
+Delegate no second step's subagent before the first step's `record` has
+returned.
 
 ## Evaluating control structures
 
@@ -398,18 +403,17 @@ sequence. Do not delegate more than one step's subagent before that step's
   dispatch string above stays fixed — do not add `--backend`: `ask` detects
   the running harness on its own (`CLAUDE_CODE_SESSION_ID` set → the claude
   CLI, unset → the pi CLI) and logs which one ran under `"backend"` in each
-  steps.log entry. When it ran against the pi CLI, `cost_usd` in that entry
-  is always `0.0` — a `0.0` there means "not measured", not "measured zero";
-  only claude-CLI entries carry a real cost. `ask=` is the one exception to
-  this mode's native-only delegation: `wfrun ask` starts that CLI itself, is
-  not a delegation, and needs neither the Preparation gate's route nor a
-  `subagent` call, so it works where delegation does not
+  steps.log entry. When it ran against the pi CLI, that entry's `cost_usd`
+  is always `0.0`, meaning "not measured", not "measured zero"; only
+  claude-CLI entries carry a real cost. `ask=` is the one exception to
+  this mode's native-only delegation ("Enforcement boundaries"): it is not a
+  delegation, so it works where delegation does not
 - `while`/`each` : repeat the full 4-move protocol every iteration. Stop and
   report when the workflow's `max` is reached — count only steps.log's
   **step-execution** entries (the ones carrying a `"step"` field). `ask`
   judgments share this log file but are condition evaluations, not step
-  executions, and do not consume the cap. (`prompt` enforces this same count
-  in code, so it will refuse rather than let you overrun.)
+  executions, and do not consume the cap. (`prompt` enforces this count in
+  code and refuses rather than let you overrun.)
 
 ## `<replan>` nodes (dynamic continuation, one level deep)
 
@@ -469,23 +473,24 @@ $WFRUN record <xml> <id> --result <run>/steps/<id>_result.md \
 A diagnosis that never replies leaves nothing to record: stop and report,
 and never delegate it again — wfrun keeps no record of a diagnosis being
 delegated, so only this rule stops a second one.
-**`error: denied` is the exception.** A tool call was refused, so do not
-retry the step and do not delegate a debug subagent. Follow `on-error` as if
-the retries were spent, with `debug` read as `fail`: the same call would be
-refused again, and a rerun could reach the refused effect another way.
-`prompt` refuses that re-run in code too.
+**`error: denied` and `error: wrong-agent` are the exceptions.** A tool call
+was refused, or the step ran as another agent type: do not retry the step or
+delegate a debug subagent. Follow `on-error` as if the retries were spent, with
+`debug` read as `fail`: a refused call would be refused again and a rerun could
+reach its effect another way; a wrong-type step may have delegated. `prompt`
+refuses that re-run in code too.
 **You have no authority to read result files, debug, devise workarounds, or
 fabricate substitute results.**
-Stopping is not failure in this mode — every trace is on disk and the user can
-decide; that is the normal terminal state.
+Stopping is not failure in this mode: every trace is on disk, the user
+decides, and that is the normal terminal state.
 
 ## On decision (`record` exit 4) — the step hit a fork it may not settle
 
 A `DECISION:` response is **not an error**. It never enters `retry`,
 `on-error`, or the abort machinery: the step did not fail, it asked a
-question it is not allowed to answer alone. Answering it is never *yours* —
-you have no more authority to pick a branch here than the step did. Who may
-answer instead is the workflow's `decider:`, which `plan` printed for you.
+question it may not answer alone. Answering it is never *yours*: you have no
+more authority to pick a branch than the step did. Who may answer is the
+workflow's `decider:`, which `plan` printed.
 
 `record` already filed the request in `<run>/decisions/`, outside the step's
 attempt files, and printed both paths.
@@ -509,16 +514,15 @@ attempt files, and printed both paths.
      turn. No quoting the result or calling `record`. On a later turn, only
      if the person confirms they wrote the answer for that same unambiguous
      pending request, invoke move 2 once with its canonical answer path and
-     `--expect-request <rid> --decider human`. Do not re-present, read, write,
-     or watch the answer file.
+     the same flags. Do not re-present, read, write, or watch the answer file.
    - **`decider: llm` — delegate it, the same way you delegate a step.**
      First issue the delegation:
      `$WFRUN decide <xml> <id> --result <run>/steps/<id>_result.md` prints
      `<request path> (decider, model=..., [tier=...,] answer=<answer path>,
      timeout=<seconds>, description=...)`.
      Spawn one subagent with that model — on Claude Code, with that
-     description; on Pi, as the "decider" row of "Delegating on Pi" says — and
-     pass it **paths only**: the request path and the
+     description and `xml-wf-step`; on Pi, as the "decider" row of
+     "Delegating on Pi" says — and pass it **paths only**: the request path and the
      answer path. You still do not read the request. `decide` delegates a
      request once; when it refuses instead (exit 1 or 2: the decider is not
      llm, the llm decider has spent its rulings here, or the request was
@@ -535,17 +539,13 @@ attempt files, and printed both paths.
      at most a short clause. Put nothing else in it — no figures, no file
      contents, no quotes from the request. Your reasons belong in the ruling
      file, which nobody but the next step reads*
-   - **Why the one-line rule**: the reply channel is the one way task content
-     can still reach you. An adjudicating subagent's final response lands in the
-     orchestrator's context: the delegation passes paths only, but nothing
-     constrains the reply unless this rule does. Like every other prompt-level rule here this is a
-     likelihood, not an enforcement (see "Enforcement boundaries"); the
-     firewall it guards is one-way by construction
-   - **Cost of the rule**: in this mode an escalation reason is
-     therefore a category, not an explanation. The person you hand the fork to
-     reads the request file themselves. (The batch path keeps the full reason
-     in the decision event's `adjudication_note`, since no orchestrator context
-     is at risk there.)
+   - **Why the one-line rule, and its cost**: the reply channel is the one way
+     task content can still reach you, and only this rule constrains the
+     adjudicator's final response (a likelihood, not an enforcement: see
+     "Enforcement boundaries"). So here an escalation reason is a category, not
+     an explanation: the person you hand the fork to reads the request file
+     themselves. (The batch path keeps the full reason in the decision event's
+     `adjudication_note`; no orchestrator context is at risk there.)
    - If that final response starts with `escalate:`, or the verdict message
      told you an llm decider has already spent its rulings here, fall back to
      the human presentation above — and when the user answers, add
@@ -585,10 +585,9 @@ nonblank text; a request marked `options: approval` accepts exactly `option: 1`
 (approve only the named work) or `option: 2` (decline), with no extra text.
 Both forms require a human even when the workflow declares `decider: llm`.
 
-**A decision consumes the workflow's `max`** — the entry lands in steps.log
-with a `"step"` field, like any other attempt, because it *was* a real
-execution. `prompt` widens the cycle's attempt cap to match, so a ruling
-never costs you a retry you needed.
+**A decision consumes the workflow's `max`**: its steps.log entry carries a
+`"step"` field like any attempt, because it *was* a real execution. `prompt`
+widens the cycle's attempt cap to match, so a ruling never costs a retry.
 
 **The llm decider's budget is counted for you.** Two rulings per step, after
 which the verdict message says so and asks for a person; human rulings marked
@@ -597,13 +596,12 @@ which the verdict message says so and asks for a person; human rulings marked
 
 ## On abort (a deadline passed, a call ended without a valid result, or `record` exit 3)
 
-`aborted` is a different failure mode from `error` and is handled
-separately, never folded into the `retry`/`on-error` machinery above: it
-means the subagent went silent (interrupted, connection drop, killed
+`aborted` is not `error` and never enters the `retry`/`on-error` machinery
+above: the subagent went silent (interrupted, connection drop, killed
 mid-turn, out of time) rather than finishing and reporting a failure.
 Retrying it as an `error` would burn the step's `retry` budget on an
-infrastructure event the step never got to fail at; `debug` makes no sense
-either — there is no execution to diagnose.
+infrastructure event; `debug` makes no sense either — there is no execution
+to diagnose.
 
 An attempt that may have started is run again only when four things are
 shown, and `prompt` checks every one before it writes anything:
@@ -656,19 +654,17 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
    ```
 
    It watches for at most 60 seconds and writes the attempt's stop record,
-   once: asking again prints the first verdict. A reply that arrives after
-   the stop request changes nothing by itself; what counts is the result file
-   `stop` watches. It confirms only when TaskStop reported the
-   task stopped or already ended, the transcripts of the subagent and of
-   every agent it started are found, none of them grew during the window,
-   and none of them holds a tool call without a result, one that started
-   work in the background, or one refused or interrupted. A TaskStop that
-   interrupts a running call can leave it recorded as refused: the stop then
-   stays unconfirmed, and `record` still records the attempt `aborted`, with
-   the refusal check's verdict on a `deny-check:` line and in `steps.log`: a
-   stop is not a denial. It looks at neither processes outside what it
-   watches nor anything done outside files; the stop record names what it did
-   not observe. On Pi no facet exists for a `subagent` child: the result's
+   once: asking again prints the first verdict. What counts is the
+   result file `stop` watches, not a reply that arrives after the stop request. It confirms only when TaskStop reported the task stopped or
+   already ended, the transcripts of the subagent and of every agent it started
+   are found, none of them grew during the window, and none of them holds a
+   tool call without a result, one that started work in the background, or one
+   refused or interrupted. A TaskStop that interrupts a running call can leave
+   it recorded as refused: the stop then stays unconfirmed, and `record` still
+   records the attempt `aborted`, the refusal check's verdict going on a
+   `deny-check:` line and in `steps.log` (a stop is not a denial). It looks at
+   neither processes outside what it watches nor anything done outside files;
+   the stop record names what it did not observe. On Pi no facet exists for a `subagent` child: the result's
    `outcome=stopped` says a cooperative stop was confirmed and
    `outcome=stop_unconfirmed` says the child may still be running, but wfrun
    checks neither, so record the attempt (4), then stop and report
@@ -688,15 +684,15 @@ Steps 3, 5 and 6 below are Claude Code's. In order:
 
    It refuses unless the attempt is recorded `aborted` with a confirmed stop
    and a result still incomplete, and also when the attempt was stopped at
-   its deadline, a tool call of it was refused, its transcript cannot be
-   found, a decision is open, the restart would be over budget, or this
+   its deadline, a tool call of it was refused, it ran as another agent type, its
+   transcript cannot be found, a decision is open, the restart would be over budget, or this
    attempt already had its judge. An attempt stopped at its deadline is never
    run again: the report advises splitting its step into smaller steps.
    Otherwise it lists the evidence with checksums and writes the judge's
    prompt. Delegate the judge like a step, with the printed model and tools
    and the fixed message "Read <judge prompt> and execute its instructions.
    Use only these tools: <tools from the judge line>. Reply to me with the
-   single line it asks for." Give the Agent call the printed
+   single line it asks for." Give the Agent call `xml-wf-step` and the printed
    description, run it in the background, and in the same message start
    `$WFRUN poll <judge handle> --wait` as its deadline watch. A judge that
    has not replied by its deadline, or
@@ -724,13 +720,13 @@ does not affect the one restart after an abort).
 from "the file exists but is partial/stale/never touched" no longer depends
 on trusting the subagent's self-report. The completion marker is keyed to its
 attempt and checked by code (`record`, `poll`, `stop`), not inferred from
-prose; a missing result file or a missing marker is a *fact* about the
-filesystem, not a judgment call. `record --reply` further cross-checks the
-reply channel against the file channel (reply claims OK but the file is
-missing/incomplete/mismatched -> flagged, never silently trusted either way).
-Whether another attempt may start is decided by `prompt`, not by you: the
-retry/debug rules, the budgets, an open decision, and after an abort the stop
-record, the refusal check and the judge's record.
+prose: a missing result file or marker is a *fact* about the filesystem, not a
+judgment call. `record --reply` further cross-checks the reply channel against
+the file channel (a reply claiming OK over a missing/incomplete/mismatched
+file is flagged, never trusted either way). Whether another attempt may start
+is decided by `prompt`, not by you: the retry/debug rules, the budgets, an open
+decision, and after an abort the stop record, the refusal and agent-type
+checks and the judge's record.
 
 **What stays advisory:** the reply-channel liveness signal itself. Nothing
 forces the subagent to reply with the exact `OK <id>` / `ERROR:` format, or
@@ -738,33 +734,33 @@ forces it to reply at all before going silent — that is exactly the
 scenario the deadline watch and `poll`'s `deadline-exceeded` exist to catch
 from the outside. wfrun cannot terminate a still-running subagent: it has no
 kill authority in this mode. The stop is requested by you (TaskStop) or by
-the `timeout` of the Pi `subagent` call, which is a cooperative stop. `stop`
-observes only Claude Code transcripts; nothing observes a Pi child, so a
-`stop_unconfirmed` child may keep running. And nothing here defends against you, the orchestrator, fabricating a
+the `timeout` of the Pi `subagent` call, which is a cooperative stop. And
+nothing here defends against you, the orchestrator, fabricating a
 `--reply` value that does not match what the subagent actually said — pass it
 verbatim or omit it. The same holds for the judge: `prompt` checks its
 record's form, citations, checksums and timing, not who wrote it.
 
 **The native gate is prompt-level.** wfrun cannot see the host's tools, so
 nothing in code stops an orchestrator from skipping Preparation step 4 or
-delegating another way. What holds on Pi is the host's: a call pinned with
-`expectedResolution` is refused (`stale:` / `blocked:`) instead of running on
-another model.
+delegating another way. On Claude Code, `record` checks a step attempt's agent
+type afterwards (`error: wrong-agent`); other delegations are not checked. What
+holds on Pi is the host's: a call pinned with `expectedResolution` is refused
+(`stale:` / `blocked:`) instead of running on another model.
 
 **`ask=` is not delegated.** `wfrun ask` starts the claude or pi CLI itself and
 runs whether or not a native route exists ("Evaluating control structures").
 It is the one place this mode starts a CLI, and its judgment lands only in the
 log.
 
-Three more of run-cc's structural guarantees degrade in this mode; know
-them, do not paper over them:
+Three more of run-cc's structural guarantees degrade in this mode; do not
+paper over them:
 
 - **`tools=` is advisory, on Claude Code and on Pi.** The Agent tool has no
-  per-call tool restriction, and the Pi `subagent` call passes none, so the
-  dispatch line's tools cannot be enforced on the subagent — the
-  "use only these tools" sentence in the fixed message for a line with
-  `tools=` is a likelihood lever
-  only. That sentence exempts the two file operations this protocol needs of
+  per-call tool restriction (on Claude Code only `xml-wf-step`'s definition
+  withholds Agent; a forked Skill can still start one), and the
+  Pi `subagent` call passes none, so the dispatch line's tools cannot be
+  enforced on the subagent — the "use only these tools" sentence in the fixed
+  message for a line with `tools=` is a likelihood lever only. That sentence exempts the two file operations this protocol needs of
   every step, reading its prompt file and writing its result file, so a list
   without `Read` or `Write` does not cover them. When enforcement is needed,
   use `--run-pi` or `--run-cc`. Step
@@ -795,17 +791,16 @@ them, do not paper over them:
 
   Prompt/result files stay hook-free by design: hooks fire for subagent tool
   calls too, and the step subagent must Read its prompt file (the debug
-  subagent its result file) — a broader deny would break them. And any hook
-  can be bypassed via Bash file reads, so this closes the *accidental* read
-  path, not the deliberate one. The primary defense remains ⟦STEP-GATE⟧ below.
-  A step subagent that reads `vars.json` anyway is refused by this hook, so
-  `record` reports that step `error: denied`.
+  subagent its result file), so a broader deny would break them. Any hook can
+  be bypassed via Bash file reads, so this closes only the *accidental* read
+  path; the primary defense remains ⟦STEP-GATE⟧ below. A step subagent that
+  reads `vars.json` anyway is refused by this hook, so `record` reports
+  `error: denied`.
 
-  The hook is a Claude Code mechanism, so this mechanical backstop only
-  exists there. Outside Claude Code, `wfrun prompt --result` prints a note
-  that the firewall is prompt-level only rather than searching for the
-  marker (there is no `.claude/settings.json` hook system to check) —
-  ⟦STEP-GATE⟧ is what carries the guarantee in that case.
+  The hook is a Claude Code mechanism, so this backstop exists only there:
+  elsewhere `wfrun prompt --result` prints a note that the firewall is
+  prompt-level only, rather than searching for the marker — ⟦STEP-GATE⟧
+  carries the guarantee then.
 - **Refused tool calls are found only on Claude Code, and only through the
   description.**
   - `record`, `stop`, `judge` and `prompt --redispatch` locate the step
@@ -818,8 +813,9 @@ them, do not paper over them:
   - A subagent that replies while agents it started are still running can
     leave their transcripts incomplete when `record` reads them.
   - Pi has no permission layer, so nothing is checked there.
-  - `prompt` refuses to re-run an attempt recorded `error: denied`, and
-    refuses a restart after an abort whose transcripts hold a refused call.
+  - `prompt` refuses to re-run an attempt recorded `error: denied` or
+    `error: wrong-agent`, and refuses a restart after an abort whose
+    transcripts hold a refused call or another agent type.
 
 ---
 

@@ -212,10 +212,13 @@ agent from second-guessing or shortcutting the workflow. It trades some of the
 automatic guarantees of normal Run mode for live oversight, so use it when you
 specifically want a human in the loop; otherwise normal **Run** is the default.
 
-On Claude Code, interactive mode needs nothing more. On pi it needs pi's subagent
-extension, which pi does not include. Without it the agent stops before it
-creates anything and tells you so; the setup is the "Pi setup" section of
-[README.md](README.md#pi-setup). On pi, a step that is interrupted (for example
+On Claude Code, interactive mode needs a one-time setup: the small agent
+definition `xml-wf-step`, which every step runs as and which cannot start
+further agents, linked into your agents directory (the "Claude Code setup"
+section of [README.md](README.md#claude-code-setup)). On pi it needs pi's
+subagent extension, which pi does not include (the "Pi setup" section of
+[README.md](README.md#pi-setup)). Without its setup the agent stops before it
+creates anything and tells you so. On pi, a step that is interrupted (for example
 it runs past its `timeout`) stops the run, and that run cannot be resumed: start
 a new interactive run, or use normal Run mode. The same holds when the agent
 steered a delegation to wrap up: it is not recorded and the run stops, because

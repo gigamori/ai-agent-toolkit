@@ -62,7 +62,9 @@
 Claude Code と Pi だけで、委譲はすべてホストのネイティブなサブエージェント機能
 （Claude Code では Agent ツール、Pi では `subagent` ツール）を通り、ステップの
 実行のために `claude` や `pi` のプロセスを起動することはありません。Pi ではその
-ツールを、先にセットアップする拡張が提供します（[Pi setup](#pi-setup) を参照）。
+Claude Code では委譲先が同梱のエージェントで、1 回だけリンクします
+（[Claude Code setup](#claude-code-setup) を参照）。Pi ではそのツールを、先に
+セットアップする拡張が提供します（[Pi setup](#pi-setup) を参照）。
 `run-llm` が今も起動する CLI は `wfrun ask` だけです。
 
 **複数の `claude` インストール（Windows）:** wfrun は `PATH` が返す値をそのまま
@@ -80,7 +82,7 @@ npm の `.cmd`/`.bat` ランチャーをシェルなしで直接起動すると�
 
 判断提示ツールを同梱した Pi Studio では、別途 UI 拡張を登録する必要はありません。同ツールがない単体 Pi と、判断カードの hook が未検証の Claude Code では、依頼・回答ファイルのパスを提示します。Claude Code の hook 定義は skill に同梱し、利用者の設定には追加しません。
 
-これが必要なのは Pi 上の `run-llm` だけで、Claude Code には要りません。Pi では、
+これが必要なのは Pi 上の `run-llm` だけです（Claude Code には下の独自のセットアップがあります）。Pi では、
 `run-llm` はすべての委譲（ステップ、debug 診断、`<replan>` の builder、decider）を
 ネイティブな `subagent` ツール経由で行い、そのツールは Pi の subagent 拡張
 （`@gigamori/pi-subagent`）が提供します。このツールが無いセッション
@@ -167,6 +169,40 @@ grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 
 ---
 
+## Claude Code setup
+
+これが必要なのは Claude Code 上の `run-llm` だけです。Pi と `--run-cc` には要りません。
+Claude Code では、`run-llm` はすべての委譲（ステップ、debug 診断、`<replan>` の builder、
+decider、再投入の判定役）を同梱のエージェント `xml-wf-step` として行います。
+これは subagent が持つツールのうち `Agent` だけを持たないので、ステップはその経路で
+さらにエージェントを起動できません。`Skill` は残しています。agent を fork するスキルは
+依然としてエージェントを起動できます（受け入れた限界）。
+
+Claude Code はエージェント定義をスキルではなくエージェント用ディレクトリから読むので、
+定義を 1 回だけリンクします。Windows の Git Bash ではネイティブ symlink
+（`MSYS=winsymlinks:nativestrict`。開発者モードか管理者権限のシェルが必要）を使います:
+
+```
+ln -s "$HOME/.claude/skills/xml-wf/subagents/xml-wf-step.md" "$HOME/.claude/agents/xml-wf-step.md"
+```
+
+その後で新しい `claude` プロセスを起動してください（エージェント定義は起動時に読まれます）。
+リンクすると `xml-wf-step` は Build のロール候補にも現れますが無害です。ステップに
+そのロールを与えないでください。
+
+これが無いと、`run-llm` は Preparation で、run dir を作る前に停止し、ここを指す
+メッセージを返します。セッションに `Agent` ツールが無い場合（たとえば、subagent の
+中で `run-llm` を起動したとき）、セッションの agent 一覧に `xml-wf-step` の行が無い場合、
+あるいはその行がまだ `Agent` を許している場合も同じように停止します
+（プロジェクトの `.claude/agents` に同名の定義があれば、リンクしたものより優先されます）。
+
+事後に、`record` は各ステップ試行の subagent の agent type を読みます。`xml-wf-step` 以外
+（たとえば、オーケストレータが type を省いたときの `general-purpose`）なら、そのステップは
+`error: wrong-agent` になり、再試行されず、`prompt` はその再実行と、中断後の再投入を拒否します。
+builder、debug 診断、decider、判定役はこの方法では検査されません。
+
+---
+
 ## スキル構成
 
 ```
@@ -177,6 +213,8 @@ xml-wf/                        # スキル本体
 │   ├── build.md               # Build モード手順
 │   ├── run-cc.md              # Run（バッチ）+ Resume 手順
 │   └── run-llm.md             # LLM オーケストレーション手順
+├── subagents/
+│   └── xml-wf-step.md         # Claude Code での run-llm の委譲先（Agent ツールなし）
 └── scripts/
     ├── wfrun/                 # ランナー（Python 3.12・標準ライブラリのみ）
     │   ├── __main__.py        # CLI エントリ
@@ -210,7 +248,7 @@ $WFRUN {validate|run|resume|plan|viz|prompt|record|decide|models|poll|stop|judge
 | `--build`、タスク説明、「ワークフロー化」 | **Build** | タスクを承認用のプラン表へ分解し、XML を生成・検証する。タスク自体は実行しない。 |
 | `--run-cc`、`.xml` パス、「実行」 | **Run（バッチ）** | 検証 → `wfrun run` で決定論的に実行。既定の実行モード。 |
 | `--resume`、run dir（`state.json` を含む） | **Resume** | 失敗した run を失敗地点から継続する。 |
-| `--run-llm`、「対話的に実行」 | **LLM オーケストレーション** | エージェントが `wfrun` ヘルパーサブコマンドとファイルベース交換を用い、人間の監督下でステップごとに進行する。このモードではステップの `effort=` は適用されない（Agent ツールは effort を受け取らず、Pi の `subagent` 呼び出しの `effort` は tier の profile を選ぶもので、ステップの属性ではない）。Pi では subagent 拡張が要る（[Pi setup](#pi-setup) を参照）。 |
+| `--run-llm`、「対話的に実行」 | **LLM オーケストレーション** | エージェントが `wfrun` ヘルパーサブコマンドとファイルベース交換を用い、人間の監督下でステップごとに進行する。このモードではステップの `effort=` は適用されない（Agent ツールは effort を受け取らず、Pi の `subagent` 呼び出しの `effort` は tier の profile を選ぶもので、ステップの属性ではない）。Claude Code では同梱の `xml-wf-step` エージェントが要り（[Claude Code setup](#claude-code-setup) を参照）、Pi では subagent 拡張が要る（[Pi setup](#pi-setup) を参照）。 |
 
 ---
 
@@ -349,6 +387,7 @@ wfrun judge  <wf.xml> <id> --result RESULT   # 中断した試行の判定役を
 Claude Code では、これを Agent 呼び出しの description にそのまま渡すこと。
 - `record` はそれを手掛かりに、その subagent の transcript と、その subagent が起動したすべての agent の transcript を見つけ、拒否されたツール呼び出しを調べる。
 - 拒否が見つかれば、結果ファイルの内容にかかわらずステップは `error: denied` になる。ただし、試行に停止の記録があり結果が完成しなかった場合は、`record` は試行を `aborted` と記録し、検査の判定を 2 行目の `deny-check: DENIED <n> (details: <transcript>)` として表示する。
+- その subagent の agent type が `xml-wf-step` でなければ、ステップは `error: wrong-agent`（再試行しない）になり、検査の表示は `WRONG-AGENT` になる。
 - transcript が見つからなければ、判定の次の行に `deny-check: NO-TRANSCRIPT: <理由>` が表示され、そのステップが clean として記録されることはない。
 - 調べた結果は `steps.log` に `deny_check` として残る。
 
@@ -361,9 +400,10 @@ Claude Code では、これを Agent 呼び出しの description にそのまま
 
 `run-llm` には選ぶべきレイヤも CLI の probe も無い。ステップ・debug 診断・
 `<replan>` の builder・decider はすべて、オーケストレータ自身のネイティブな委譲機能で
-実行するので、ほかに何が入っていても、オーケストレーションしているエージェント上で
-動く。Claude Code ではそれが Agent ツールである。Pi では `subagent` ツールである。
-Preparation はまず、host がそれを公開していること（`delegation_contract`）と、
+実行する。Claude Code ではそれが Agent ツールで、同梱のエージェントを
+`subagent_type: "xml-wf-step"` で呼ぶ（それが未設定なら Preparation は run dir を作る前に
+停止する。[Claude Code setup](#claude-code-setup) を参照）。Pi では `subagent` ツールで、
+オーケストレーションしているエージェント上で動く。Pi での Preparation はまず、host がそれを公開していること（`delegation_contract`）と、
 `wfrun models` の全モデル要求が resolve できることを確かめ、そうでなければ run dir を
 作る前に停止する（[Pi setup](#pi-setup) を参照）。`claude -p` や `pi -p` のプロセスへ
 フォールバックすることはなく、`--run-cc` / `--run-pi` へ自動で移ることもない。`ask=` だけが

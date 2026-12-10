@@ -996,6 +996,10 @@ def _after_abort(step: model.Step, pointer: dict, entry: dict, label: str,
     if check.verdict == ccdeny.DENIED:
         return (f"step '{step.id}': a tool call of attempt {label} was "
                 "refused, and a refused call is never re-run -- stop and report")
+    if check.verdict == ccdeny.WRONG_AGENT:
+        return (f"step '{step.id}': attempt {label} ran as agent type "
+                f"{check.agent_type}, not {ccdeny.STEP_AGENT}, and such a step "
+                "is never re-run -- stop and report")
     if check.verdict == ccdeny.NO_TRANSCRIPT:
         return (f"step '{step.id}': the transcript of attempt {label} cannot "
                 f"be found ({check.reason}) -- stop and report")
@@ -1329,6 +1333,9 @@ def _record_stopped(step: model.Step, handle: dict,
     lines = [STOPPED_RECORD_MESSAGE]
     if check.verdict == ccdeny.DENIED:
         lines.append(f"deny-check: {check.label} (details: {check.transcript})")
+    elif check.verdict == ccdeny.WRONG_AGENT:
+        lines.append(f"deny-check: {check.label}: {check.reason} "
+                     f"(details: {check.transcript})")
     elif check.verdict == ccdeny.NO_TRANSCRIPT:
         lines.append(f"deny-check: {check.label}: {check.reason}")
     return "\n".join(lines)
@@ -1543,6 +1550,10 @@ def _judge_refusal(wf: model.Workflow, step: model.Step, handle: dict,
     if check.verdict == ccdeny.DENIED:
         return (f"a tool call of attempt {label} was refused, and a refused "
                 "call is never re-run -- stop and report")
+    if check.verdict == ccdeny.WRONG_AGENT:
+        return (f"attempt {label} ran as agent type {check.agent_type}, not "
+                f"{ccdeny.STEP_AGENT}, and such a step is never re-run -- stop "
+                "and report")
     if check.verdict == ccdeny.NO_TRANSCRIPT:
         return (f"the transcript of attempt {label} cannot be found "
                 f"({check.reason}), so no judge could read it -- stop and report")
@@ -1928,7 +1939,8 @@ def _plain_block(step: model.Step, run_dir: Path, cycle: int,
         return (f"decision {pending} has no ruling yet",
                 "settle it with record --answer, which says whether to re-run")
     if not claude_cli.is_retryable(cls):
-        note = " (a refused tool call)" if cls == "denied" else ""
+        note = {"denied": " (a refused tool call)",
+                "wrong-agent": f" (not run by {ccdeny.STEP_AGENT})"}.get(cls, "")
         return (f"its last attempt ended {cls}{note}, which is never re-run as-is",
                 _on_error_action(step, last, earlier))
     if _retry_left(step, cls, len(attempts), earlier):

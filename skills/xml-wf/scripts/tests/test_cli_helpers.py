@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -524,10 +524,10 @@ class TestRecordDenyCheck(unittest.TestCase):
     def attempt(self):
         return json.loads((self.steps / "s1_handle.json").read_text(encoding="utf-8"))
 
-    def subagent(self, description, lines):
+    def subagent(self, description, lines, agent_type="xml-wf-step"):
         self.subagents.mkdir(parents=True, exist_ok=True)
         (self.subagents / "agent-a1.meta.json").write_text(
-            json.dumps({"agentType": "general-purpose", "description": description}),
+            json.dumps({"agentType": agent_type, "description": description}),
             encoding="utf-8")
         (self.subagents / "agent-a1.jsonl").write_text(
             "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
@@ -578,6 +578,41 @@ class TestRecordDenyCheck(unittest.TestCase):
         self.assertEqual(code, 1,
                          "an aborted attempt may be run again; a refused one never")
         self.assertTrue(out.startswith("error: denied"), out)
+
+    def test_another_agent_type_overrides_an_ok_result(self):
+        delegation, _ = self.dispatch()
+        self.subagent(delegation, [{"type": "assistant", "message": {"content": []}}],
+                      agent_type="general-purpose")
+        self.finish()
+        code, out = self.record()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("error: wrong-agent (general-purpose; "), out)
+        self.assertEqual(self.log_entry()["deny_check"], "WRONG-AGENT")
+        attempts = json.loads((self.steps / "s1_c01_attempts.json").read_text(encoding="utf-8"))
+        self.assertEqual(attempts[-1]["class"], "wrong-agent")
+
+    def test_the_same_run_passes_when_the_agent_type_check_is_off(self):
+        delegation, _ = self.dispatch()
+        self.subagent(delegation, [{"type": "assistant", "message": {"content": []}}],
+                      agent_type="general-purpose")
+        self.finish()
+        with mock.patch("wfrun.ccdeny._agent_type", return_value="xml-wf-step"):
+            code, out = self.record()
+        self.assertEqual(code, 0, out)
+
+    def test_another_agent_type_is_never_run_again_even_with_retries_left(self):
+        delegation, _ = self.dispatch()
+        self.subagent(delegation, [{"type": "assistant", "message": {"content": []}}],
+                      agent_type="general-purpose")
+        self.finish()
+        self.assertEqual(self.record()[0], 1)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = main(["prompt", self.xml, "s1", "--vars", self.vars_path,
+                         "--out", str(self.steps / "s1_prompt.md"),
+                         "--result", str(self.result)])
+        self.assertEqual(code, 1, "retry=1 would admit a retryable class")
+        self.assertIn("wrong-agent", err.getvalue())
 
     def test_clean_transcript_keeps_the_verdict(self):
         delegation, _ = self.dispatch()

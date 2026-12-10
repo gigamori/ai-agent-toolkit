@@ -206,9 +206,10 @@ Semantics:
   - batch (`run-cc`, `run-pi`): one call with read-only tools
     (`Read,Glob,Grep`, which `run-pi` translates as it does any step's), and
     the document is its reply
-  - `run-llm`: a native subagent with no tool restriction (that mode restricts
-    no subagent's tools: `references/run-llm.md`, "Enforcement boundaries"),
-    which writes the document to the result file its prompt names
+  - `run-llm`: a native subagent with no per-call tool restriction (on Claude
+    Code the bundled `xml-wf-step`, which only lacks the Agent tool; on Pi
+    there is none: `references/run-llm.md`, "Enforcement boundaries"), which writes the
+    document to the result file its prompt names
 - The continuation is validated with the child ruleset: **no `<replan>`
   (recursion) and no `<param>` allowed**; named roles must exist (inline
   `<role>` bodies are always allowed); variables already defined count as

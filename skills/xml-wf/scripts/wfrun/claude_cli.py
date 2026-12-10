@@ -83,12 +83,14 @@ TRANSIENT_API_ERROR_STATUSES = {429, 500, 502, 503, 504, 529}
 # prompt answers nothing, and the step may have side effects that a second
 # execution would repeat; this holds for a MALFORMED payload too, which is
 # why the class is pinned on the prefix alone, xml-wf-decision-request.md §1),
-# `denied` (a permission problem retry can't fix), `unchecked` (the CLI's
+# `denied` (a permission problem retry can't fix), `wrong-agent` (run-llm's
+# `record` found the step ran as another agent type than the bundled one; the
+# same delegation would repeat the choice), `unchecked` (the CLI's
 # output lacks the field refusals are read from; a rerun lacks it too).
 # Everything else -- including error_class=None, which is what any caller
 # that never classifies produces -- stays retryable.
 NON_RETRYABLE_CLASSES = {"env", "guardrail", "refusal", "decision", "denied",
-                         "unchecked"}
+                         "wrong-agent", "unchecked"}
 
 # error_class values for which `on-error="debug"` must not fire: `refusal`/
 # `denied` are the step agent's or the permission system's final word on
@@ -98,8 +100,8 @@ NON_RETRYABLE_CLASSES = {"env", "guardrail", "refusal", "decision", "denied",
 # `transient` is an upstream API hiccup, not a fixable "failed", so it does
 # not go to the recovery loop; and `unchecked` is a CLI
 # format change no step-level fix can repair, so a paid diagnosis is waste.
-NON_DEBUGGABLE_CLASSES = {"refusal", "decision", "denied", "transient",
-                          "unchecked"}
+NON_DEBUGGABLE_CLASSES = {"refusal", "decision", "denied", "wrong-agent",
+                          "transient", "unchecked"}
 
 
 def is_retryable(error_class: str | None) -> bool:
