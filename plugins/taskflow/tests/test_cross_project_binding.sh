@@ -217,39 +217,6 @@ echo "$O1S" | grep -qF "\\\"$NOPROJ\\\":" \
   || fail "items.tasks: $(bindq '",".join(sorted(((c.get("items") or {}).get("tasks") or [])))')"
 
   echo ""
-echo "legacy BARE .bind keys are interpreted and normalized"
-reset_state
-L1="$ADIR/tasks/1_in_progress/2026-08-09_legacy-item.md"; mk "$L1"
-L2="$ADIR/tasks/1_in_progress/2026-08-09_legacy-tried.md"; mk "$L2"
-write_touched "$L1"; write_touched "$L2"
-OLD_TS=$(uv run --no-project python -c "import time;print(time.time()-3600)")
-cat > "$BF" << EOF
-{"reminded":{},"exec_tried":[],"capture":{"status":"requested","items":{"tasks":["2026-08-09_legacy-item.md","2026-08-09_legacy-tried.md"],"notes":[]},"requested_ts":$OLD_TS,"tried_notes":[],"tried_tasks":["2026-08-09_legacy-tried.md"],"touch_cursor":2,"round":1,"log_seen":{"2026-08-09_legacy-item.md":0},"round_base":{"2026-08-09_legacy-item.md":0}}}
-EOF
-O21=$(stop 0)
-[ "$(sidlines "$L1")" = "1" ] \
-  && pass "a bare items.tasks key still backstops (read as the primary project)" \
-  || fail "legacy item not bound: $(sidlines "$L1")"
-grep -qF "[s:$SID_TAG]: (auto) touched; summary pending (r1)" "$L1" \
-  && pass "the legacy round keeps its own round tag (r1) — nothing replayed" \
-  || fail "legacy placeholder wrong: $(grep -F "[s:$SID_TAG]" "$L1")"
-[ "$(sidlines "$L2")" = "0" ] \
-  && pass "a bare tried_tasks key still 打止め (no placeholder written)" \
-  || fail "打止め lost across the migration: $(sidlines "$L2")"
-[ "$(bindq '",".join(sorted(c.get("tried_tasks") or []))')" = "$PROJA/2026-08-09_legacy-tried.md" ] \
-  && pass "tried_tasks was written back QUALIFIED (bare key is gone)" \
-  || fail "tried_tasks not normalized: $(bindq '",".join(sorted(c.get("tried_tasks") or []))')"
-[ "$(bindq "(c.get('log_seen') or {}).get('$PROJA/2026-08-09_legacy-item.md')")" = "1" ] \
-  && pass "log_seen was written back QUALIFIED (and resynced to 1)" \
-  || fail "log_seen not normalized: $(bindq 'sorted((c.get("log_seen") or {}).items())')"
-[ "$(bindq "'2026-08-09_legacy-item.md' in (c.get('log_seen') or {})")" = "False" ] \
-  && pass "no BARE key survives in the rewritten .bind" \
-  || fail "a bare log_seen key survived: $(bindq 'sorted((c.get("log_seen") or {}).items())')"
-[ "$(bindq 'c.get("round")')" = "1" ] \
-  && pass "the migration neither lost nor replayed a round (still r1)" \
-  || fail "round: $(bindq 'c.get("round")')"
-
-  echo ""
 echo "per project: a colliding basename binds the copy the ledger names"
 reset_state
 DA="$ADIR/tasks/1_in_progress/2026-08-09_dup.md"; mk "$DA"

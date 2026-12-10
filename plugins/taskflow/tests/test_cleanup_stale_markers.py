@@ -131,7 +131,7 @@ def test_f1_guard_non_uuid_stem_never_swept(state_dir: Path) -> None:
 
 
 def test_sidecar_suffix_sweep(state_dir: Path) -> None:
-    print("--- sidecar suffix sweep: .touched / .bind / .capture / legacy .captured ---")
+    print("--- sidecar suffix sweep: .touched / .bind / .capture ---")
     sid = str(uuid.uuid4())
     old_touched = state_dir / f"{sid}.touched"
     old_touched.write_text("tasks/0_todo/x.md\n", encoding="utf-8")
@@ -148,17 +148,12 @@ def test_sidecar_suffix_sweep(state_dir: Path) -> None:
     old_capture.write_text("{}", encoding="utf-8")
     age_file(old_capture, _MAX_AGE + 1)
 
-    old_legacy = state_dir / f"{uuid.uuid4()}.captured"
-    old_legacy.write_text("{}", encoding="utf-8")
-    age_file(old_legacy, _MAX_AGE + 1)
-
     spc._cleanup_stale_markers(str(state_dir))
 
     check(not old_touched.exists(), "old .touched sidecar is removed")
     check(fresh_touched.exists(), "fresh .touched sidecar is kept")
     check(not old_bind.exists(), "old .bind sidecar is removed")
     check(not old_capture.exists(), "old .capture sidecar is removed")
-    check(not old_legacy.exists(), "old legacy .captured sidecar is removed")
 
 
 def test_no_log_when_nothing_removed(state_dir: Path) -> None:

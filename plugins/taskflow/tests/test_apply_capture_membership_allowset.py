@@ -140,34 +140,34 @@ def test_allowset_does_not_widen_note_gate(root: Path) -> None:
           "the note rel never reached the task's @notes block")
 
 
-def test_legacy_items_without_allowset(root: Path) -> None:
-    print("--- an items dict with NO allow_tasks behaves exactly as before ---")
+def test_items_without_allowset_gates_on_tasks(root: Path) -> None:
+    print("--- an items dict with NO allow_tasks gates on items['tasks'] alone ---")
     in_set = make_task(root, "ac4-in.md")
     out_set = make_task(root, "ac4-out.md")
     in_key = f"{PROJECT}/ac4-in.md"
     out_key = f"{PROJECT}/ac4-out.md"
     index = {in_key: str(in_set), out_key: str(out_set)}
-    legacy_items = {"tasks": [in_key], "notes": []}
+    tasks_only_items = {"tasks": [in_key], "notes": []}
 
     s1, _l, _p, _ls, m1 = apply_capture(
-        root, index, confirmed_sidecar("ac4-in.md", "legacy in-set"), legacy_items)
+        root, index, confirmed_sidecar("ac4-in.md", "tasks-only in-set"), tasks_only_items)
     check(s1 == [in_key], f"in-set confirmed still applies (got {s1})")
     check(m1 == [], f"nothing skipped for the in-set entry (got {m1})")
 
     s2, _l, _p, _ls, m2 = apply_capture(
-        root, index, confirmed_sidecar("ac4-out.md", "legacy out-of-set"), legacy_items)
+        root, index, confirmed_sidecar("ac4-out.md", "tasks-only out-of-set"), tasks_only_items)
     check(s2 == [], f"out-of-set confirmed still skipped (got {s2})")
     check(m2 == [out_key], f"reported as membership-skip (got {m2})")
 
 
-def test_items_none_still_bypasses(root: Path) -> None:
-    print("--- items=None still bypasses membership entirely (unchanged) ---")
+def test_items_none_admits_nothing(root: Path) -> None:
+    print("--- items=None is an empty closed set: nothing is applied ---")
     task_path = make_task(root, "ac4b.md")
     key = f"{PROJECT}/ac4b.md"
     summaries, links, proposals, link_skipped, membership_skipped = apply_capture(
-        root, {key: str(task_path)}, confirmed_sidecar("ac4b.md", "legacy sidecar"), None)
-    check(summaries == [key], f"applied with no membership gate at all (got {summaries})")
-    check(membership_skipped == [], f"nothing membership-skipped (got {membership_skipped})")
+        root, {key: str(task_path)}, confirmed_sidecar("ac4b.md", "no closed set"), None)
+    check(summaries == [], f"nothing applied without a closed set (got {summaries})")
+    check(membership_skipped == [key], f"reported as membership-skip (got {membership_skipped})")
 
 
 def test_malformed_allowset_is_ignored(root: Path) -> None:
@@ -310,8 +310,8 @@ def main() -> int:
         test_union_does_not_narrow(root)
         test_task_in_neither_set_is_skipped(root)
         test_allowset_does_not_widen_note_gate(root)
-        test_legacy_items_without_allowset(root)
-        test_items_none_still_bypasses(root)
+        test_items_without_allowset_gates_on_tasks(root)
+        test_items_none_admits_nothing(root)
         test_malformed_allowset_is_ignored(root)
         test_allowset_includes_tried_tasks(root)
     test_allowset_survives_stops()

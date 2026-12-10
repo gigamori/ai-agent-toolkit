@@ -61,28 +61,6 @@ def make_note(root: Path, rel: str) -> Path:
     return note_path
 
 
-def test_absolute_note_rejected_under_legacy_fail_open(root: Path) -> None:
-    print("--- T-5a: absolute note path rejected, items=None (legacy fail-open path) ---")
-    task_path = make_task(root)
-    current_index = {"harness-taskflow/task1.md": str(task_path)}
-    sidecar = {
-        "confirmed": [],
-        "note_links": [
-            {"note": "C:/other-repo/project-notes/specs/evil.md", "task": "task1.md"},
-        ],
-        "proposals": [],
-    }
-    summaries, links, proposals, link_skipped, membership_skipped = spc._apply_capture(
-        sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
-        "abcd1234", "2026-07-30T01:00:00+09:00",
-        items=None,
-    )
-    check(links == [], f"no note_link applied (got {links})")
-    content = task_path.read_text(encoding="utf-8")
-    check(nl.NOTES_BEGIN not in content, "@notes block was NOT created on the task file")
-    check("evil.md" not in content, "the off-contract note path never appears in the task file")
-
-
 def test_absolute_note_rejected_even_when_in_membership_set(root: Path) -> None:
     print("--- T-5b: absolute note path rejected even if present in items['notes'] ---")
     task_path = make_task(root, "task2.md")
@@ -120,7 +98,7 @@ def test_reject_is_logged_to_stderr(root: Path) -> None:
         spc._apply_capture(
             sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
         "abcd1234", "2026-07-30T01:00:00+09:00",
-            items=None,
+            items={"tasks": [], "notes": [evil_note]},
         )
     out = stderr_buf.getvalue()
     check("note-path-reject" in out, f"reject is logged to stderr: {ascii(out)}")
@@ -129,26 +107,6 @@ def test_reject_is_logged_to_stderr(root: Path) -> None:
 
 
 TRAVERSAL_NOTE = "project-notes/../../../secrets/x.md"
-
-
-def test_traversal_note_rejected_under_legacy_fail_open(root: Path) -> None:
-    print("--- T-6a: `..` traversal rejected, items=None (legacy fail-open path) ---")
-    task_path = make_task(root, "task5.md")
-    current_index = {"harness-taskflow/task5.md": str(task_path)}
-    sidecar = {
-        "confirmed": [],
-        "note_links": [{"note": TRAVERSAL_NOTE, "task": "task5.md"}],
-        "proposals": [],
-    }
-    summaries, links, proposals, link_skipped, membership_skipped = spc._apply_capture(
-        sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
-        "abcd1234", "2026-08-19T01:00:00+09:00",
-        items=None,
-    )
-    check(links == [], f"no note_link applied for a traversal rel (got {links})")
-    content = task_path.read_text(encoding="utf-8")
-    check(nl.NOTES_BEGIN not in content, "@notes block was NOT created on the task file")
-    check("secrets" not in content, "the escaping note path never appears in the task file")
 
 
 def test_traversal_note_rejected_even_when_in_membership_set(root: Path) -> None:
@@ -188,7 +146,7 @@ def test_traversal_reject_is_logged_to_stderr(root: Path) -> None:
         spc._apply_capture(
             sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
             "abcd1234", "2026-08-19T01:00:00+09:00",
-            items=None,
+            items={"tasks": [], "notes": [TRAVERSAL_NOTE]},
         )
     out = stderr_buf.getvalue()
     check("note-path-reject" in out, f"reject is logged to stderr: {ascii(out)}")
@@ -211,7 +169,7 @@ def test_traversal_backslash_spelling_rejected(root: Path) -> None:
     summaries, links, proposals, link_skipped, membership_skipped = spc._apply_capture(
         sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
         "abcd1234", "2026-08-19T01:00:00+09:00",
-        items=None,
+        items={"tasks": [], "notes": [backslash_note]},
     )
     check(links == [], f"no note_link applied for the backslash spelling (got {links})")
     content = task_path.read_text(encoding="utf-8")
@@ -232,7 +190,7 @@ def test_minimal_single_dotdot_escape_rejected(root: Path) -> None:
     summaries, links, proposals, link_skipped, membership_skipped = spc._apply_capture(
         sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
         "abcd1234", "2026-08-19T01:00:00+09:00",
-        items=None,
+        items={"tasks": [], "notes": [shallow_note]},
     )
     check(links == [], f"no note_link applied for a single-segment escape (got {links})")
     content = task_path.read_text(encoding="utf-8")
@@ -253,7 +211,7 @@ def test_normal_project_relative_note_still_applies(root: Path) -> None:
     summaries, links, proposals, link_skipped, membership_skipped = spc._apply_capture(
         sidecar, current_index, "harness-taskflow", {"harness-taskflow": str(root)},
         "abcd1234", "2026-07-30T01:00:00+09:00",
-        items=None,
+        items={"tasks": [], "notes": [good_note]},
     )
     check(links == [(good_note, "harness-taskflow/task3.md")],
           f"note_link applied for a normal project-relative note, qualified task key (got {links})")
@@ -307,7 +265,7 @@ def test_absent_note_reject_is_logged_to_stderr(root: Path) -> None:
         spc._apply_capture(
             sidecar, current_index, "proj-a", {"proj-a": str(root_a), "proj-b": str(root_b)},
             "abcd1234", "2026-09-25T01:00:00+09:00",
-            items=None,
+            items={"tasks": [], "notes": [note]},
         )
     out = stderr_buf.getvalue()
     check("note-path-reject" in out, f"reject is logged to stderr: {ascii(out)}")
@@ -333,7 +291,7 @@ def test_note_in_owning_non_primary_project_still_applies(root: Path) -> None:
     summaries, links, proposals, link_skipped, membership_skipped = spc._apply_capture(
         sidecar, current_index, "proj-a", {"proj-a": str(root_a), "proj-b": str(root_b)},
         "abcd1234", "2026-09-25T01:00:00+09:00",
-        items=None,
+        items={"tasks": [], "notes": [note]},
     )
     check(links == [(note, "proj-b/task12.md")],
           f"note_link applied against the owning task's own project root (got {links})")
@@ -345,10 +303,8 @@ def main() -> int:
     print("=== session_progress_capture.py _apply_capture note-path guard tests ===")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
-        test_absolute_note_rejected_under_legacy_fail_open(root)
         test_absolute_note_rejected_even_when_in_membership_set(root)
         test_reject_is_logged_to_stderr(root)
-        test_traversal_note_rejected_under_legacy_fail_open(root)
         test_traversal_note_rejected_even_when_in_membership_set(root)
         test_traversal_reject_is_logged_to_stderr(root)
         test_traversal_backslash_spelling_rejected(root)

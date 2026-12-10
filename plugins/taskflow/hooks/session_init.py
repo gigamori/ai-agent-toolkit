@@ -338,15 +338,9 @@ if is_new_session:
             try:
               with open(fpath, 'r', encoding='utf-8') as tf:
                 content = tf.read()
-              # Fork inheritance: first try tail-12 tag, fallback to first-8
-              # (legacy parent sessions before tail-12 migration). See spec 04-spec.md §3.1.
+              # Fork inheritance: match the parent's tail-12 tag. See spec 04-spec.md §3.1.
               parent_tag = parent_id.replace('-', '')[-12:]
               if parent_tag in content:
-                parent_tasks.append(fname)
-              elif parent_id[:8] in content:
-                # Legacy fallback: parent session only has first-8 tags.
-                # Mixed parent (some tasks have old format, some new) will
-                # inherit only the tasks that match the format it finds.
                 parent_tasks.append(fname)
             except OSError:
               continue
