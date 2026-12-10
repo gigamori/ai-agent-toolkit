@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from llmwiki.core import wiki_root_resolver as wrr
 
 
@@ -52,7 +54,7 @@ def test_pj_resolves_from_state_and_taskflow_roots(tmp_path, monkeypatch):
     wiki = _make_wiki(proot / "llm-wiki" / "wiki")
     _write_state(tmp_path, "llm-wiki")
     monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path)
+    res = wrr.resolve(cwd=tmp_path, session_id=_sid(0))
     assert res is not None
     assert res.scope == "pj"
     assert res.root == wiki
@@ -62,7 +64,7 @@ def test_pj_resolves_via_projects_fallback_when_env_unset(tmp_path, monkeypatch)
     monkeypatch.delenv("TASKFLOW_PROJECT_ROOTS", raising=False)
     wiki = _make_wiki(tmp_path / "_projects" / "llm-wiki" / "wiki")
     _write_state(tmp_path, "llm-wiki")
-    res = wrr.resolve(cwd=tmp_path)
+    res = wrr.resolve(cwd=tmp_path, session_id=_sid(0))
     assert res.scope == "pj"
     assert res.root == wiki
 
@@ -74,59 +76,9 @@ def test_pj_picks_first_matching_root_in_order(tmp_path, monkeypatch):
     (first / "llm-wiki" / "wiki").mkdir(parents=True, exist_ok=True)
     _write_state(tmp_path, "llm-wiki")
     monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", f"{first};{second}")
-    res = wrr.resolve(cwd=tmp_path)
+    res = wrr.resolve(cwd=tmp_path, session_id=_sid(0))
     assert res.scope == "pj"
     assert res.root == wiki
-
-
-def test_pj_uses_most_recent_state_file_by_mtime(tmp_path, monkeypatch):
-    import os
-    proot = tmp_path / "roots"
-    new_wiki = _make_wiki(proot / "newproj" / "wiki")
-    _make_wiki(proot / "oldproj" / "wiki")
-    old = _write_state(tmp_path, "oldproj", name=f"{_sid(1)}.json")
-    new = _write_state(tmp_path, "newproj", name=f"{_sid(2)}.json")
-    os.utime(old, (1000, 1000))
-    os.utime(new, (2000, 2000))
-    monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path)
-    assert res.scope == "pj"
-    assert res.root == new_wiki
-
-
-def test_scan_skips_foreign_json(tmp_path, monkeypatch):
-    import os
-    proot = tmp_path / "roots"
-    session_wiki = _make_wiki(proot / "sessionproj" / "wiki")
-    _make_wiki(proot / "foreignproj" / "wiki")
-    session = _write_state(tmp_path, "sessionproj", name=f"{_sid(1)}.json")
-    foreign = _write_state(tmp_path, "foreignproj", name="routing_state.json")
-    os.utime(session, (1000, 1000))
-    os.utime(foreign, (2000, 2000))
-    monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path)
-    assert res is not None and res.scope == "pj"
-    assert res.root == session_wiki, (
-        "only a session state file (36-character stem) is a session; a newer "
-        "non-session JSON must not choose the project"
-    )
-
-
-def test_scan_skips_newest_kanban(tmp_path, monkeypatch):
-    import os
-    proot = tmp_path / "roots"
-    session_wiki = _make_wiki(proot / "sessionproj" / "wiki")
-    session = _write_state(tmp_path, "sessionproj", name=f"{_sid(1)}.json")
-    kanban = session.parent / "kanban-port-1a2b3c4d.json"
-    kanban.write_text(json.dumps({"key": "k", "port": 17329, "pid": 1}), encoding="utf-8")
-    os.utime(session, (1000, 1000))
-    os.utime(kanban, (2000, 2000))
-    monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path)
-    assert res is not None and res.root == session_wiki, (
-        "the /kanban port file is not a session; being the newest file must not "
-        "make the pj scope skip"
-    )
 
 
 def test_pj_prefers_session_state_over_mtime_latest(tmp_path, monkeypatch):
@@ -175,21 +127,6 @@ def test_pj_fails_closed_when_session_project_is_empty_string(tmp_path, monkeypa
     assert wrr.resolve(cwd=tmp_path, session_id="sid-e") is None
 
 
-def test_pj_empty_session_id_still_uses_mtime_latest(tmp_path, monkeypatch):
-    import os
-    proot = tmp_path / "roots"
-    new_wiki = _make_wiki(proot / "newproj" / "wiki")
-    _make_wiki(proot / "oldproj" / "wiki")
-    old = _write_state(tmp_path, "oldproj", name=f"{_sid(1)}.json")
-    new = _write_state(tmp_path, "newproj", name=f"{_sid(2)}.json")
-    os.utime(old, (1000, 1000))
-    os.utime(new, (2000, 2000))
-    monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path, session_id="")
-    assert res.scope == "pj"
-    assert res.root == new_wiki
-
-
 def test_pj_skip_continues_to_workspace_not_abort(tmp_path, monkeypatch):
     import os
     proot = tmp_path / "roots"
@@ -203,25 +140,19 @@ def test_pj_skip_continues_to_workspace_not_abort(tmp_path, monkeypatch):
     assert res is not None
     assert res.scope == "workspace", (
         "a session-file miss degrades to the lower scopes instead of aborting the "
-        "resolve, and the seeded newer state would have produced pj if the "
-        "mtime-latest fallback had run"
+        "resolve, and another session's state is not read"
     )
     assert res.root == ws_wiki
 
 
-def test_pj_session_id_none_preserves_mtime_latest(tmp_path, monkeypatch):
-    import os
+@pytest.mark.parametrize("session_id", [None, ""])
+def test_pj_skipped_without_session_id(tmp_path, monkeypatch, session_id):
     proot = tmp_path / "roots"
-    new_wiki = _make_wiki(proot / "newproj" / "wiki")
-    _make_wiki(proot / "oldproj" / "wiki")
-    old = _write_state(tmp_path, "oldproj", name=f"{_sid(1)}.json")
-    new = _write_state(tmp_path, "newproj", name=f"{_sid(2)}.json")
-    os.utime(old, (1000, 1000))
-    os.utime(new, (2000, 2000))
+    _make_wiki(proot / "llm-wiki" / "wiki")
+    _write_state(tmp_path, "llm-wiki")
     monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path, session_id=None)
-    assert res.scope == "pj"
-    assert res.root == new_wiki
+    assert wrr.resolve(cwd=tmp_path, session_id=session_id) is None, (
+        "without a session id no state file is read, however recent")
 
 
 def test_pj_skipped_when_no_state_file(tmp_path, monkeypatch):
@@ -234,7 +165,7 @@ def test_pj_skipped_when_project_root_has_no_wiki(tmp_path, monkeypatch):
     (proot / "llm-wiki" / "wiki").mkdir(parents=True, exist_ok=True)
     _write_state(tmp_path, "llm-wiki")
     monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    assert wrr.resolve(cwd=tmp_path) is None
+    assert wrr.resolve(cwd=tmp_path, session_id=_sid(0)) is None
 
 
 def test_pj_skipped_on_malformed_state_file(tmp_path, monkeypatch):
@@ -242,7 +173,7 @@ def test_pj_skipped_on_malformed_state_file(tmp_path, monkeypatch):
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / f"{_sid(0)}.json").write_text("{not json", encoding="utf-8")
     monkeypatch.delenv("TASKFLOW_PROJECT_ROOTS", raising=False)
-    assert wrr.resolve(cwd=tmp_path) is None
+    assert wrr.resolve(cwd=tmp_path, session_id=_sid(0)) is None
 
 
 def test_workspace_resolves_from_llm_wiki_dir_fallback(tmp_path, monkeypatch):
@@ -297,7 +228,7 @@ def test_precedence_pj_over_workspace_and_cwd(tmp_path, monkeypatch):
     _make_wiki(tmp_path / "_llm-wiki")
     _make_wiki(tmp_path)
     monkeypatch.setenv("TASKFLOW_PROJECT_ROOTS", str(proot))
-    res = wrr.resolve(cwd=tmp_path)
+    res = wrr.resolve(cwd=tmp_path, session_id=_sid(0))
     assert res.scope == "pj"
     assert res.root == pj_wiki
 

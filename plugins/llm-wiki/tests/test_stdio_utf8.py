@@ -110,7 +110,7 @@ def test_ingest_apply_utf8_manifest_survives_cp932_locale(tmp_path):
         ensure_ascii=False,
     )
     txn = json.loads(begin.stdout.decode("utf-8"))["txn"]
-    proc = _run_cli(["ingest-apply", str(root), "fe_b", f"--txn={txn}"],
+    proc = _run_cli(["ingest-apply", str(root), "fe_b", f"--txn={txn}", "0"],
                     stdin_bytes=manifest.encode("utf-8"))
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
     page_bytes = (root / "wiki" / "utf8-apply.md").read_bytes()

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from txn_support import txn_of
+from txn_support import stage1_file, txn_of
 from llmwiki.ingest import ingest_driver as drv
 from llmwiki.ingest import apply_finish as af
 from llmwiki.ingest import cc_log_project
@@ -68,7 +68,7 @@ def _begin_and_plan(tmp_path, touched, *, k="1", note=""):
     src = tmp_path / "input.txt"
     src.write_text("apply-finish fixture " + ",".join(touched) + note, encoding="utf-8")
     drv.begin(str(tmp_path), str(src), kind="fe_b", apply_fanout_k=k)
-    out = drv.plan_fanout(str(tmp_path), json.dumps(touched), txn=txn_of(str(tmp_path)))
+    out = drv.plan_fanout(str(tmp_path), stage1_file(str(tmp_path), touched), txn=txn_of(str(tmp_path)))
     return out["clusters"]
 
 
@@ -143,7 +143,7 @@ def test_apply_finish_second_manifest_reject_rolls_back_first(tmp_path, capsys, 
     state = drv._read_sidecar(tmp_path)
     state["apply_fanout_k"] = 1
     drv._write_sidecar(tmp_path, state)
-    drv.plan_fanout(str(tmp_path), json.dumps(["wiki/derived/a.md", "wiki/derived/b.md"]), txn=txn_of(str(tmp_path)))
+    drv.plan_fanout(str(tmp_path), stage1_file(str(tmp_path), ["wiki/derived/a.md", "wiki/derived/b.md"]), txn=txn_of(str(tmp_path)))
     state = drv._read_sidecar(tmp_path)
     state["planned_clusters"][1] = ["wiki/b.md"]
     drv._write_sidecar(tmp_path, state)
@@ -326,7 +326,7 @@ def _open_update(tmp_path, monkeypatch, name, origin, rel, old_text):
     page = _seed_page(root, rel, old_text) if old_text is not None else root / rel
     if origin == "fe_b_prime":
         _begin_derived(root, monkeypatch)
-        drv.plan_fanout(str(root), json.dumps([rel]), txn=txn_of(str(root)))
+        drv.plan_fanout(str(root), stage1_file(str(root), [rel]), txn=txn_of(str(root)))
     else:
         _begin_and_plan(root, [rel])
     return root, page
@@ -663,7 +663,7 @@ def test_apply_finish_reports_no_carried_line_when_a_later_manifest_rolls_the_ru
     state = drv._read_sidecar(root)
     state["apply_fanout_k"] = 1
     drv._write_sidecar(root, state)
-    drv.plan_fanout(str(root), json.dumps([rel, "wiki/derived/b.md"]), txn=txn_of(str(root)))
+    drv.plan_fanout(str(root), stage1_file(str(root), [rel, "wiki/derived/b.md"]), txn=txn_of(str(root)))
     state = drv._read_sidecar(root)
     state["planned_clusters"][1] = ["wiki/b.md"]
     drv._write_sidecar(root, state)

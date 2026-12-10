@@ -656,7 +656,7 @@ run が `raw/` に新しいコピーを書いていた場合はそのコピー�
 メッセージには返されなかった `rel_path` が出ます。同じ gate で「not in planned cluster」と出たときは、
 計画に無いページを Stage 2 が返したことを示します。直接 granular CLI を使う場合、返されなかったページは
 `finish success` が見つけ、rollback して exit 3 で止まり、「omits planned rel_path(s)」の後にページ名を出します。
-計画に無いページは、呼び出しが cluster の ordinal を持っていれば `ingest-apply` 自身が断ります。
+計画に無いページは、`ingest-apply` 自身が断ります（呼び出しは必ず cluster の ordinal を持ちます）。
 `REJECTED cluster_pageset` と「not in planned cluster」を出して exit 1 で止まり、何も書かず、受領も記録せず、
 transaction は `finish fail` のために開いたままにします。
 

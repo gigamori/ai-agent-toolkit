@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from txn_support import txn_of
+from txn_support import stage1_file, txn_of
 from llmwiki import cli
 from llmwiki.ingest import apply_finish as af
 from llmwiki.ingest import ingest_driver as drv
@@ -143,7 +143,7 @@ def _open(root, monkeypatch, origin="fe_b_prime", rels=None):
                                     "first_ts": "2026-01-02T00:00:00+00:00"}]))
         drv.begin(str(root), "sid-frontmatter", kind=origin, apply_fanout_k="1",
                   out_dir=str(root / ".output"))
-    drv.plan_fanout(str(root), json.dumps([_REL] if rels is None else rels), txn=txn_of(str(root)))
+    drv.plan_fanout(str(root), stage1_file(str(root), [_REL] if rels is None else rels), txn=txn_of(str(root)))
     return before
 
 
@@ -407,14 +407,14 @@ def test_granular_rejects_a_page_outside_its_planned_cluster_without_write_or_re
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(".output/")} == before
 
 
-def test_granular_without_an_ordinal_is_not_compared_with_the_plan(tmp_path, monkeypatch):
+def test_granular_without_an_ordinal_is_a_usage_error_and_writes_nothing(tmp_path, monkeypatch):
     root = tmp_path / "wiki-root"
     _open(root, monkeypatch)
-    extra = "wiki/derived/extra.md"
-    entries = [{"rel_path": _REL, "content": "new\n"}, {"rel_path": extra, "content": "x\n"}]
+    before = _snapshot(root)
+    entries = [{"rel_path": _REL, "content": "new\n"}]
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(entries)))
-    assert cli._ingest_apply([str(root), "fe_b_prime", f"--txn={txn_of(root)}"]) == 0
-    assert (root / extra).exists(), "a call without a cluster ordinal has no planned cluster to compare with"
+    assert cli._ingest_apply([str(root), "fe_b_prime", f"--txn={txn_of(root)}"]) == cli.EX_USAGE
+    assert _snapshot(root) == before
     drv.finish(str(root), "fail", txn=txn_of(str(root)))
 
 

@@ -88,6 +88,5 @@ Everything downstream is the orchestrator's: it runs the `apply-finish` verb ove
 your manifest (where the write gates fire — `cross_namespace`, `budget`, `path`,
 `protected`, `absolute`, `traversal`, `page_frontmatter`,
 `transaction_metadata`), routes any `REJECTED <gate>` signal
-(`budget` → the human gate; the rest → finish fail), collects the `written:` paths
-as `expected_pages`, and finalizes centrally. You never execute a verb and never
-see or handle those signals.
+(`budget` → the human gate; the rest → finish fail), and finalizes centrally. You
+never execute a verb and never see or handle those signals.

@@ -136,7 +136,7 @@ For `default`, extract generically and emit the "profile candidate" note.
 Your ENTIRE final response is a single JSON object and nothing else — the orchestrator
 writes it verbatim to a file that the driver's `plan-fanout` parses (`json.loads`) and the
 Stage2 apply-worker reads. Free-form prose as the reply is a hard failure: `plan-fanout`
-rejects it with `stage1 proposal is neither a file nor JSON`.
+rejects it with `stage1 proposal file is not JSON`.
 
 Shape (this is an illustration; your reply itself must be **bare JSON** — no ```json fence,
 no text before or after, must `json.loads` cleanly):

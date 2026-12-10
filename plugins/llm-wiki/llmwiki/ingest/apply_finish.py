@@ -234,7 +234,7 @@ def _apply_finish_owned(root: Path, fe_origin: str, manifest_paths: "list[str]",
     # Apply every manifest in order via the D19/D20 allowlist gate. Budget comes
     # from the driver-owned sidecar (never LLM-threaded), exactly like
     # `ingest-apply`. Each cluster records a C2 dispatch receipt so the closing
-    # finish's cluster-drop guard (expected_pages omitted) is satisfied.
+    # finish's cluster-drop guard is satisfied.
     ws_origin = _ws_origin(fe_origin)
     max_count = int(state["max_count"])
     max_bytes = int(state["max_bytes"])
@@ -257,7 +257,7 @@ def _apply_finish_owned(root: Path, fe_origin: str, manifest_paths: "list[str]",
             carried_bytes = sess.initial_bytes + sess._bytes
             clusters_written.append({"ordinal": ordinal, "written": written})
             # C2 receipt (same keys `ingest-apply` writes): read-modify-write the
-            # sidecar so finish (expected_pages omitted) proves every planned
+            # sidecar so finish proves every planned
             # ordinal was dispatched.
             state.setdefault("applied_clusters", []).append(ordinal)
             state.setdefault("applied_written", []).extend(written)

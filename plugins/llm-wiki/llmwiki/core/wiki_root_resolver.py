@@ -17,14 +17,11 @@ Scopes (plan §2-A 1..5):
                  preferred; taken verbatim with scope "prompt" (no existence
                  gate — an explicit override is the caller's responsibility).
   2. pj        — taskflow project linkage (one-way llm-wiki -> taskflow, W-b).
-                 With a `session_id` (Phase 1 P1) read the exact per-session
-                 `_projects/_state/<session_id>.json` FIRST — the file taskflow
+                 Read ONLY the exact per-session
+                 `_projects/_state/<session_id>.json` — the file taskflow
                  writes — so concurrent sessions on different pj resolve their
-                 OWN wiki; absent / unreadable / no usable `project` -> skip pj
-                 (fail-closed, 2026-08-19), NOT a fallback. The most recent
-                 session state file in `_projects/_state/` (mtime desc, 1 file;
-                 `is_session_state_file`) is read ONLY when no `session_id` is
-                 given (legacy callers). Take its
+                 OWN wiki; no `session_id`, or absent / unreadable / no usable
+                 `project` -> skip pj (fail-closed). Take its
                  `project` field (verified: the state file is
                  `{"project": "llm-wiki", ...}`, plan §1). Resolve project
                  roots via `$TASKFLOW_PROJECT_ROOTS` (`;`-separated; if unset,
@@ -35,8 +32,8 @@ Scopes (plan §2-A 1..5):
                  match -> skip pj cleanly (never error). Plan R-5/W-b.
   3. workspace — the convention path `<workspace-root>/_llm-wiki/` (Q2: `_`
                  prefix). If its `.llmwiki` exists -> scope "workspace".
-  4. cwd       — if CWD has `.llmwiki` -> scope "cwd" (legacy / standalone repo
-                 compatibility, plan §1 last bullet).
+  4. cwd       — if CWD has `.llmwiki` -> scope "cwd" (a standalone wiki opened
+                 directly, plan §1 last bullet).
   5. child     — scan the IMMEDIATE children of CWD (depth 1, no recursion);
                  if EXACTLY one child directory has `.llmwiki` -> that child,
                  scope "child". Zero children with a marker, or two or more
@@ -143,8 +140,7 @@ def is_session_state_file(path: Path) -> bool:
 def _read_state_project(state_file: Path) -> "str | None":
     """Read a single state file's `project` field, or None on any failure.
 
-    Shared by the session-specific fast path and the mtime-latest fallback so
-    both degrade identically (unreadable / bad JSON / missing project -> None).
+    Unreadable / bad JSON / missing project -> None.
     """
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
@@ -158,62 +154,33 @@ def _read_state_project(state_file: Path) -> "str | None":
     return project.strip()
 
 
-def _latest_state_project(cwd: Path,
-                          session_id: "str | None" = None,
-                          explain: bool = False) -> "str | None":
-    """The `project` field of the session's state file, else the most recent one.
+def _session_state_project(cwd: Path,
+                           session_id: "str | None" = None,
+                           explain: bool = False) -> "str | None":
+    """The `project` field of this session's own state file, or None.
 
-    Session-aware (Phase 1 P1): when `session_id` is given, read ONLY the exact
-    `_projects/_state/<session_id>.json` — this is the state file taskflow's
-    `session_init.py` writes (`f'{session_id}.json'`). When that file is absent /
-    unreadable / has no usable `project`, return None — the pj scope is skipped
-    rather than falling back, because the mtime-latest scan would resolve
-    whichever session wrote last, i.e. a DIFFERENT concurrent session's project.
-    The legacy mtime-latest scan below runs ONLY when `session_id` is falsy.
-
-    The legacy (no-`session_id`) path lists the session state files in
-    `_projects/_state/` (`is_session_state_file`; any other `*.json` there, such
-    as `kanban-port-*.json`, is ignored) by mtime descending and reads the most
-    recent. Any failure (no dir, no file, unreadable, bad JSON, missing/empty
-    `project`) degrades to None so the pj scope is simply skipped — never an
+    Reads ONLY the exact `_projects/_state/<session_id>.json` — the state file
+    taskflow's `session_init.py` writes (`f'{session_id}.json'`). No
+    `session_id`, or a file that is absent / unreadable / has no usable
+    `project`, returns None and the pj scope is skipped: reading any other
+    session's state file would resolve a DIFFERENT concurrent session's project,
+    the cross-talk `ingest_driver._active_project_for_sid` also refuses. Never an
     error (W-b).
     """
-    state_dir = cwd / PROJECTS_DIRNAME / "_state"
-    # Session-aware fast path: the exact per-session state file taskflow writes.
-    if session_id:
-        session_file = state_dir / f"{session_id}.json"
-        if session_file.is_file():
-            project = _read_state_project(session_file)
-            if project is not None:
-                return project
-        # Fail-closed (2026-08-19): a sid WAS given but its own state file is
-        # absent / unreadable / carries no usable `project`. Falling through to
-        # the mtime-latest scan here would silently resolve a DIFFERENT
-        # concurrent session's project — the exact cross-talk this fast path
-        # exists to close, and the one `ingest_driver._active_project_for_sid`
-        # refuses by design. Skip pj instead: `resolve()` continues to
-        # workspace > cwd > child and finally the NO-WIKI sentinel. The scan
-        # below stays reachable ONLY for a falsy `session_id` (the legacy
-        # no-`--sid` callers), whose behavior is unchanged.
-        if explain:
-            print(
-                f"pj-skip: sid given but {session_file.as_posix()} is "
-                "absent/unreadable/has no project (mtime-latest fallback not used)",
-                file=sys.stderr,
-            )
+    if not session_id:
         return None
-    try:
-        candidates = [p for p in state_dir.glob("*.json")
-                      if p.is_file() and is_session_state_file(p)]
-    except OSError:
-        return None
-    if not candidates:
-        return None
-    try:
-        latest = max(candidates, key=lambda p: p.stat().st_mtime)
-    except OSError:
-        return None
-    return _read_state_project(latest)
+    session_file = cwd / PROJECTS_DIRNAME / "_state" / f"{session_id}.json"
+    if session_file.is_file():
+        project = _read_state_project(session_file)
+        if project is not None:
+            return project
+    if explain:
+        print(
+            f"pj-skip: sid given but {session_file.as_posix()} is "
+            "absent/unreadable/has no project",
+            file=sys.stderr,
+        )
+    return None
 
 
 def _resolve_pj(cwd: Path,
@@ -223,10 +190,9 @@ def _resolve_pj(cwd: Path,
 
     Returns the first existing match, or None (skip pj) when there is no state
     file / no project / no matching wiki (degrade, W-b/R-5). `session_id` selects
-    the per-session state file EXCLUSIVELY (Phase 1 P1 + fail-closed 2026-08-19);
-    mtime-latest applies only when no `session_id` is given.
+    the per-session state file; without it pj is skipped.
     """
-    project = _latest_state_project(cwd, session_id, explain=explain)
+    project = _session_state_project(cwd, session_id, explain=explain)
     if project is None:
         return None
     for proot in _project_roots(cwd):
@@ -251,13 +217,11 @@ def resolve(prompt_root: "str | None" = None,
         cwd: the base directory used for the cwd scope, the `_projects/`
             fallback, and the workspace-root computation. Defaults to the real
             current working directory. Exposed for deterministic testing.
-        session_id: the CC session id (Phase 1 P1). When given, the pj scope
-            reads `_projects/_state/<session_id>.json` EXCLUSIVELY so concurrent
-            sessions on different pj resolve their OWN wiki; absent / unreadable /
-            no usable `project` skips pj instead of falling back. The CLI threads
-            this through its `resolve-root --sid S` flag (theme1 i:63); when
-            `--sid` is omitted the session context is None and the legacy
-            mtime-latest behavior applies.
+        session_id: the CC session id (Phase 1 P1). The pj scope reads
+            `_projects/_state/<session_id>.json` EXCLUSIVELY so concurrent
+            sessions on different pj resolve their OWN wiki; no `session_id`, or
+            absent / unreadable / no usable `project`, skips pj. The CLI threads
+            this through its `resolve-root --sid S` flag (theme1 i:63).
         explain: when True, print a one-line reason on stderr if the pj scope
             is skipped because a GIVEN `session_id` had no usable state file.
             Set only by the `resolve-root` CLI verb; the hook and the viewer

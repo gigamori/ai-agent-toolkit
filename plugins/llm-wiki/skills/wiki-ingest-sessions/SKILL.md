@@ -41,7 +41,7 @@ Parse `$ARGUMENTS` into:
 
 ## Step 1 — Resolve `WIKI_ROOT` (multi-scope; do not hardcode the CWD)
 
-The wiki root is resolved, not assumed to be the CWD. Resolve it via `wiki_root_resolver` (scopes: prompt>pj>workspace>cwd>child), honoring an explicit `--root <path>` from Step 0 as the top override. Also capture the running session's own id as `SID` via the `${CLAUDE_SESSION_ID}` skill-template substitution (the harness replaces the placeholder with the literal session id before you see this text) and thread it as `--sid`, so the resolver's session-aware pj fast-path fires instead of degrading to a scan that can cross-talk between concurrent sessions:
+The wiki root is resolved, not assumed to be the CWD. Resolve it via `wiki_root_resolver` (scopes: prompt>pj>workspace>cwd>child), honoring an explicit `--root <path>` from Step 0 as the top override. Also capture the running session's own id as `SID` via the `${CLAUDE_SESSION_ID}` skill-template substitution (the harness replaces the placeholder with the literal session id before you see this text) and thread it as `--sid`, so the resolver's pj scope reads this session's own state file (without `--sid` the pj scope is skipped):
 
 ```bash
 uv run --script ${CLAUDE_PLUGIN_ROOT}/bin/llmwiki resolve-root --sid "${CLAUDE_SESSION_ID}"

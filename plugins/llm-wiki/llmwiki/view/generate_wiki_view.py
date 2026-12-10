@@ -18,7 +18,6 @@ Design decisions (plan §5):
 
 Wikilink parsing is REUSED from ``link_lint`` (no new parser is written here):
   - ``link_lint.extract_links(text)``  -> targets of every [[T]] / [[T|alias]]
-  - ``link_lint.build_graph(root)``    -> LinkGraph{pages: {name: rel_path}, edges}
   - ``link_lint.page_name(rel_path)``  -> basename stem
 
 Usage:
@@ -26,8 +25,8 @@ Usage:
 
 The wiki root is resolved via wiki_root_resolver (prompt>pj>workspace>cwd>child);
 ``--root <path>`` is the top override. ``--sid <sid>`` makes the pj scope read
-that session's own state file (fail-closed when it has no project) instead of
-the newest one. If nothing resolves, exit 2.
+that session's own state file (fail-closed when it has no project); without it
+the pj scope is skipped. If nothing resolves, exit 2.
 
 Exit codes (theme1 i:39 contract, generalized 2026-07-16):
     0  = success (server ran)
@@ -46,7 +45,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from llmwiki.lint import link_lint   # REUSE extract_links / build_graph / page_name
+from llmwiki.lint import link_lint   # REUSE extract_links / page_name
 from llmwiki.core import marker      # REUSE marker.detect (wiki-root check)
 from llmwiki.core import wiki_index  # REUSE scan_pages / tier_of
 from llmwiki.core import wiki_root_resolver  # REUSE resolve() (multi-scope wiki-root)
@@ -206,13 +205,13 @@ def linkify(body: str, rel_paths: list[str]) -> str:
     return _WIKILINK_RE.sub(_replace, body)
 
 
-def render_page_html(root: Path, rel_path: str, pages: dict[str, str]) -> str:
+def render_page_html(root: Path, rel_path: str) -> str:
     """On-demand render of a single page (plan §1-A): read md, split frontmatter,
     linkify wikilinks, then md -> HTML with the ``markdown`` library.
 
-    ``pages`` is accepted for back-compat but candidate resolution uses the
-    tier-distinct rel_path set from ``scan_pages`` (a basename-keyed ``pages``
-    dict drops same-name source/derived twins — see ``linkify``)."""
+    Candidate resolution uses the tier-distinct rel_path set from ``scan_pages``
+    (a basename-keyed map would drop same-name source/derived twins — see
+    ``linkify``)."""
     text = (root / rel_path).read_text(encoding="utf-8")
     fm, body = split_frontmatter(text)
     rel_paths = [pe.rel_path for pe in wiki_index.scan_pages(root)]
@@ -361,9 +360,6 @@ def build_app(root: Path):
     def viewable() -> list:
         return wiki_index.scan_pages(root)
 
-    def graph_pages() -> dict:
-        return link_lint.build_graph(root).pages
-
     class WikiViewHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             # DNS-rebinding hardening: the ONLY legitimate way to reach this
@@ -393,9 +389,7 @@ def build_app(root: Path):
                     # raw/ and anything outside wiki/ is not viewable (Q4)
                     self._respond(404, b"page not found")
                     return
-                pages = {pe.rel_path: pe.rel_path for pe in entries}
-                # build the basename graph from link_lint (REUSE)
-                self._html(render_page_html(root, rel, graph_pages()))
+                self._html(render_page_html(root, rel))
                 return
             self._respond(404, b"not found")
 
@@ -466,8 +460,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--sid", default=None,
-        help="The running session's id. The pj scope then reads this session's "
-             "own _projects/_state/<sid>.json instead of the newest state file.",
+        help="The running session's id. The pj scope reads this session's "
+             "own _projects/_state/<sid>.json; without it the pj scope is skipped.",
     )
     # argparse raises SystemExit(2) on a bad argument, which collides with our
     # rc2 SENTINEL contract (:457's "no wiki resolved" is a genuine sentinel).

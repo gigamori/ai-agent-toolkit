@@ -292,7 +292,7 @@ def test_begin_dedup_noop_names_a_catalog_path_and_writes_no_file(tmp_path, begi
     first = begin(drv.ORIGIN_FE_B, body="identical body")
     assert first["dedup_noop"] is False
     assert Path(first["catalog_path"]).is_file()
-    drv.finish(str(tmp_path), "success", expected_pages=[], title="dup", txn=txn_of(str(tmp_path)))
+    drv.finish(str(tmp_path), "success", title="dup", txn=txn_of(str(tmp_path)))
 
     before = set(Path(tempfile.gettempdir()).glob("catalog-*.md"))
     stage_before = _stage1_dirs()

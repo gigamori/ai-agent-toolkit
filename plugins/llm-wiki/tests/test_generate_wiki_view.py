@@ -19,12 +19,6 @@ def _make(tmp_path, files, *, marker=True):
         p.write_text(body, encoding="utf-8")
 
 
-def _pages(tmp_path):
-    from llmwiki.lint import link_lint
-    return link_lint.build_graph(tmp_path).pages
-
-
-
 def test_split_frontmatter_scalars_and_body():
     text = "---\nprovenance: source\ndoc_type: note\n---\n# Body\n"
     fm, body = gwv.split_frontmatter(text)
@@ -50,7 +44,7 @@ def test_render_markdown_heading_list_code_table(tmp_path):
         "| a | b |\n|---|---|\n| 1 | 2 |\n"
     )
     _make(tmp_path, {"wiki/index.md": md})
-    html = gwv.render_page_html(tmp_path, "wiki/index.md", _pages(tmp_path))
+    html = gwv.render_page_html(tmp_path, "wiki/index.md")
     assert "<h1" in html and "Title" in html
     assert "<ul>" in html and "<li>one</li>" in html
     assert "<code" in html or "<pre" in html
@@ -63,7 +57,7 @@ def test_wikilink_becomes_href_to_page_url(tmp_path):
         "wiki/index.md": "see [[Target]] here",
         "wiki/Target.md": "I am the target",
     })
-    html = gwv.render_page_html(tmp_path, "wiki/index.md", _pages(tmp_path))
+    html = gwv.render_page_html(tmp_path, "wiki/index.md")
     assert gwv.page_url("wiki/Target.md") in html
     assert 'class="wikilink"' in html
 
@@ -73,7 +67,7 @@ def test_wikilink_alias_label_used(tmp_path):
         "wiki/index.md": "see [[Target|the alias]] here",
         "wiki/Target.md": "x",
     })
-    html = gwv.render_page_html(tmp_path, "wiki/index.md", _pages(tmp_path))
+    html = gwv.render_page_html(tmp_path, "wiki/index.md")
     assert "the alias" in html
     assert gwv.page_url("wiki/Target.md") in html
 
@@ -85,7 +79,7 @@ def test_same_name_source_and_derived_dual_links(tmp_path):
         "wiki/synth.md": "source synth",
         "wiki/derived/synth.md": "derived synth",
     })
-    html = gwv.render_page_html(tmp_path, "wiki/index.md", _pages(tmp_path))
+    html = gwv.render_page_html(tmp_path, "wiki/index.md")
     assert gwv.page_url("wiki/synth.md") in html
     assert gwv.page_url("wiki/derived/synth.md") in html
     assert "(source)" in html
@@ -95,7 +89,7 @@ def test_same_name_source_and_derived_dual_links(tmp_path):
 
 def test_missing_link_is_distinct_and_non_navigable(tmp_path):
     _make(tmp_path, {"wiki/index.md": "dangling [[Ghost]] ref"})
-    html = gwv.render_page_html(tmp_path, "wiki/index.md", _pages(tmp_path))
+    html = gwv.render_page_html(tmp_path, "wiki/index.md")
     assert 'class="wikilink missing"' in html
     assert gwv.page_url("wiki/Ghost.md") not in html
     assert "Ghost" in html
