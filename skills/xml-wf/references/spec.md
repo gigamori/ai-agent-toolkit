@@ -707,12 +707,28 @@ requests).
 
 ## Workflow design guidelines (for builders)
 
-1. **Single responsibility**: one step = one task one agent can complete.
-   Always split at boundaries where the role, mode, or rules change
+1. **Single responsibility, split only for a reason**: one step = one task
+   one agent can complete, with one role, one mode and one rule set, so a
+   boundary where any of the three changes is a split. Work that keeps the
+   same role, mode, and rules stays in one step by default: each extra step
+   costs a session's fixed overhead and a hand-over (the task body must carry
+   everything the agent needs; what it leaves out, the agent gets wrong).
+   Split such work only for a reason: different deliverables (one can be
+   judged, sent back, or redone without the other); contexts that hardly
+   overlap and would muddle one agent's judgment in one step; parallel runs
+   worth having (the steps touch nothing in common); work that would not fit
+   one step's `timeout`; or the user asked for the split. None of these is a
+   reason: that files or parts are independent; a point where the agent could
+   stop and report (write it into the step as a condition to stop at); that
+   the request lists its parts in separate sections; a line that only says how
+   another line's result is checked or when it is done (put it in that line's
+   step: a step checks its own result)
 2. **Model by difficulty, canonical names only**: `basic` for mechanical
    steps, `pro` for standard analysis (and when unsure), `ultra` for
    design/diagnosis/review-grade judgment. Never write other model ids —
-   binding to actual models is `model_map.json`'s job (see Model resolution)
+   binding to actual models is `model_map.json`'s job (see Model resolution).
+   Decide the steps first, then assign `model=`: a difference in `model` that
+   you inferred is not a reason to split
 3. **Role per step**: prefer a named `.claude/agents` definition when a
    suitable one exists (its frontmatter model/tools come along); otherwise
    author a focused inline `<role>` — never force-fit an ill-matched named

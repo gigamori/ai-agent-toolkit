@@ -12,7 +12,7 @@ few commands the agent runs for you. For the technical reference, see
 You have a task — say, "analyze last quarter's sales and write a report." xml-wf
 helps you:
 
-1. **Break the task into small, single-purpose steps** written in a structured
+1. **Break the task into single-purpose steps** written in a structured
    file (the workflow XML). Each step is one job for one AI agent.
 2. **Run those steps in order, automatically and reliably.** A small program
    (`wfrun`) drives them — not the AI — so the same workflow behaves the same way
