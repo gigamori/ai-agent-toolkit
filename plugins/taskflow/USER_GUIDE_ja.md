@@ -194,7 +194,7 @@ updated: 2026-05-14
 
    > `_projects/<project>/tasks/1_in_progress/<task>.md` の `## Next Steps` を `orchestrator` で実行して。`--workflow=dev` を使うこと。
 
-   `--workflow=dev` は実装系の作業での既定だ。ターンの種類と model の選択はここから来る — だからタスクファイル側には書かない。タスクに合う別の workflow spec があればそちらを選ぶ。ほかに 2 つ、`--auto` は turn plan の承認を省略し、`--decider`（既定はあなた）はステップが単独で解決できない分岐に当たったとき誰が答えるかを決める。
+   `--workflow=dev` は実装系の作業での既定だ。ターンの種類と model の選択はここから来る — だからタスクファイル側には書かない。タスクに合う別の workflow spec があればそちらを選ぶ。ほかに 2 つ、`--auto` は turn plan の承認を省略し（残りの手順を変える回答で作り直した plan の承認も、回数の範囲で省く）、`--decider`（既定はあなた）はステップが単独で解決できない分岐に当たったとき誰が答えるかを決める。
 
 **オーケストレーションできる Next Steps の書き方:**
 
