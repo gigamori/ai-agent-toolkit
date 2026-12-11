@@ -870,7 +870,7 @@ test('a steps.md that holds bullet lines and no numbered line is rejected', () =
 });
 
 test('a missing steps.md is rejected before anything is read', () => {
-  reject(driveSteps(original, null), /steps\.md does not exist/);
+  reject(driveSteps(original, null), /: the run directory holds no steps\.md: a steps\.md source names the file step_design\.js reply writes$/m);
 });
 
 test('a steps.md without from is rejected', () => {
@@ -952,7 +952,7 @@ const withReason = (mark, reasonLine, first = '1. one and two') => lf('# Steps',
 const boundaryAccepted = [
   ['deliverable', ' (split: deliverable)', '   split-reason: new: review notes; previous: patch'],
   ['context', ' (split: context)', '   split-reason: reads only the last three files'],
-  ['parallel', ' (split: parallel)', '   split-reason: runs beside step 1, saves a quarter of an hour'],
+  ['parallel', ' (split: parallel)', '   split-reason: 1, runs beside it and saves a quarter of an hour'],
   ['deadline', ' (split: deadline)', '   split-reason: about 2400 seconds together'],
   ['user', ' (split: user)', '   split-reason: "three to five" apart, as asked'],
 ];
@@ -976,10 +976,16 @@ const boundaryRefused = [
   ['a mark on the first step', lf('# Steps', '', '1. one and two (split: context)', '   split-reason: x', '2. three to five (split: context)', '   split-reason: y'), /first step has no boundary/],
   ['a deliverable with the same name on both sides', withReason(' (split: deliverable)', '   split-reason: new: Notes; previous: notes'), /same deliverable name/],
   ['a deliverable in the wrong form', withReason(' (split: deliverable)', '   split-reason: the notes'), /must read "new: <name>; previous: <name>"/],
-  ['a parallel partner that does not exist', withReason(' (split: parallel)', '   split-reason: beside step 7'), /number of another existing step/],
-  ['a parallel partner that is the step itself', withReason(' (split: parallel)', '   split-reason: beside step 2'), /number of another existing step/],
+  ['a parallel partner that does not exist', withReason(' (split: parallel)', '   split-reason: 7, saves time beside it'), /step 2 split-reason for parallel begins with 7, which is not the number of another existing step/],
+  ['a parallel partner that is the step itself', withReason(' (split: parallel)', '   split-reason: 2, saves time'), /split-reason for parallel begins with 2, which is not the number of another existing step/],
+  ['a parallel partner numbered 0', withReason(' (split: parallel)', '   split-reason: 0, saves time'), /split-reason for parallel begins with 0, which is not the number of another existing step/],
+  ['a parallel reason that names its partner after other words', withReason(' (split: parallel)', '   split-reason: beside step 1, saves time'), /split-reason for parallel must begin with the number of the step it runs beside, then say what running them side by side gains/],
+  ['a parallel reason whose only number is not at its start', withReason(' (split: parallel)', '   split-reason: runs beside the first step and saves 1 minute'), /split-reason for parallel must begin with the number of the step it runs beside/],
   ['a deadline with no number', withReason(' (split: deadline)', '   split-reason: too slow together'), /estimated seconds as a number/],
-  ['a user reason with no quote', withReason(' (split: user)', '   split-reason: the user asked'), /must quote the user's request/],
+  ['a user reason with no quote', withReason(' (split: user)', '   split-reason: the user asked'), /split-reason for user must quote the user's words in ASCII double quotes \("\.\.\."\) or \u300c\u300d/],
+  ['a user reason in curly quotes', withReason(' (split: user)', '   split-reason: \u201ckeep three to five apart\u201d'), /split-reason for user quotes in curly quotes \(\u201c \u201d\): quote the user's words in ASCII double quotes \("\.\.\."\) or \u300c\u300d/],
+  ['a user quote of white space only', withReason(' (split: user)', '   split-reason: " " as asked'), /split-reason for user quotes nothing but white space/],
+  ['a user quote in corner brackets of an ideographic space only', withReason(' (split: user)', '   split-reason: \u300c\u3000\u300d'), /split-reason for user quotes nothing but white space/],
   ['a user quote the request does not hold', withReason(' (split: user)', '   split-reason: "something else"'), /quotes "something else"/],
 ];
 for (const [label, steps, pattern] of boundaryRefused) {
@@ -990,6 +996,15 @@ for (const [label, steps, pattern] of boundaryRefused) {
   });
 }
 
+test('control: without the curly-quote message a reason in curly quotes gets the general one', () => {
+  const bin = mutantScript('if (/[\\u201c\\u201d]/.test(text)) invalid(', 'if (false) invalid(');
+  const staged = stageSteps(original, withReason(' (split: user)', '   split-reason: \u201ckeep three to five apart\u201d'));
+  fs.writeFileSync(path.join(staged.dir, 'request.md'), 'keep three to five apart\n');
+  const res = execute(staged.dir, staged.payload, { bin });
+  reject(res, /must quote the user's words in ASCII double quotes/);
+  assert.doesNotMatch(res.err, /curly/);
+});
+
 test('a user reason with no request.md beside the input is exit 64', () => {
   reject(driveSteps(original, withReason(' (split: user)', '   split-reason: "three to five"')), /request\.md is not beside the input file/);
 });
@@ -998,9 +1013,11 @@ const mutantCases = [
   ['the missing-reason check', 'return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);', 'return { reason: null, exempt: "marks" };',
     lf('# Steps', '', '1. one and two', '2. three to five')],
   ['the same-deliverable check', 'if (squeeze(names[1]).toLowerCase() === squeeze(names[2]).toLowerCase()) {', 'if (false) {', withReason(' (split: deliverable)', '   split-reason: new: Notes; previous: notes')],
-  ['the parallel partner check', 'if (!partners.some((partner) => partner >= 1 && partner <= count && partner !== number)) {', 'if (false) {', withReason(' (split: parallel)', '   split-reason: beside step 7')],
+  ['the parallel partner check', 'if (partner < 1 || partner > count || partner === number) {', 'if (false) {', withReason(' (split: parallel)', '   split-reason: 7, saves time beside it')],
+  ['the leading-number rule for parallel', 'const lead = /^(\\d+)/.exec(text);', 'const lead = /(\\d+)/.exec(text);', withReason(' (split: parallel)', '   split-reason: runs beside the first step and saves 1 minute')],
   ['the deadline number check', 'if (!/\\d/.test(text)) invalid(', 'if (false) invalid(', withReason(' (split: deadline)', '   split-reason: too slow together')],
   ['the user quote check', 'const missing = quotes.find((quote) => !request.includes(quote));', 'const missing = undefined;', withReason(' (split: user)', '   split-reason: "something else"')],
+  ['the empty-quote check', 'if (quotes.includes("")) invalid(', 'if (false) invalid(', withReason(' (split: user)', '   split-reason: " " as asked')],
 ];
 for (const [label, target, replacement, steps] of mutantCases) {
   test(`control: without ${label} a boundary it rejects is accepted`, () => {
@@ -1048,10 +1065,48 @@ test('a user-edited steps.md still has its marks taken out of the text', () => {
   assert.deepEqual(texts(ok(execute(staged.dir, staged.payload))), ['one and two', 'three to five']);
 });
 test('control: without the user-edited exemption an edited steps.md without reasons is rejected', () => {
-  const bin = mutantScript('input.userEdited === true ? { reason: "user-edited" } : judge(index, split, label, carriedEfforts)', 'judge(index, split, label, carriedEfforts)');
+  const bin = mutantScript('if (input.userEdited === true) {', 'if (false) {');
   const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '2. three to five'));
   staged.payload.userEdited = true;
   reject(execute(staged.dir, staged.payload, { bin }), /step 2 has no reason/);
+});
+const editedMarks = [
+  ['a mark with no value', lf('# Steps', '', '1. one and two', '2. three to five (split:)', '   split-reason: x'), /names the split reason ""/],
+  ['a reason that is not in the set', withReason(' (split: because)', '   split-reason: x'), /names the split reason "because"/],
+  ['a split-reason line with no mark', lf('# Steps', '', '1. one and two', '2. three to five', '   split-reason: x'), /split-reason line but no \(split: \.\.\.\) mark/],
+  ['a mark with no split-reason line', lf('# Steps', '', '1. one and two', '2. three to five (split: context)'), /no split-reason line right after it/],
+  ['a mark with an empty split-reason line', withReason(' (split: context)', '   split-reason:'), /no split-reason line right after it/],
+  ['a mark on the first step', lf('# Steps', '', '1. one and two (split: context)', '   split-reason: x', '2. three to five'), /first step has no boundary/],
+];
+for (const [label, steps, pattern] of editedMarks) {
+  test(`a user-edited steps.md with ${label} is accepted, the mark taken out and the boundary shown as the user's`, () => {
+    const staged = stageSteps(original, steps);
+    staged.payload.userEdited = true;
+    const t = ok(execute(staged.dir, staged.payload));
+    assert.deepEqual(texts(t), ['one and two', 'three to five']);
+    assert.deepEqual(t.items.map((row) => row.split), [undefined, { reason: 'user-edited' }]);
+  });
+  test(`a steps.md the child wrote with ${label} is exit 64`, () => {
+    reject(driveSteps(original, steps), pattern);
+  });
+}
+test('a user-edited steps.md is still checked for headings in a step, added marks and a late common mark', () => {
+  const cases = [
+    [lf('# S', '1. one', '### Part', '2. two'), /steps\.md step 1 holds a heading line \(line 3\)/],
+    [lf('# S', '1. one', '2. two (model: haiku)'), /steps\.md step 2 carries \(model: haiku\)/],
+    [lf('# S', '1. one', '2. two', 'Common to every step:', 'Keep to the document.'), /steps\.md has "Common to every step:" on line 4, inside step 2: the block common to every step goes before the first numbered line/],
+  ];
+  for (const [steps, pattern] of cases) {
+    const staged = stageSteps(original, steps);
+    staged.payload.userEdited = true;
+    reject(execute(staged.dir, staged.payload), pattern);
+  }
+});
+test('control: with the form of the marks checked a malformed user-edited steps.md is rejected', () => {
+  const bin = mutantScript('texts[index] = withoutSplit(rows).join("\\n");', 'texts[index] = (readSplit(rows, label)?.body ?? rows).join("\\n");');
+  const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '2. three to five (split: context)'));
+  staged.payload.userEdited = true;
+  reject(execute(staged.dir, staged.payload, { bin }), /no split-reason line right after it/);
 });
 test('userEdited on a source that is not steps.md is exit 64', () => {
   const staged = stage(lf('1. a'), {});
@@ -1078,6 +1133,70 @@ test('control: without the preamble check an unmarked preface is accepted', () =
   const bin = mutantScript('if (loose[0].text.trim() !== COMMON_MARK) {', 'if (false) {');
   const staged = stageSteps(original, commonSteps('Be careful here.', 'Twice.', ''));
   assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
+});
+test('text on the line of the common mark itself is exit 64 that says the rules go on the lines after it', () => {
+  reject(driveSteps(original, commonSteps('Common to every step: Keep to the document.', '')),
+    /steps\.md puts text on its "Common to every step:" line: that line holds the mark alone, and the rules common to every step go on the lines after it/);
+});
+test('control: without the same-line message text on the mark line gets the general preamble message', () => {
+  const bin = mutantScript('if (loose[0].text.trim().startsWith(COMMON_MARK)) {', 'if (false) {');
+  const staged = stageSteps(original, commonSteps('Common to every step: Keep to the document.', ''));
+  reject(execute(staged.dir, staged.payload, { bin }), /does not start with "Common to every step:"/);
+});
+const lateCommon = lf('# Steps', '', '1. one and two', '2. three to five (split: context)', '   split-reason: reads other files', '', '  Common to every step:  ', 'Keep to the document.');
+test('the common mark after the first numbered line is exit 64 that says the block goes before the list', () => {
+  reject(driveSteps(original, lateCommon),
+    /steps\.md has "Common to every step:" on line 7, inside step 2: the block common to every step goes before the first numbered line/);
+});
+test('the common mark in a code fence of a step is not the block', () => {
+  const t = ok(driveSteps(original, lf('# Steps', '1. one', '   ```', 'Common to every step:', '   ```', '2. two (split: context)', '   split-reason: reads other files')));
+  assert.equal(t.items[0].text, 'one\n   ```\nCommon to every step:\n   ```');
+});
+test('control: without the late-mark check the block becomes part of the last step', () => {
+  const bin = mutantScript('if (found.lateCommon !== null) {', 'if (false) {');
+  const staged = stageSteps(original, lateCommon);
+  assert.match(ok(execute(staged.dir, staged.payload, { bin })).items[1].text, /Common to every step: *\nKeep to the document\.$/);
+});
+
+test('a document whose text before its first numbered line starts with the common mark records the block', () => {
+  const t = ok(drive(lf('Common to every step:', 'Keep to the document.', 'Report once.', '', '1. a', '2. b'), { count: 2 }));
+  assert.equal(t.common, 'Keep to the document.\nReport once.');
+  assert.deepEqual(texts(t), ['a', 'b']);
+  assert.deepEqual(Object.keys(t), ['plan', 'source', 'items', 'common']);
+});
+test('a heading above the common mark of a document does not hide the block', () => {
+  const doc = lf('# Remaining', '', 'Common to every step:', 'Keep to the document.', '', '1. a');
+  assert.equal(ok(drive(doc)).common, 'Keep to the document.');
+  assert.equal(ok(drive(doc, { heading: 1 })).common, 'Keep to the document.');
+});
+test('a document whose text before its first numbered line does not start with the common mark records no block', () => {
+  const docs = [
+    lf('Some context.', 'Common to every step:', 'Keep to the document.', '', '1. a'),
+    lf('Common to every step: Keep to the document.', '1. a'),
+  ];
+  for (const doc of docs) {
+    const t = ok(drive(doc));
+    assert.equal(Object.hasOwn(t, 'common'), false);
+    assert.deepEqual(texts(t), ['a']);
+  }
+});
+test('a document with the common mark and nothing after it is exit 64', () => {
+  reject(drive(lf('Common to every step:', '', '1. a')), /the source document has "Common to every step:" with nothing after it/);
+});
+test('control: without the document rule the block of a document is not recorded', () => {
+  const bin = mutantScript('const common = document ? ', 'const common = steps ? ');
+  const staged = stage(lf('Common to every step:', 'Keep to the document.', '', '1. a'));
+  assert.equal(Object.hasOwn(ok(execute(staged.dir, staged.payload, { bin })), 'common'), false);
+});
+test('control: without the empty-block check a document with an empty block is accepted', () => {
+  const bin = mutantScript('if (block === "") invalid(', 'if (false) invalid(');
+  const staged = stage(lf('Common to every step:', '', '1. a'));
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
+});
+test('control: with the steps.md rule a document with prose first is exit 64', () => {
+  const bin = mutantScript('if (!strict) return null;', '');
+  const staged = stage(lf('Some context.', '1. a'));
+  reject(execute(staged.dir, staged.payload, { bin }), /the source document has text before its first numbered line/);
 });
 
 const specText = lf('# Workflow spec: x', '', '## Recommended step sequence', '', '| id | mode | effort | task |', '|---|---|---|---|', '| build | execute | (infer) | Build |', '| review | review-dev | (infer) | Review |', '', '## Other', '| zzz | a | b | c |');

@@ -101,14 +101,13 @@ installed and give this command. Never fall back to `general-purpose`.
 
 The step-design child (`SKILL.md`, Step design) runs as the second bundled
 agent, `orchestrator-step-design` (`subagents/orchestrator-step-design.md`,
-`tools: Read, Grep, Glob`). It is installed the same way, and Pi reads the same
-directory:
+`tools: Read, Grep, Glob`). It is installed the same way:
 
 ```
 ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.claude/agents/orchestrator-step-design.md"
 ```
 
-Check it once per invocation from the listing, writing no `agent` record (the
+Check it once per invocation, before its first launch, from the listing, writing no `agent` record (the
 ledger does not hold that child): its line must show `(Tools: Read, Grep,
 Glob)`. No line, or other tools, is `blocked` before plan approval; give this
 command when the line is missing.
@@ -191,7 +190,8 @@ such a suffix is a model request only.
   `TIMEOUT` or `STALL` verdict after you have stopped its task (the Stop and
   restart moves are a turn's and do not apply: it only reads, so nothing it
   did needs a judge), stop the watchdog and run `step_design.js reply --run
-  <run dir>`, which finds the transcript by that description in this session.
+  <run dir>`, which finds the transcript by that description in this session,
+  and read what it prints as `SKILL.md` Step design says.
   The child's record lists, besides `Read`, `Grep` and `Glob`, the
   server-side `advisor` this host adds whatever the agent's tools say; the
   helper accepts that one (`SKILL.md`, Known residual risks).

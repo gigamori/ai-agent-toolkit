@@ -5,9 +5,15 @@
 //        [--approvals approvals.jsonl] [--resolutions resolutions.jsonl]
 //        [--policy policy.jsonl]
 //   node delegation_plan.js dispatch-check --file <...> --turn <key>
-//        --call <saved assemble_turn.js output> [same evidence flags]
+//        --call <saved assemble_turn.js output> [--deadline <seconds>]
+//        [same evidence flags]
 //   node delegation_plan.js audit --file <...> [same evidence flags]
+//   node delegation_plan.js remaining-steps --file <index.md> --key <decision turn key>
 //   node delegation_plan.js plan-table --file <index.md> [--auto]
+//   node delegation_plan.js plan-state --file <index.md> [--input <document>]
+//   node delegation_plan.js start-run --file <index.md>
+//        --approval <user-plan|auto-invocation>
+//   node delegation_plan.js plan-compare --file <new index.md> --previous <old index.md>
 //   node delegation_plan.js end-report --file <index.md>
 //   node delegation_plan.js auto-budget --file <index.md>
 //   node delegation_plan.js plan-change --file <index.md> --cause <key>
@@ -16,12 +22,14 @@
 // launches a model, a CLI or an agent; it proves the integrity of the data
 // handed to it and nothing more.
 //
-// Exit 0 prints one OK line. Exit 1 prints VIOLATION lines (stdout) or one
-// REFUSED line (stderr): refused means the input could not be validated at
-// all (not a mo-delegation-v2 block, an unparseable line), a violation means
-// the ledger was parsed and found broken. Exit 64 usage: the command line or
-// the request/call file written for this call is wrong and nothing was
-// evaluated. Exit 70 internal.
+// Exit 0 prints one OK line, except plan-table, which prints the table it
+// drew and no OK line, and end-report, which prints its table before the OK
+// line. Exit 1 prints VIOLATION lines (stdout; a plan-table --auto stop
+// prints them after the table) or one REFUSED line (stderr): refused means
+// the input could not be validated at all (not a mo-delegation-v2 block, an
+// unparseable line), a violation means the ledger was parsed and found
+// broken. Exit 64 usage: the command line or the request/call file written
+// for this call is wrong and nothing was evaluated. Exit 70 internal.
 //
 // Required as a module it runs nothing and gives readLedger.
 //
@@ -1178,7 +1186,7 @@ class Checker {
       const touches = entry.parent === turnKey || entry.inherits === turnKey || (Array.isArray(entry.inputs) && entry.inputs.includes(turnKey));
       if (touches && DYNAMIC_KINDS.includes(entry.kind)) {
         const covered = ledger.amendments.some(({ entry: amendment }) => amendment.supersedes.includes(turnKey));
-        this.check(covered, where, `${why}: dynamic successor ${entry.key} of ${turnKey} needs an amendment superseding it`);
+        this.check(covered, where, `${why}: dynamic successor ${entry.key} of ${turnKey}; more work after the contradiction needs the plan made again (plan-change), not a turn in this run`);
       }
     }
   }
@@ -1410,6 +1418,28 @@ function promptSourceCheck(checker, ledger, evidence, run, turn, text, where) {
   checker.check(holds(sentence) && count === 1, where, `the call does not carry exactly one approval sentence, the ${key} one that ${name} and the plan's approval call for`);
 }
 
+// The first dispatch needs the plan's execution mark, which holds the
+// approval kind start-run wrote, and that kind must be the one the plan's
+// approval record holds. A mark that is missing, unreadable or holds no kind
+// start-run writes is a refusal; an approval record of another kind, or one
+// that cannot be read, is a violation.
+function startMarkCheck(checker, ledger, evidence, run, turn, where) {
+  const name = `${turn.plan}${STARTED_SUFFIX}`;
+  let text;
+  try {
+    text = fs.readFileSync(path.join(run, name), "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") throw new Refusal(`${where}: ${name} is missing from the run directory: run start-run before the first dispatch`);
+    throw new Refusal(`${where}: cannot read ${name} (${(err && err.code) || "IO"})`);
+  }
+  const started = text.replace(/\r?\n$/, "");
+  if (!APPROVAL_STARTS.includes(started)) throw new Refusal(`${where}: ${name} holds ${JSON.stringify(started)}, not an approval kind start-run writes`);
+  const plan = ledger.get(turn.plan);
+  const record = evidence.approvals === undefined || !isObject(plan) ? undefined : evidence.approvals.byKey.get(plan.approval_ref);
+  const approval = evidence.approvals === undefined ? "no approval evidence" : record?.record === "approval" ? record.kind : "no approval record";
+  checker.check(approval === started, where, `${name} records a start on ${started}, so the plan's approval record must be ${started} (got ${approval})`);
+}
+
 function opDispatchCheck(args) {
   const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy", "deadline"]);
   const file = requireFlag(flags, "file");
@@ -1436,9 +1466,7 @@ function opDispatchCheck(args) {
   if (PAST_KINDS.includes(turn.kind)) throw new Refusal(`${where}: ${turnKey} is a ${turn.kind} turn, a kind an earlier build wrote: it is never dispatched`);
   const run = path.dirname(util.absolutePath(file));
   if (fs.existsSync(path.join(run, PLAN_CHANGE))) throw new Refusal(`${where}: ${PLAN_CHANGE} marks a plan change in this run: none of its turns is dispatched, and the next plan runs in a new run directory`);
-  if (ledger.delegations.length === 0 && !fs.existsSync(path.join(run, `${turn.plan}${STARTED_SUFFIX}`))) {
-    throw new Refusal(`${where}: ${turn.plan}${STARTED_SUFFIX} is missing from the run directory: run start-run before the first dispatch`);
-  }
+  if (ledger.delegations.length === 0) startMarkCheck(checker, ledger, evidence, run, turn, where);
   const turnEntry = turn;
   const latest = checker.ledger.attempts.filter(({ entry }) => entry.turn === turnKey);
   if (latest.length > 0) {
@@ -1542,9 +1570,9 @@ function opDispatchCheck(args) {
   promptSourceCheck(checker, ledger, evidence, run, turnEntry, call.text, where);
   if (ledger.delegations.length === 0) sameTodolistCheck(checker, ledger, evidence, util.absolutePath(file));
   if (ledger.delegations.length === 0 && /\.md$/i.test(file)) {
-    const continues = proseValues(proseLines(fs.readFileSync(util.absolutePath(file), "utf8")), "continues")[0];
-    const prior = continues === undefined ? null : util.absolutePath(continues.replace(/[ \t]+\(.*$/, ""));
-    const mark = prior === null ? null : readPlanChange(prior, (message) => { throw new Refusal(`${where}: ${message}`); });
+    const refuse = (message) => { throw new Refusal(`${where}: ${message}`); };
+    const prior = continuedRun(proseLines(fs.readFileSync(util.absolutePath(file), "utf8")), refuse);
+    const mark = prior === null ? null : readPlanChange(prior, refuse);
     if (mark !== null && !mark.granted) {
       const planEntry = ledger.get(turnEntry.plan);
       const approval = evidence.approvals === undefined ? "no approval evidence"
@@ -1569,17 +1597,41 @@ function opRemainingSteps(args) {
   if (!/^[0-9]{2,}[a-z]+$/.test(key)) throw new UsageError(`remaining-steps: invalid decision turn key: ${key}`);
   const ledger = readLedger(index);
   ledger.index();
-  const { content, listed } = remainingList(index, ledger, refuse);
+  const { content, listed } = remainingList(index, ledger, refuse, key);
   const target = path.join(path.dirname(index), `${key}-remaining.md`);
   writeOnce(target, content, refuse);
   process.stdout.write(`OK remaining-steps file=${target} items=${listed}\n`);
   return 0;
 }
 
+// The state of each step number as the ledger records it: the record that
+// decides it is the last turn or decision record whose key is the number, or
+// the number with trailing letters, and the step is done when that record is
+// a human decision or a turn whose last attempt ended ok.
+function stepStates(ledger, numbers) {
+  const lastAttempt = new Map();
+  for (const { entry } of ledger.attempts) lastAttempt.set(entry.turn, entry);
+  const deciding = new Map();
+  for (const { entry } of ledger.records) {
+    if (!(entry.record === "turn" || entry.record === "decision") || PAST_KINDS.includes(entry.kind) || typeof entry.key !== "string") continue;
+    const number = numbers.has(entry.key) ? entry.key : originKey(entry.key);
+    if (numbers.has(number)) deciding.set(number, entry);
+  }
+  const done = (number) => {
+    const record = deciding.get(number);
+    if (record === undefined) return false;
+    if (record.record === "decision") return true;
+    return lastAttempt.get(record.key)?.effective_status === "ok";
+  };
+  return { lastAttempt, deciding, done };
+}
+
 // The items of the run's last plan not yet done, as the numbered list
-// remaining-steps and plan-change write: an item part of whose turns ended ok
-// names their deliverables.
-function remainingList(index, ledger, refuse) {
+// remaining-steps and plan-change write. The step of the key they were given
+// is never done: its decision is what the remaining steps are written for.
+// An item part of whose turns are done names, for each, the deliverable that
+// stands and the record that settled it.
+function remainingList(index, ledger, refuse, key) {
   const plan = ledger.plans.length ? ledger.plans[ledger.plans.length - 1].entry.id : undefined;
   if (plan === undefined) refuse("the ledger has no plan");
   const run = path.dirname(index);
@@ -1605,35 +1657,28 @@ function remainingList(index, ledger, refuse) {
       if (!planned.has(turn)) refuse(`${tableName} lists turn ${turn}, which is not a planned turn of plan ${plan}`);
     }
   }
-  const turnByKey = new Map(ledger.turns.map(({ entry }) => [entry.key, entry]));
-  const lineage = (turnKey) => {
-    const chain = [];
-    let current = turnByKey.get(turnKey);
-    while (current && !chain.includes(current.key)) {
-      chain.push(current.key);
-      current = current.inherits ? turnByKey.get(current.inherits) : undefined;
-    }
-    return chain;
+  const { lastAttempt, deciding, done } = stepStates(ledger, new Set(table.items.flatMap((row) => row.turns)));
+  const own = originKey(key);
+  const settled = (turn) => turn !== own && done(turn);
+  const standing = (turn) => {
+    const record = deciding.get(turn);
+    const fileOf = (turnKey) => lastAttempt.get(turnKey)?.file;
+    if (record.record === "decision") return [fileOf(record.parent), record.file];
+    if (record.kind === "decision-turn") return [fileOf(record.parent), fileOf(record.key)];
+    return [fileOf(record.key)];
   };
-  const okFiles = new Map();
-  for (const { entry } of ledger.attempts) {
-    if (entry.effective_status !== "ok") continue;
-    for (const turnKey of lineage(entry.turn)) {
-      okFiles.set(turnKey, [...(okFiles.get(turnKey) || []), entry.file]);
-    }
-  }
   const lines = [];
   let listed = 0;
   for (const row of table.items) {
-    const done = row.turns.filter((turn) => okFiles.has(turn));
-    if (row.turns.length > 0 && done.length === row.turns.length) continue;
+    const finished = row.turns.filter(settled);
+    if (row.turns.length > 0 && finished.length === row.turns.length) continue;
     listed += 1;
     const [first, ...rest] = row.text.split("\n");
     lines.push(`${listed}. ${first}`, ...rest);
-    if (done.length > 0) {
-      const files = done.flatMap((turn) => okFiles.get(turn));
+    if (finished.length > 0) {
+      const files = finished.flatMap(standing);
       if (!files.every((file) => typeof file === "string" && file !== "")) {
-        refuse(`an ok attempt of item ${row.item} records no deliverable file`);
+        refuse(`a done turn of item ${row.item} records no deliverable file, or its settling record names none`);
       }
       lines.push(`   Already done: ${files.map((file) => file.split(/[\\/]/).pop()).join(", ")}`);
     }
@@ -1704,10 +1749,28 @@ function autoBudget(text, refuse) {
     }
     limit = match[1] === undefined ? DEFAULT_AUTO : Number(match[1]);
   }
-  const continues = proseValues(prose, "continues")[0];
-  const mark = continues === undefined ? null : readPlanChange(util.absolutePath(continues.replace(/[ \t]+\(.*$/, "")), refuse);
+  const prior = continuedRun(prose, refuse);
+  const mark = prior === null ? null : readPlanChange(prior, refuse);
   if (mark !== null) return { limit: mark.limit, used: mark.used + (mark.granted ? 1 : 0) };
   return { limit, used: 0 };
+}
+
+// The earlier run a run index names on its continues: line, or null when it
+// names none; a line that names no existing directory is a refusal, never
+// read as no earlier run.
+function continuedRun(prose, refuse) {
+  const continues = proseValues(prose, "continues")[0];
+  if (continues === undefined) return null;
+  const named = continues.replace(/[ \t]+\(.*$/, "");
+  const prior = named === "" ? "" : util.absolutePath(named);
+  let directory = false;
+  try {
+    directory = prior !== "" && fs.statSync(prior).isDirectory();
+  } catch {
+    directory = false;
+  }
+  if (!directory) refuse(`the continues: line names ${JSON.stringify(prior.split(path.sep).join("/"))}, which is not an existing directory`);
+  return prior;
 }
 
 function opAutoBudget(args) {
@@ -1770,12 +1833,20 @@ function opPlanChange(args) {
     if (!(err && err.code === "ENOENT")) refuse(`cannot read ${PLAN_CHANGE} (${(err && err.code) || "IO"})`);
   }
   if (held !== null && !held.equals(Buffer.from(content, "utf8"))) refuse(`${PLAN_CHANGE} already marks another plan change`);
-  writeOnce(target, remainingList(index, ledger, refuse).content, refuse);
+  writeOnce(target, remainingList(index, ledger, refuse, key).content, refuse);
   if (held === null) {
     try {
       fs.writeFileSync(markFile, content, { flag: "wx" });
     } catch (err) {
-      refuse(`cannot write ${PLAN_CHANGE} (${(err && err.code) || "IO"})`);
+      if (!(err && err.code === "EEXIST")) refuse(`cannot write ${PLAN_CHANGE} (${(err && err.code) || "IO"})`);
+      let raced = null;
+      try {
+        raced = fs.readFileSync(markFile);
+      } catch (readError) {
+        refuse(`cannot read ${PLAN_CHANGE} (${(readError && readError.code) || "IO"})`);
+      }
+      if (!raced.equals(Buffer.from(content, "utf8"))) refuse(`${PLAN_CHANGE} already marks another plan change`);
+      held = raced;
     }
   }
   process.stdout.write(`OK plan-change cause=${key} auto=${granted ? "yes" : "no"} limit=${budget.limit} used=${budget.used} remaining=${target}${held === null ? "" : " unchanged"}\n`);
@@ -2026,7 +2097,8 @@ function opPlanTable(args) {
     let shown = `${split.reason}: ${split.text}`;
     if (split.reason === "parallel") {
       const own = groupsOfItem(item.item);
-      const partners = [...String(split.text).matchAll(/\d+/g)].map((match) => Number(match[0])).filter((number) => number !== item.item && table.items.some((row) => row.item === number));
+      const lead = /^\s*(\d+)/.exec(String(split.text));
+      const partners = (lead === null ? [] : [Number(lead[1])]).filter((number) => number !== item.item && table.items.some((row) => row.item === number));
       const same = partners.some((number) => [...groupsOfItem(number)].some((group) => own.has(group)));
       shown += ` [${same ? "same" : "different"} group]`;
     }
@@ -2183,6 +2255,8 @@ function opPlanTable(args) {
     lines.push("Steps:");
     if (table.common !== undefined) lines.push(COMMON_LABEL, ...table.common.split("\n"), "");
     for (const item of table.items) lines.push(`${item.item}. ${item.text}`);
+  } else if (table.common !== undefined) {
+    lines.push(COMMON_LABEL, ...table.common.split("\n"));
   }
 
   const content = `${lines.join("\n")}\n`;
@@ -2319,9 +2393,9 @@ function opStartRun(args) {
   return 0;
 }
 
-// Compares two runs' initial plans apart from the text of their steps: the
-// count and each turn's key, mode, effort, model, agent and deadline, and the
-// groups line.
+// Compares two runs' initial plans apart from the text of their steps and
+// their plan ids: the turn count, every field of each pair of turns but
+// plan and a step held as text, and the groups line.
 function opPlanCompare(args) {
   const { flags } = parseArguments(args, ["file", "previous"]);
   const refuse = (message) => { throw new Refusal(`plan-compare: ${message}`); };
@@ -2334,24 +2408,26 @@ function opPlanCompare(args) {
     const prose = proseLines(fs.readFileSync(index, "utf8"));
     const groups = proseValues(prose, "groups").map((body) => body.split(";").map((part) => part.trim()))
       .filter((parts) => parts[0] === found.plan.id).map((parts) => parts.slice(1).join(";"));
-    return {
-      turns: turns.map((turn) => ({
-        key: turn.key, mode: turn.mode, effort: turn.effort, model: isObject(turn.selection) ? turn.selection.resolved_model : null,
-        agent: isObject(turn.dispatch_plan) ? turn.dispatch_plan.agent ?? null : null,
-        scope: isObject(turn.dispatch_plan) ? turn.dispatch_plan.agent_scope ?? null : null, deadline: turn.deadline,
-      })),
-      groups,
-    };
+    return { turns, groups };
   };
   const now = shape("file");
   const before = shape("previous");
   const differences = [];
   if (now.turns.length !== before.turns.length) differences.push(`turn count ${before.turns.length} -> ${now.turns.length}`);
+  const shown = (value) => (value === undefined ? "absent" : JSON.stringify(value));
+  const compare = (where, old, current) => {
+    if (isObject(old) && isObject(current)) {
+      for (const key of new Set([...Object.keys(old), ...Object.keys(current)])) compare(`${where}.${key}`, old[key], current[key]);
+    } else if (JSON.stringify(old) !== JSON.stringify(current)) {
+      differences.push(`${where} ${shown(old)} -> ${shown(current)}`);
+    }
+  };
   now.turns.forEach((turn, position) => {
     const old = before.turns[position];
     if (old === undefined) return;
-    for (const key of Object.keys(turn)) {
-      if (turn[key] !== old[key]) differences.push(`turn ${turn.key} ${key} ${JSON.stringify(old[key])} -> ${JSON.stringify(turn[key])}`);
+    for (const key of new Set([...Object.keys(old), ...Object.keys(turn)])) {
+      if (key === "plan" || (key === "step" && typeof old.step === "string" && typeof turn.step === "string")) continue;
+      compare(`turn ${turn.key} ${key}`, old[key], turn[key]);
     }
   });
   if (JSON.stringify(now.groups) !== JSON.stringify(before.groups)) differences.push("groups line differs");
@@ -2388,20 +2464,8 @@ function opEndReport(args) {
   const superseded = new Set(ledger.amendments.flatMap(({ entry }) => entry.supersedes || []));
   const numbers = new Set(ledger.turns.map(({ entry }) => entry)
     .filter((entry) => entry.kind === "planned" && !superseded.has(entry.key)).map((entry) => entry.key));
-  const lastAttempt = new Map();
-  for (const { entry } of ledger.attempts) lastAttempt.set(entry.turn, entry);
-  const deciding = new Map();
-  for (const { entry } of ledger.records) {
-    if (!(entry.record === "turn" || entry.record === "decision") || PAST_KINDS.includes(entry.kind) || typeof entry.key !== "string") continue;
-    const number = numbers.has(entry.key) ? entry.key : originKey(entry.key);
-    if (numbers.has(number)) deciding.set(number, entry);
-  }
-  const done = (record) => {
-    if (record === undefined) return false;
-    if (record.record === "decision") return true;
-    return lastAttempt.get(record.key)?.effective_status === "ok";
-  };
-  const finished = [...numbers].every((number) => done(deciding.get(number)));
+  const { lastAttempt, deciding, done } = stepStates(ledger, numbers);
+  const finished = [...numbers].every((number) => done(number));
   const marked = fs.existsSync(path.join(run, PLAN_CHANGE));
   const state = finished && !marked ? "ended" : "stopped";
   const deliverable = (file) => (isText(file) && file !== "-" ? file : NO_VALUE);
@@ -2415,7 +2479,7 @@ function opEndReport(args) {
       continue;
     }
     counted += 1;
-    if (item.turns.every((key) => done(deciding.get(key)))) completed += 1;
+    if (item.turns.every((key) => done(key))) completed += 1;
     for (const key of item.turns) {
       const record = deciding.get(key);
       if (record === undefined) {

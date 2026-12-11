@@ -8,7 +8,7 @@ Evidence-led research for answering a bounded question for a stated audience.
 
 The input document supplies the question, audience, scope, time range, authorized source classes, requested deliverables, acceptable uncertainty, and the absolute path the report is written to. This workflow may refine the research plan inside those bounds, but it must not silently change them.
 
-The input todolist must already contain the steps to run and, for each step, the earlier steps whose deliverables it needs (see Artifact flow). Optional steps are not inserted automatically. A follow-up run asked for work, with no step list in any of its inputs, has its steps built on this sequence by the orchestrator's step-design child (see Building a follow-up run's steps).
+Without `--plan`, the input todolist must already contain the steps to run; with `--plan`, the orchestrator's step-design child writes them from the input. Either way, each step names the earlier steps whose deliverables it needs (see Artifact flow). Optional steps are not inserted automatically. A follow-up run asked for work, with no step list in any of its inputs, has its steps built on this sequence by the orchestrator's step-design child (see Building a follow-up run's steps).
 
 ## Recommended step sequence
 

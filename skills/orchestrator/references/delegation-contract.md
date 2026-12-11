@@ -644,8 +644,9 @@ still passes the existing deadline, record, citation and end-marker checks;
 the 900-second issue deadline and one-judge-per-attempt apply independently
 of any host-side stale prevention.
 
-**The step-design child.** The delegation that decides a plan's steps
-(`SKILL.md`, Step design) is planning, not a turn: no `turn`, `delegation` or
+**The step-design child.** The delegation that decides a plan's steps, in
+the situations `SKILL.md` Step design names (`--plan` among them; without it
+the input's list is taken as written), is planning, not a turn: no `turn`, `delegation` or
 `attempt` record, no approval in front of it, and `validate`, `audit` and
 `dispatch-check` do not see it. Its record is the `step-design:` line
 `scripts/step_design.js` prints, copied into index prose, and the files it
@@ -653,9 +654,10 @@ writes (`step-design-<n>.json`, `step-design-<n>-reply.md`). Its model is
 effort `ultra` (policy), resolved before the launch as a turn's is; a
 resolution that is not `exact` needs the user's approval first, `--auto`
 included. Its agent is the bundled read-only `orchestrator-step-design`, never
-`general-purpose`. It is launched at most twice per run directory, and its
-reply is taken only after the helper has read, from the child's own record,
-that it held read tools alone. That its model and deadline were the ones
+`general-purpose`. It is launched at most twice per run directory. The helper
+takes a reply only after reading, from the child's own record, that it held
+read tools alone, and launches the child again only after the first reply
+was read and passed that check. That its model and deadline were the ones
 recorded is not checked by code.
 
 ## 7. Making a plan again; ledgers an earlier build wrote
@@ -735,9 +737,11 @@ the agent, effort, model and thinking cells, and `parent / —` under
 native route, and an item with a mode that only route-parent turns carry.
 
 Below the table `plan-table` prints `Source:`, `Same todolist:`,
-`Agents:` and `Ignored metadata:`, and, when the source table records `from`
-(steps the step-design child wrote as `steps.md`), a last `Steps:` block with the
-block common to every step, when the table has one, and every step in full. `Source:` then adds the document the steps were written from and
+`Agents:` and `Ignored metadata:`, and last, when the source table records `from`
+(steps the step-design child wrote as `steps.md`), a `Steps:` block with the
+block common to every step, when the table has one, and every step in full,
+or, when it records a block common to every step but no `from` (a document's),
+`Common to every step:` and that block. `Source:` then adds the document the steps were written from and
 its numbered-line count, and `Ignored metadata:` lists the document's
 `(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`, `(workflow-step:)` and auto-*
 marks that no step carries (all of them, when the document is a deliverable of
@@ -823,10 +827,11 @@ While the index holds no `delegation` record and `--file` is an `index.md`
 whose prose `continues:` names a run directory holding `plan-change.json`
 with `granted: false`, the plan's approval must be `user-plan`: any other
 kind, an approval not found, or no `--approvals`, is a `VIOLATION` and exit
-1. It runs immediately before every
-attempt's native call. It also compares the call's deadline with the turn's
-(`deadline` above): the first attempt must carry the approved one, a re-run at
-least the previous attempt's. A Claude Code call has no deadline field, so the
+1. A `continues:` line there that names no existing directory, or a mark
+that is not a `plan-change` record, is a refusal. `dispatch-check` runs
+immediately before every attempt's native call. It also compares the call's
+deadline with the turn's (`deadline` above): the first attempt must carry the
+approved one, a re-run at least the previous attempt's. A Claude Code call has no deadline field, so the
 caller passes the watchdog's deadline as `--deadline`; on Pi the call's `timeout`
 is the deadline, and a `--deadline` that disagrees with it is refused. `validate`
 and `audit` check the field's presence and shape, and the first-attempt and
@@ -845,14 +850,19 @@ settings: comparing them is the caller's. `start-run --file
 table's hashes against the files (a changed document or `steps.md` is a
 refusal), requires the presented mark for `user-plan` and its absence for
 `auto-invocation`, and creates the execution mark `<plan id>-started`
-exclusively, printing `OK start-run plan=<id> approval=<kind>`; a second
-start is a refusal. `dispatch-check` refuses the first dispatch (no
-`delegation` record) of a run directory without that mark. `plan-compare
---file <new>/index.md --previous <old>/index.md` compares two runs' initial
-plans apart from the text of their steps — the turn count, and each turn's
-key, mode, effort, resolved model, agent, scope and deadline, and the
+exclusively, holding that approval kind, printing `OK start-run plan=<id>
+approval=<kind>`; a second start is a refusal. On the first dispatch (no
+`delegation` record) `dispatch-check` reads that mark: no mark, one it cannot
+read, or one holding no kind `start-run` writes is a refusal; a kind other
+than that of the plan's approval record, no such record, or no
+`--approvals` is a `VIOLATION`. `plan-compare --file <new>/index.md
+--previous <old>/index.md` compares two runs' initial plans apart from the
+text of their steps and their plan ids — the turn count, every field of each
+pair of turn records but `plan` and a `step` held as text (role,
+`mode_source`, `selection` with its thinking and resolution reference,
+`dispatch_plan` with its agent and scope, `deadline` and the rest), and the
 `groups:` line — printing `OK plan-compare turns=<n>`, or one `VIOLATION`
-line per difference and exit 1.
+line per difference, then `FAILED <n> difference(s)`, and exit 1.
 
 `dispatch-check` also reads the saved call's prompt (Pi: `task`; Claude
 Code: `prompt`) against the turn's plan's source table, when that table can
@@ -895,7 +905,8 @@ used=<u>`: when the index prose's `continues:` names a run directory holding
 `plan-change.json`, that mark's `limit`, and its `used` plus one when it was
 `granted`; otherwise the run's own `auto:` line gives the limit (no line or
 `none` is 0, `--auto` is 2, `--auto=<n>` is n) and `used` is 0. Two `auto:`
-lines, an `auto:` value of another form, or a mark that is not a
+lines, an `auto:` value of another form, a `continues:` line that names no
+existing directory (an empty one included), or a mark that is not a
 `plan-change` record is exit 1.
 
 `plan-change --file <run>/index.md --cause <key>` marks that the run's plan
@@ -904,24 +915,27 @@ changes at the ledger's last record. `<key>` is a human `decision` record
 (`llm-decision`), or a turn whose last attempt is `stale-plan` (`stale-plan`),
 and the ledger's last `turn`, `delegation`, `attempt` or `decision` record is
 that decision record or that turn's last attempt. It writes
-`<key>-remaining.md`, with what `remaining-steps` would write for the plan,
-and `plan-change.json` (§5), whose `granted` is true when the cause is not
+`<key>-remaining.md` — the items `remaining-steps` lists (`SKILL.md`
+Execution 7.1), `<key>`'s own item always among them — and
+`plan-change.json` (§5), whose `granted` is true when the cause is not
 `stale-plan` and the count `auto-budget` reads has room; and prints `OK
 plan-change cause=<key> auto=<yes|no> limit=<N> used=<u> remaining=<path>`.
 The same call again finds the same bytes, writes nothing and adds
 ` unchanged`. It refuses (exit 1, nothing written) a key of another kind,
-work recorded after the key, a mark of another plan change, an `auto:` line
-`auto-budget` refuses, and a plan with no step left; a key that is not a turn
+work recorded after the key, a mark of another plan change, an `auto:` or
+`continues:` line `auto-budget` refuses, and a plan with no step left; a key that is not a turn
 key is exit 64. It does not judge whether the answer changes the remaining
 steps, and it cannot tell that the `auto:` line copies the invocation.
 
 Exit codes of `remaining-steps`, `plan-table`, `dispatch-check`, `end-report`, `auto-budget`, `plan-change`,
 `plan-state`, `start-run`, `plan-compare`, `task_sources.js`, `assemble_turn.js` and
 `step_design.js`: `64` means nothing was published — the command line, or a
-file the caller wrote for this call (request, input, call, and for
-`task_sources.js` a missing `steps.md` or one failing its `steps.md` checks), is missing,
-unreadable, not JSON or has wrong fields — and the caller may correct that
-file and run again; `1` means the helper read run state (ledger, evidence,
+file written for this call (request, input, call, and for `task_sources.js` a
+`steps.md` or `split-reasons.md` it refuses), is missing, unreadable, not
+JSON or has wrong fields — and the caller corrects what it wrote and runs
+again, while a refused `steps.md` or `split-reasons.md` goes back to the
+step-design child, or to the user who edited the `steps.md`
+(`references/turn-assembly.md`); `1` means the helper read run state (ledger, evidence,
 source table, source document, a mark) or the approved text it was given and
 refused (`assemble_turn.js` refuses a bare project tag in a task), or a
 publish failed, and the run stops (a `dispatch-check` exit 1 whose every
@@ -930,9 +944,10 @@ naming that run; any other exit 1 of `dispatch-check`, one with another
 `VIOLATION` line included, is `blocked`); `70` is a defect and the run stops.
 `end-report` exits 0 in both states; its exit 1 means the run cannot be read
 as ended.
-`step_design.js` exit 1 on a reply says what follows: `not taken, launch
-again`, `not taken, stop needs-human` or `not taken, stop blocked`
-(`SKILL.md`, Step design).
+`step_design.js` exit 1 on a reply whose message starts `not taken, launch
+again` launches the child once more, and one starting `not taken, stop
+needs-human` stops the run `needs-human`; any other exit 1 of
+`step_design.js` stops it `blocked` (`SKILL.md`, Step design).
 `task_sources.js`, `remaining-steps`, `plan-change` and `plan-table` never overwrite a file they
 wrote: run again with unchanged state they find the same bytes and report OK;
 any other existing file is a refusal. Existing content of a ledger, source

@@ -1,10 +1,9 @@
-// step_design.js -- the step-design child of the orchestrator: whether to
-// launch it, the prompt and native call that launch it, and what its reply may
-// become. The child decides the steps of a run with read tools only; it is a
-// planning delegation, not a turn, and the ledger does not hold it.
+// step_design.js -- the step-design child of the orchestrator: the prompt and
+// native call that launch it, and what its reply may become. The child decides
+// the steps of a run with read tools only; it is a planning delegation, not a
+// turn, and the ledger does not hold it.
 //
-//   node step_design.js need --run <run dir> <document> [<situation>]
-//   node step_design.js launch --run <run dir> --harness pi|cc <document> [<situation>]
+//   node step_design.js launch --run <run dir> --harness pi|cc <document> <situation>
 //        --resolved-model <model id>
 //        (--expected-resolution <ref> for pi | --model sonnet|opus|haiku|fable for cc)
 //        [--workflow-spec <file>] [--context <file>]... [--retry <reason>]
@@ -12,40 +11,44 @@
 //   node step_design.js copy-edited --from <earlier run>/steps.md --run <run dir>
 //
 //   <document>   --document <file> --heading-line <n>  |  --next-steps <task file>
-//   <situation>  --decision <file> (a plan made again after an answer changed
-//                the remaining steps), --draft (a follow-up drafted from the
-//                workflow; the document is <run dir>/request.md), --revision
-//                (the user asked in words to change the steps)
-//
-// need prints `OK step-design need=<required|optional> reason=<why> lines=<n>`.
-// The child is required for two or more non-blank lines, for a document an
-// earlier run delivered (its directory holds an index.md whose attempt record
-// names the file), and in each situation; one line is optional.
+//   <situation>  exactly one of: --plan (the words that started the run carry
+//                --plan), --decision <file> (a plan made again after an answer
+//                changed the remaining steps), --draft (a follow-up drafted
+//                from the workflow; the document is <run dir>/request.md),
+//                --revision (the user asked in words to change the steps)
 //
 // launch writes <run dir>/step-design-<n>.json (attempt n = 1, or 2 with
 // --retry; never a third) and prints the native call arguments it holds:
-// Pi `subagent` with contextMode inherit and nested false, Claude Code
-// `Agent` in the background. The deadline is fixed.
+// Pi `subagent` with agentScope user, contextMode inherit and nested false,
+// Claude Code `Agent` in the background. The deadline is fixed. The launch
+// again repeats the first launch's document, situation, decision file and
+// workflow spec (--context may differ), and is refused unless the first
+// launch's reply was read and its child's tools passed the check.
 //
 // reply reads the last launch's child record. It first checks the tools the
 // host gave the child (Pi: toolsAdded of the record's system messages; Claude
 // Code: shape.tools of its api-request-shape entries) and takes no reply from
-// a child that held anything but read tools or whose tools cannot be read.
+// a child that held anything but read tools or whose tools cannot be read:
+// it writes <run dir>/step-design-<n>-reply.md as a refusal record (the
+// header, a `tools: refused, <reason>` line, no reply), so the reply is not
+// read again and the child is not launched again.
 // On Claude Code the server-side `advisor` the host adds whatever the agent's
 // allowlist says is taken as well: it consults another model and can run,
 // delegate or write nothing on this machine.
-// Then it writes <run dir>/step-design-<n>-reply.md, reads the one block that
-// ends the reply, and writes steps.md (the steps block) or split-reasons.md
-// (the document-list block for a list of two or more lines). A file an earlier
-// attempt of this run wrote is replaced only while it still holds what that
-// attempt gave. It prints one `step-design:` line for the run index on every
+// Otherwise it writes <run dir>/step-design-<n>-reply.md with the reply,
+// reads the one block that ends the reply, and writes steps.md (the steps
+// block) or split-reasons.md (the document-list block for a list of two or
+// more lines; a document with no numbered list needs the steps block). A file
+// an earlier attempt of this run wrote is replaced only while it still holds
+// what that attempt gave, and every such file is checked before any is
+// removed. It prints one `step-design:` line for the run index on every
 // outcome after the record is read.
 //
 // copy-edited copies a steps.md the user edited into a new run directory.
 //
 // Exit 0 done. Exit 1 refused: the message says `not taken, launch again`,
-// `not taken, stop needs-human` or `not taken, stop blocked` for a reply, or
-// why nothing was written. Exit 64 usage. Exit 70 internal.
+// `not taken, stop needs-human` or `not taken, stop blocked` for a reply or a
+// launch again, or why nothing was written. Exit 64 usage. Exit 70 internal.
 //
 // Node's standard library only.
 
@@ -58,7 +61,6 @@ const util = require("./gate_util");
 const { piReply, ccReply, piTools, ccTools } = require("./child_record");
 const { delegationTranscripts } = require("./cc_transcripts");
 const { extractDocument, extractTaskflow } = require("./task_sources");
-const { readLedger } = require("./delegation_plan");
 
 const { Refusal, UsageError, runCli } = util;
 
@@ -73,6 +75,7 @@ const STEPS_FILE = "steps.md";
 const SPLIT_REASONS_FILE = "split-reasons.md";
 const MARKER = "--- reply (verbatim, to the end of this file) ---";
 const NO_REPLY = "(no reply)";
+const TOOLS_REFUSED = "tools: refused, ";
 const BLOCKS = {
   steps: ["-----BEGIN STEPS-----", "-----END STEPS-----"],
   document: ["-----BEGIN DOCUMENT LIST-----", "-----END DOCUMENT LIST-----"],
@@ -161,61 +164,67 @@ function itemsOf(document) {
   return document.kind === "document" ? extractDocument(document.file, document.heading_line) : extractTaskflow(document.file);
 }
 
-// Whether a run delivered the document: its directory holds a run index whose
-// attempt records name a file of the same name.
-function deliveredEarlier(document) {
-  if (document.kind !== "document") return false;
-  const index = path.join(path.dirname(document.file), "index.md");
-  if (!isFile(index)) return false;
-  try {
-    const ledger = readLedger(index);
-    ledger.index();
-    const name = path.basename(document.file).toLowerCase();
-    return ledger.attempts.some(({ entry }) => typeof entry.file === "string" && entry.file.split(/[\\/]/).pop().toLowerCase() === name);
-  } catch {
-    return false;
-  }
-}
-
 function situationOf(flags) {
-  const named = ["decision", "draft", "revision"].filter((name) => flags[name] !== undefined);
-  if (named.length > 1) throw new UsageError("give at most one of --decision, --draft and --revision");
-  return named[0] || null;
+  const named = ["plan", "decision", "draft", "revision"].filter((name) => flags[name] !== undefined);
+  if (named.length !== 1) throw new UsageError("give exactly one of --plan, --decision, --draft and --revision");
+  return named[0];
 }
 
-function needOf(document, situation) {
+function countOf(document) {
   const found = itemsOf(document);
-  const lines = found.items.flatMap((text) => text.split("\n")).filter((line) => line.trim() !== "").length;
   if (found.items.length === 0 && !found.bulleted) throw new Refusal("the document's section holds no text");
-  const reasons = { decision: "plan-change", draft: "draft", revision: "revision" };
-  if (situation !== null) return { need: "required", reason: reasons[situation], lines, count: found.items.length };
-  if (deliveredEarlier(document)) return { need: "required", reason: "delivered-earlier", lines, count: found.items.length };
-  if (found.bulleted || lines >= 2) return { need: "required", reason: "lines", lines, count: found.items.length };
-  return { need: "optional", reason: "one-line", lines, count: found.items.length };
+  return found.items.length;
 }
 
-const SITUATION_FLAGS = ["draft", "revision"];
-
-function opNeed(args) {
-  const flags = parse(args, ["run", "document", "heading-line", "next-steps", "decision"], SITUATION_FLAGS);
-  const run = runDirOf(flags);
-  const situation = situationOf(flags);
-  if (flags.decision !== undefined) existingFile(flags, "decision");
-  const document = documentOf(flags, run);
-  const need = needOf(document, situation);
-  process.stdout.write(`OK step-design need=${need.need} reason=${need.reason} lines=${need.lines}\n`);
-  return 0;
-}
+const SITUATION_FLAGS = ["plan", "draft", "revision"];
 
 function launches(run) {
   return fs.readdirSync(run).map((name) => LAUNCH_RE.exec(name)).filter(Boolean).map((match) => Number(match[1])).sort((a, b) => a - b);
+}
+
+// The first input the launch again does not repeat from the launch before
+// it, as [name, then, now], or null when it repeats them all.
+function changedInput(earlier, now) {
+  const shown = (file) => (typeof file === "string" ? slash(file) : "none");
+  const sameFile = (a, b) => (typeof a === "string" && typeof b === "string" ? util.samePath(a, b) : (a ?? null) === (b ?? null));
+  const was = earlier.document;
+  const is = now.document;
+  if (was.kind !== is.kind || !sameFile(was.file, is.file)) {
+    return ["document", `${was.kind} ${shown(was.file)}`, `${is.kind} ${shown(is.file)}`];
+  }
+  if (is.kind === "document" && was.heading_line !== is.heading_line) return ["heading line", was.heading_line, is.heading_line];
+  if (earlier.situation !== now.situation) return ["situation", earlier.situation, now.situation];
+  if (!sameFile(earlier.decision, now.decision)) return ["decision file", shown(earlier.decision), shown(now.decision)];
+  if (!sameFile(earlier.workflow_spec, now.spec)) return ["workflow spec", shown(earlier.workflow_spec), shown(now.spec)];
+  return null;
+}
+
+// What step-design-<n>-reply.md holds. exists is false when it was never
+// written; refused is true when it is not a reply read after the tool check
+// passed (a tool refusal record, or a file this helper does not write).
+function replyRecordOf(run, attempt) {
+  const file = path.join(run, `step-design-${attempt}-reply.md`);
+  if (!fs.existsSync(file)) return { exists: false, refused: false, state: null, text: null };
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return { exists: true, refused: true, state: null, text: null };
+  }
+  const at = text.indexOf(`${MARKER}\n`);
+  const head = at === -1 ? text : text.slice(0, at);
+  if (at === -1 || head.split("\n").some((line) => line.startsWith(TOOLS_REFUSED))) {
+    return { exists: true, refused: true, state: null, text: null };
+  }
+  const state = /^reply: (complete|cut|none)$/m.exec(head);
+  return { exists: true, refused: false, state: state === null ? null : state[1], text: text.slice(at + MARKER.length + 1) };
 }
 
 function readMode(name) {
   return fs.readFileSync(path.join(__dirname, "..", "modes", `${name}.md`), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
 }
 
-function promptOf({ document, request, situation, decision, earlier, spec, contexts, retry }) {
+function promptOf({ document, request, situation, decision, spec, contexts, retry }) {
   const fragments = require("./prompt_fragments.json");
   const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(key, () => value), text);
   const where = document.kind === "taskflow-next-steps" ? "the Next Steps section of the task file"
@@ -229,7 +238,6 @@ function promptOf({ document, request, situation, decision, earlier, spec, conte
   const pieces = [readMode("_meta"), "mode: plan", readMode("plan"), readMode("_common"), fragments.stepDesignTask, fragments.stepDesignStep, inputs.join("\n")];
   if (situation === "decision") pieces.push(fill(fragments.stepDesignChange, { "<decision path>": slash(decision) }));
   if (situation === "draft") pieces.push(fragments.stepDesignDraft);
-  if (situation !== "decision" && situation !== "draft" && earlier) pieces.push(fragments.stepDesignEarlier);
   pieces.push(fill(fragments.stepDesignCriteria, { "<request path>": slash(request) }), fragments.stepDesignSteps);
   if (spec !== null) pieces.push(fill(fragments.stepDesignWorkflow, { "<workflow spec path>": slash(spec) }));
   if (retry !== null) pieces.push(fill(fragments.stepDesignRetry, { "<reason>": retry }));
@@ -264,22 +272,37 @@ function opLaunch(args) {
   const document = documentOf(flags, run);
   const done = launches(run);
   const attempt = done.length + 1;
-  if (attempt > MAX_ATTEMPTS) throw new Refusal(`the step-design child of this run was launched ${done.length} times already: stop needs-human`);
+  if (attempt > MAX_ATTEMPTS) throw new Refusal(`not taken, stop needs-human: the step-design child of this run was launched ${done.length} times already`);
   const retry = flags.retry === undefined ? null : flags.retry;
   if (attempt === 1 && retry !== null) throw new UsageError("--retry goes with the second launch only");
   if (attempt > 1 && (retry === null || retry.trim() === "" || /[\r\n]/.test(retry))) {
     throw new UsageError("the second launch needs --retry with the one-line reason the first was not taken");
   }
-  const need = needOf(document, situation);
-  const earlier = deliveredEarlier(document);
-  const prompt = promptOf({ document, request, situation, decision, earlier, spec, contexts, retry });
+  if (attempt > 1) {
+    const earlier = attempt - 1;
+    const earlierLaunch = util.readJson(path.join(run, `step-design-${earlier}.json`));
+    if (earlierLaunch === null || earlierLaunch.record !== "step-design-launch" || earlierLaunch.document === null
+      || typeof earlierLaunch.document !== "object") {
+      throw new Refusal(`step-design-${earlier}.json is not a launch record`);
+    }
+    const changed = changedInput(earlierLaunch, { document, situation, decision, spec });
+    if (changed !== null) {
+      throw new UsageError(`the launch again must repeat launch ${earlier}'s document, situation, decision file and workflow spec: `
+        + `its ${changed[0]} differs (launch ${earlier}: ${changed[1]}; now: ${changed[2]})`);
+    }
+    const earlierReply = replyRecordOf(run, earlier);
+    if (!earlierReply.exists) throw new Refusal(`not taken, stop blocked: the reply of launch ${earlier} was never read, so the tools its child held were never checked`);
+    if (earlierReply.refused) throw new Refusal(`not taken, stop blocked: the tools of launch ${earlier}'s child did not pass the check, so the step-design child is not launched again`);
+  }
+  const items = countOf(document);
+  const prompt = promptOf({ document, request, situation, decision, spec, contexts, retry });
   const description = `step design ${attempt} ${path.basename(run)}`;
   const call = harness === "pi"
-    ? { agent: AGENT, task: prompt, contextMode: "inherit", nested: false, expectedResolution: flags["expected-resolution"], timeout: DEADLINE_SECONDS }
+    ? { agent: AGENT, agentScope: "user", task: prompt, contextMode: "inherit", nested: false, expectedResolution: flags["expected-resolution"], timeout: DEADLINE_SECONDS }
     : { description, prompt, subagent_type: AGENT, model: flags.model, run_in_background: true };
   const record = {
     record: "step-design-launch", attempt, harness, agent: AGENT, resolved_model: resolved, deadline: DEADLINE_SECONDS,
-    document, items: need.count, situation, decision, earlier, workflow_spec: spec, contexts, call,
+    document, items, situation, decision, workflow_spec: spec, contexts, call,
   };
   const target = path.join(run, `step-design-${attempt}.json`);
   try {
@@ -325,15 +348,9 @@ function earlierResults(run, attempt) {
   const results = new Map();
   for (let earlier = 1; earlier < attempt; earlier += 1) {
     const launch = util.readJson(path.join(run, `step-design-${earlier}.json`));
-    let text;
-    try {
-      text = fs.readFileSync(path.join(run, `step-design-${earlier}-reply.md`), "utf8");
-    } catch {
-      continue;
-    }
-    const at = text.indexOf(`${MARKER}\n`);
-    if (launch === null || at === -1 || !/^reply: complete$/m.test(text.slice(0, at))) continue;
-    const block = blockOf(text.slice(at + MARKER.length + 1));
+    const record = replyRecordOf(run, earlier);
+    if (launch === null || !record.exists || record.refused || record.state !== "complete") continue;
+    const block = blockOf(record.text);
     if (block.reason !== undefined) continue;
     const result = writtenOf(block, launch.items);
     if (result.file !== null) results.set(result.file, result.content);
@@ -369,6 +386,12 @@ function opReply(args) {
   const allowed = READ_TOOLS[launch.harness];
   const extra = tools === null ? null : tools.filter((name) => !allowed.includes(name));
   if (tools === null || extra.length > 0) {
+    const reason = tools === null ? "the child's record shows no list of its tools" : `the child held tools other than read tools (${extra.join(", ")})`;
+    try {
+      fs.writeFileSync(replyFile, `source: ${slash(source)}\nreply: -\n${TOOLS_REFUSED}${reason}\n`, { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      throw new Refusal(`cannot create ${replyFile} (${(error && error.code) || "IO"})`);
+    }
     process.stdout.write(line("-", "tools"));
     throw new Refusal(tools === null
       ? "not taken, stop blocked: the child's record shows no list of its tools, so a child that may have held more than read tools is not trusted"
@@ -394,11 +417,12 @@ function opReply(args) {
   if (block.kind === "document") {
     if (launch.situation === "decision") refuse("a plan made again needs the steps block, not the document list");
     if (launch.situation === "draft") refuse("a drafted follow-up needs the steps block, not the document list");
-    if (launch.earlier) refuse("the document is a deliverable of an earlier run, so the steps block is needed");
+    if (launch.items === 0) refuse("the document has no numbered list to take as written, so the steps block is needed");
     if (launch.items <= 1 && block.body !== "") refuse("a list of one numbered line has no boundary to give a reason for");
   }
   const written = writtenOf(block, launch.items);
   const previous = earlierResults(run, attempt);
+  const replaced = [];
   for (const name of [STEPS_FILE, SPLIT_REASONS_FILE]) {
     const file = path.join(run, name);
     if (!fs.existsSync(file)) continue;
@@ -412,8 +436,9 @@ function opReply(args) {
       process.stdout.write(line(state, "refused"));
       throw new Refusal(`not taken, stop blocked: ${name} in the run directory is not what an earlier launch of this run gave, so it is not replaced`);
     }
-    fs.rmSync(file);
+    replaced.push(file);
   }
+  for (const file of replaced) fs.rmSync(file);
   if (written.file !== null) {
     const target = path.join(run, written.file);
     try {
@@ -445,8 +470,7 @@ function opCopyEdited(args) {
 }
 
 const USAGE = [
-  `usage: node ${SCRIPT}.js need --run <run dir> (--document <file> --heading-line <n> | --next-steps <task file>) [--decision <file> | --draft | --revision]`,
-  `       node ${SCRIPT}.js launch --run <run dir> --harness pi|cc <same document and situation> --resolved-model <id> (--expected-resolution <ref> | --model sonnet|opus|haiku|fable) [--workflow-spec <file>] [--context <file>]... [--retry <reason>]`,
+  `usage: node ${SCRIPT}.js launch --run <run dir> --harness pi|cc (--document <file> --heading-line <n> | --next-steps <task file>) (--plan | --decision <file> | --draft | --revision) --resolved-model <id> (--expected-resolution <ref> | --model sonnet|opus|haiku|fable) [--workflow-spec <file>] [--context <file>]... [--retry <reason>]`,
   `       node ${SCRIPT}.js reply --run <run dir> (--pi-session <child session.jsonl> | [--cc-root <dir>])`,
   `       node ${SCRIPT}.js copy-edited --from <earlier run>/steps.md --run <run dir>`,
 ];
@@ -454,7 +478,6 @@ const USAGE = [
 runCli(SCRIPT, USAGE, function main(args) {
   const operation = args[0];
   const rest = args.slice(1);
-  if (operation === "need") return opNeed(rest);
   if (operation === "launch") return opLaunch(rest);
   if (operation === "reply") return opReply(rest);
   if (operation === "copy-edited") return opCopyEdited(rest);
