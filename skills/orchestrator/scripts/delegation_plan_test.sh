@@ -310,31 +310,6 @@ function buildRebind() {
   return { ledger, evidence };
 }
 
-function buildRebindChain() {
-  const built = buildRebind();
-  built.ledger = built.ledger.filter((r) => !(r.record === "delegation" && r.id === "d6" || r.record === "attempt" && r.delegation_id === "d6"));
-  const chained = (key, from, item) => {
-    const old = findTurn(built.ledger, from);
-    return { ...deepCopy(old), plan: "r2", key, rebinds: from, amendment_ref: "amend-2", amendment_item: item,
-      selection: { ...deepCopy(old.selection), resolution_ref: `res-${key}` } };
-  };
-  built.ledger.push(
-    { record: "amendment", key: "amend-2", plan: "r2", replaces: "r1", after_turn: "04", parent: null, cause: "model-resolution", source_file: "amend-tail-2.md", source_sha256: "e".repeat(64), supersedes: ["03b", "04b"], replacements: [{ key: "03c", amendment_item: "1" }, { key: "04c", amendment_item: "2" }] },
-    { record: "plan", id: "r2", replaces: "r1", after_turn: "04", approval_ref: "ap3", contingency_policy_ref: null },
-    chained("03c", "03b", "1"),
-    chained("04c", "04b", "2"),
-  );
-  for (const [key, from] of [["03c", "res-03b"], ["04c", "res-04b"]]) {
-    built.evidence.resolutions.push({ ...deepCopy(built.evidence.resolutions.find((r) => r.key === from)), key: `res-${key}`, turn: key });
-  }
-  built.evidence.approvals.push({
-    record: "approval", key: "ap3", kind: "user-plan",
-    event_ref: "user message: second rebind approved", parent_approval_ref: null,
-    scope: "replaced tail",
-  });
-  return built;
-}
-
 function buildDecisionAmend(rerun) {
   const built = buildBase();
   const { ledger, evidence } = built;
@@ -447,25 +422,6 @@ function buildDecisionAmend(rerun) {
   cloneResolution("res-05", "05", "res-03");
   launch(added, "d7", "da2", "04-execute.md");
   launch(kept, "d8", "da2", "05-review-dev.md");
-  return built;
-}
-
-function buildHumanDecisionAmend() {
-  const built = buildDecisionAmend(false);
-  const adjudicated = (r) => (r.record === "turn" && r.key === "02a")
-    || (r.record === "delegation" && r.id === "d5")
-    || (r.record === "attempt" && r.delegation_id === "d5");
-  const at = built.ledger.findIndex(adjudicated);
-  built.ledger = built.ledger.filter((r) => !adjudicated(r));
-  built.ledger.splice(at, 0, { record: "decision", key: "02a", parent: "02", decider: "human", file: "02a-decision.md" });
-  built.evidence.resolutions = built.evidence.resolutions.filter((r) => r.key !== "res-02a");
-  const amendment = findRecord(built, "amendment", "key", "amend-1");
-  amendment.after_turn = "02";
-  findRecord(built, "plan", "id", "r1").after_turn = "02";
-  Object.assign(findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2"), {
-    kind: "user-plan", parent_approval_ref: null,
-    event_ref: `user message: decision 02a, tail sha256 ${amendment.source_sha256}`,
-  });
   return built;
 }
 
@@ -617,25 +573,6 @@ const scenarios = {
   base() {
     emit(buildBase());
   },
-  rebind() {
-    emit(buildRebind(), { model: "opus" });
-    fs.writeFileSync("04a-remaining.md", "1. review the change\n");
-  },
-  "dispatch-no-remaining"() {
-    emit(buildRebind(), { model: "opus" });
-  },
-  "dispatch-own-remaining"() {
-    emit(buildRebind(), { model: "opus" });
-    fs.writeFileSync("04b-remaining.md", "1. review the change\n");
-  },
-  "dispatch-remaining-dir"() {
-    emit(buildRebind(), { model: "opus" });
-    fs.mkdirSync("04a-remaining.md");
-  },
-  "rebind-chain"() {
-    emit(buildRebindChain(), { model: "opus" });
-    for (const key of process.argv.slice(3)) fs.writeFileSync(`${key}-remaining.md`, "1. review the change\n");
-  },
   "decision-remaining"() {
     emit(buildDecisionAmend(false));
     for (const key of process.argv.slice(3)) fs.writeFileSync(`${key}-remaining.md`, "1. review the change\n");
@@ -704,55 +641,6 @@ const scenarios = {
   "missing-key"() {
     const built = buildBase();
     delete findRecord(built, "turn", "key", "01").effort_source;
-    emit(built);
-  },
-  "rebind-kind"() {
-    const built = buildRebind();
-    findRecord(built, "turn", "key", "04b").kind = "recovery-debug";
-    emit(built);
-  },
-  "rebind-budget"() {
-    const built = buildRebind();
-    findRecord(built, "turn", "key", "04b").budget_refs.restart_owner = "04b";
-    emit(built);
-  },
-  "rebind-parent"() {
-    const built = buildRebind();
-    findRecord(built, "turn", "key", "04b").parent = "04a";
-    emit(built);
-  },
-  "rebind-cycle"() {
-    const built = buildRebind();
-    const staleStep = findRecord(built, "turn", "key", "04a").step;
-    const staleBudget = deepCopy(findRecord(built, "turn", "key", "04a").budget_refs);
-    const cycleA = {
-      record: "turn", plan: "r1", key: "90a", kind: "decision-turn",
-      step: staleStep, parent: "04", inherits: null, inputs: [],
-      mode: "review-dev", role: null, effort: "ultra", effort_source: "policy-effort",
-      budget_refs: deepCopy(staleBudget), rebinds: "90b", amendment_ref: "amend-1", amendment_item: "9a",
-      selection: deepCopy(findRecord(built, "turn", "key", "04a").selection),
-      dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } },
-    };
-    const cycleB = deepCopy(cycleA);
-    cycleB.key = "90b";
-    cycleB.rebinds = "90a";
-    cycleB.amendment_item = "9b";
-    cycleB.plan = "r0";
-    built.ledger.push(cycleA, cycleB);
-    emit(built);
-  },
-  "rebind-branch"() {
-    const built = buildRebind();
-    const staleTurn = findRecord(built, "turn", "key", "04a");
-    for (const key of ["91a", "91b"]) {
-      const branch = deepCopy(staleTurn);
-      branch.key = key;
-      branch.plan = "r1";
-      branch.rebinds = "04a";
-      branch.amendment_ref = "amend-1";
-      branch.amendment_item = key;
-      built.ledger.push(branch);
-    }
     emit(built);
   },
   "decision-rerun-human-parent"() {
@@ -841,21 +729,6 @@ const scenarios = {
     });
     emit(built);
   },
-  "stale-successor"() {
-    const built = buildRebind();
-    built.ledger = built.ledger.filter((r) => !(r.record === "amendment" || r.record === "plan" && r.id === "r1" || r.record === "turn" && (r.key === "04b" || r.key === "03b") || r.record === "delegation" && r.id === "d6" || r.record === "attempt" && r.turn === "04b"));
-    built.evidence.approvals = built.evidence.approvals.filter((a) => a.key === "ap1");
-    built.ledger.push({
-      record: "turn", plan: "r0", key: "04b", kind: "decision-rerun",
-      step: "re-run the forked step", parent: "04a", inherits: "04a", inputs: ["04a"],
-      mode: "execute", role: null, effort: "pro", effort_source: "inherited",
-      budget_refs: { recovery_owner: "04", decision_owner: "04", restart_owner: "04b" },
-      rebinds: null, amendment_ref: null,
-      selection: deepCopy(findRecord(built, "turn", "key", "04a").selection),
-      dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } },
-    });
-    emit(built);
-  },
   "contradiction-ok"() {
     const built = buildBase();
     findRecord(built, "delegation", "id", "d2").reported_model = "opus";
@@ -901,25 +774,6 @@ const scenarios = {
   "route-mismatch"() {
     const built = buildBase();
     findRecord(built, "delegation", "id", "d1").route = "cli";
-    emit(built);
-  },
-  "superseded-attempt"() {
-    const built = buildRebind();
-    built.ledger.push({
-      record: "delegation", id: "d7", owner: "04a", owner_kind: "turn", plan: "r0",
-      approval_ref: "ap1", resolution_ref: "res-04a", policy_ref: "rp1",
-      route: "native-subagent", actual_selection_args: { model: "sonnet" },
-      call_ref: "task-04a-2", reported_model: null, reported_thinking: null,
-    });
-    built.ledger.push({
-      record: "attempt", turn: "04a", attempt: 2, delegation_id: "d7",
-      reported_status: null, effective_status: "stale-plan", file: "-",
-    });
-    emit(built);
-  },
-  "incomplete-supersedes"() {
-    const built = buildRebind();
-    findRecord(built, "amendment", "key", "amend-1").supersedes = [];
     emit(built);
   },
   "todolist-parent"() {
@@ -1114,55 +968,6 @@ const scenarios = {
     findTurn(built.ledger, "05").amendment_item = 2;
     emit(built);
   },
-  "decision-amend-stands"() {
-    emit(buildDecisionAmend(false));
-  },
-  "decision-amend-rerun"() {
-    emit(buildDecisionAmend(true));
-  },
-  "decision-amend-parent-missing"() {
-    const built = buildDecisionAmend(false);
-    findRecord(built, "amendment", "key", "amend-1").parent = "02z";
-    emit(built);
-  },
-  "decision-amend-human-parent"() {
-    emit(buildHumanDecisionAmend());
-  },
-  "decision-amend-human-derived"() {
-    const built = buildHumanDecisionAmend();
-    Object.assign(findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2"), {
-      kind: "derived", parent_approval_ref: "ap1",
-    });
-    emit(built);
-  },
-  "decision-amend-approval-replaced"() {
-    const built = buildDecisionAmend(false);
-    findRecord(built, "plan", "id", "r1").approval_ref = "ap1";
-    emit(built);
-  },
-  "decision-amend-approval-reused-bound"() {
-    const built = buildDecisionAmend(false);
-    const sha = findRecord(built, "amendment", "key", "amend-1").source_sha256;
-    findRecord(built, "plan", "id", "r1").approval_ref = "ap1";
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "ap1").event_ref = `decision turn 02a: tail sha256 ${sha}`;
-    emit(built);
-  },
-  "decision-amend-approval-no-sha"() {
-    const built = buildDecisionAmend(false);
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2").event_ref = "decision turn 02a: tail approved";
-    emit(built);
-  },
-  "decision-amend-approval-no-parent"() {
-    const built = buildDecisionAmend(false);
-    const sha = findRecord(built, "amendment", "key", "amend-1").source_sha256;
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2").event_ref = `tail sha256 ${sha}`;
-    emit(built);
-  },
-  "decision-amend-approval-other-root"() {
-    const built = buildDecisionAmend(false);
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2").parent_approval_ref = "da1";
-    emit(built);
-  },
   "dispatch-model"() {
     const built = buildBase();
     emit(built, { model: "opus" });
@@ -1254,22 +1059,10 @@ const scenarios = {
     findRecord(built, "delegation", "id", "d2").policy_ref = "rp-old";
     emit(built);
   },
-  "dispatch-stale-old-key"() {
-    const built = buildRebind();
-    emit(built);
-  },
-  "dispatch-rebind-ok"() {
-    const built = buildRebind();
-    emit(built, { model: "opus" });
-  },
   "dispatch-stale-no-amendment"() {
     const built = buildRebind();
     built.ledger = built.ledger.filter((r) => !(r.record === "amendment" || r.record === "plan" && r.id === "r1" || r.record === "turn" && (r.key === "04b" || r.key === "03b") || r.record === "delegation" && r.id === "d6" || r.record === "attempt" && r.turn === "04b"));
     built.evidence.approvals = built.evidence.approvals.filter((a) => a.key === "ap1");
-    emit(built);
-  },
-  "dispatch-superseded"() {
-    const built = buildRebind();
     emit(built);
   },
   "insertion-plan-approval"() {
@@ -1478,34 +1271,6 @@ const scenarios = {
     findTurn(built.ledger, "03").dispatch_plan.agent = "reviewer";
     Object.assign(findTurn(built.ledger, "03b"), { rebinds: null, budget_refs: { recovery_owner: "03b", decision_owner: "03b", restart_owner: "03b" } });
     built.evidence.policy.push(notFoundRecord({}));
-    emit(built, { model: "opus" });
-  },
-  "rebind-agent"() {
-    const variant = process.argv[3];
-    const built = buildRebind();
-    const old = findTurn(built.ledger, "03").dispatch_plan;
-    const replacement = findTurn(built.ledger, "03b").dispatch_plan;
-    const reviewer = (scope) => built.evidence.policy.push(agentRecord({ scope, effective_scope: scope, tools: ["read", "write"] }));
-    if (variant === "kept") {
-      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
-      Object.assign(replacement, { agent: "reviewer", agent_scope: "user" });
-      reviewer("user");
-    }
-    if (variant === "kept-default") replacement.agent = "general-purpose";
-    if (variant === "changed") {
-      replacement.agent = "reviewer";
-      reviewer(null);
-    }
-    if (variant === "dropped") {
-      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
-      reviewer("user");
-    }
-    if (variant === "scope-changed") {
-      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
-      Object.assign(replacement, { agent: "reviewer", agent_scope: "both" });
-      reviewer("user");
-      reviewer("both");
-    }
     emit(built, { model: "opus" });
   },
   "cc-default"() {
@@ -2276,40 +2041,14 @@ expect_ok "dispatch-check positive: Claude Code call" dispatch-check --file ledg
 expect_refused "dispatch-check refuses a turn the ledger lacks" "turn unresolved: 09" dispatch-check --file ledger.jsonl --turn 09 --call pi.json "${EV[@]}"
 expect_violation "validate without evidence files fails closed" "approval evidence required" validate --file ledger.jsonl
 
-build rebind
-expect_ok "rebind positive passes audit" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Claude Code call" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
-expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Pi call" dispatch-check --file ledger.jsonl --turn 04b --call pi.json "${EV[@]}"
-
-build "dispatch-no-remaining"
-with_calls expect_refused "dispatch-check refuses a rebind whose first turn has no remaining file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" 04b "${EV[@]}"
-expect_lacks "the rebind refusal states the missing file and no next step" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" "run remaining-steps" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
-expect_ok "dispatch-check needs no remaining file for the rebind of a planned turn" dispatch-check --file ledger.jsonl --turn 03b --call pi.json "${EV[@]}"
-
-build "dispatch-own-remaining"
-with_calls expect_refused "dispatch-check refuses a rebind whose only remaining file is named after its own key" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" 04b "${EV[@]}"
-
-build "dispatch-remaining-dir"
-expect_refused "dispatch-check refuses a first turn's remaining path that is not a regular file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
-
-build rebind-chain 04a
-expect_ok "a two-step rebind chain passes audit" audit --file ledger.jsonl "${EV[@]}"
-with_calls expect_out "dispatch-check follows a two-step rebind chain to its first turn's remaining file" "dispatch-check turn=04c" 04c "${EV[@]}"
-
-build rebind-chain 04b 04c
-with_calls expect_refused "dispatch-check refuses a two-step rebind chain whose first turn has no remaining file" "04a-remaining.md (the remaining-steps file of 04c's first turn 04a) is not a regular file in the run directory" 04c "${EV[@]}"
-
 build decision-remaining
 with_calls expect_refused "dispatch-check refuses a first-appearance decision turn without its remaining file" "02a-remaining.md is not a regular file in the run directory" 02a "${EV[@]}"
 
 build decision-remaining 02a
 with_calls expect_out "dispatch-check accepts a first-appearance decision turn with its remaining file" "dispatch-check turn=02a" 02a "${EV[@]}"
 
-build "dispatch-stale-old-key"
-with_calls expect_refused "dispatch-check refuses the stale key" "is superseded by amend-1" 04a "${EV[@]}"
-
 build "dispatch-stale-no-amendment"
-with_calls expect_refused "dispatch-check refuses a stale key with no amendment yet" "stale-plan; replan and approval required" 04a "${EV[@]}"
+with_calls expect_refused "dispatch-check refuses a stale key" "stale-plan; replan and approval required" 04a "${EV[@]}"
 
 build "dispatch-blocked"
 with_calls expect_refused "dispatch-check refuses a blocked turn" "is blocked; no re-dispatch" 03 "${EV[@]}"
@@ -2433,15 +2172,6 @@ duplicate-key|duplicate agent key at line 4: agx
 CASES
 build agent-superseded
 expect_ok "a superseded turn that names a not-found agent does not fail the audit" audit --file ledger.jsonl "${EV[@]}"
-
-for variant in kept kept-default; do
-  build rebind-agent "$variant"
-  expect_ok "rebind-agent $variant: a rebind that keeps the agent and scope passes the audit" audit --file ledger.jsonl "${EV[@]}"
-done
-for variant in changed dropped scope-changed; do
-  build rebind-agent "$variant"
-  expect_violation "rebind-agent $variant: a rebind that changes the agent or scope is rejected" "rebind keeps the agent and agent scope" audit --file ledger.jsonl "${EV[@]}"
-done
 
 for variant in plain inherited inherited-scope debug-default; do
   build inserted-agents "$variant"
@@ -2617,22 +2347,6 @@ script="$mutant_dir/delegation_plan.js"
 expect_ok "control: a dispatch-check without the agent comparison passes a Pi call naming another agent than the legacy plan's" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-other-agent.json "${EV[@]}"
 script=$real_script
 
-build rebind-agent changed
-cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
-(cd "$tmp" && node -e '
-  const fs = require("fs");
-  const file = process.argv[1];
-  const source = fs.readFileSync(file, "utf8");
-  const original = "this.check((entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)";
-  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
-  fs.writeFileSync(file, source.replace(original, "this.check(true || (entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)"));
-' "$mutant_dir/delegation_plan.js")
-script="$mutant_dir/delegation_plan.js"
-expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the agent" audit --file ledger.jsonl "${EV[@]}"
-build rebind-agent scope-changed
-expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the scope" audit --file ledger.jsonl "${EV[@]}"
-script=$real_script
-
 build "v1-ledger"
 expect_refused "v1 ledger is refused" "not a mo-delegation-v2 ledger" validate --file ledger.jsonl "${EV[@]}"
 
@@ -2644,22 +2358,6 @@ expect_violation "unlisted turn key is rejected" "unlisted key: model" validate 
 
 build "missing-key"
 expect_violation "missing required key is rejected" "missing key: effort_source" validate --file ledger.jsonl "${EV[@]}"
-
-build "rebind-kind"
-expect_violation "rebind kind change is rejected" "rebind keeps kind" audit --file ledger.jsonl "${EV[@]}"
-
-build "rebind-budget"
-expect_violation "rebind budget_refs change is rejected" "rebind keeps budget_refs" audit --file ledger.jsonl "${EV[@]}"
-
-build "rebind-parent"
-expect_violation "rebind loop parent change is rejected" "rebind keeps the loop parent" audit --file ledger.jsonl "${EV[@]}"
-
-build "rebind-cycle"
-expect_violation "rebind cycle is rejected" "rebinds chain is cyclic" audit --file ledger.jsonl "${EV[@]}"
-expect_refused "dispatch-check stops at a rebind cycle on the last turn reached" "90b-remaining.md (the remaining-steps file of 90a's first turn 90b) is not a regular file in the run directory" dispatch-check --file ledger.jsonl --turn 90a --call cc.json --deadline 1800 "${EV[@]}"
-
-build "rebind-branch"
-expect_violation "branching rebinds are rejected" "branching successors rebind one target" audit --file ledger.jsonl "${EV[@]}"
 
 build "decision-rerun-human-parent"
 expect_ok "decision-rerun may name the human decision record as parent and input" validate --file ledger.jsonl "${EV[@]}"
@@ -2709,9 +2407,6 @@ expect_violation "stale-plan with a reported status is rejected" "effective-only
 build "stale-retry"
 expect_violation "attempt after stale-plan on the same key is rejected" "no attempt after stale-plan" audit --file ledger.jsonl "${EV[@]}"
 
-build "stale-successor"
-expect_violation "dynamic successor of a stale turn without an amendment is rejected" "without an amendment superseding it" audit --file ledger.jsonl "${EV[@]}"
-
 build "contradiction-ok"
 expect_violation "reported model contradiction without blocked is rejected" "turn must be blocked" audit --file ledger.jsonl "${EV[@]}"
 build "contradiction-ok" blocked
@@ -2737,49 +2432,11 @@ expect_violation "model and effort together are rejected" "exactly one of model|
 build "route-mismatch"
 expect_violation "delegation route disagreement is rejected" "delegation route agrees with dispatch_plan" audit --file ledger.jsonl "${EV[@]}"
 
-build "superseded-attempt"
-expect_violation "attempt for a superseded turn is rejected" "attempt for a superseded turn" audit --file ledger.jsonl "${EV[@]}"
-
-build "incomplete-supersedes"
-expect_violation "incomplete tail supersedes is rejected" "is not superseded" audit --file ledger.jsonl "${EV[@]}"
-
 build "todolist-parent"
 expect_violation "amendment-derived planned turn with a parent is rejected" "planned turn has null parent" audit --file ledger.jsonl "${EV[@]}"
 
 build "decision-amend-actual-shape"
 expect_violation "string replacement and numeric item records are rejected" "FAILED 4 violation(s)" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-stands"
-expect_ok "an amendment parented by a decision turn whose option stood validates" validate --file ledger.jsonl "${EV[@]}"
-expect_ok "audit accepts an amendment parented by a decision turn whose option stood" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-rerun"
-expect_ok "an amendment parented by a decision turn after a decision-rerun validates" validate --file ledger.jsonl "${EV[@]}"
-expect_ok "audit accepts an amendment parented by a decision turn after a decision-rerun" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-parent-missing"
-expect_violation "an amendment whose parent names no record is rejected" "parent unresolved: 02z" validate --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-human-parent"
-expect_ok "audit accepts an amendment parented by a human decision record under a bound user-plan approval" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-replaced"
-expect_violation "a tail plan approved by the replaced plan's own approval is rejected" "is also the approval of plan r0" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-reused-bound"
-expect_violation "a tail approval that another plan already uses is rejected even when its event_ref is bound" "is also the approval of plan r0" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-no-sha"
-expect_violation "a tail approval whose event_ref omits the source_sha256 is rejected" "does not name the amendment source_sha256" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-no-parent"
-expect_violation "a tail approval whose event_ref omits the parent key is rejected" "does not name the amendment parent" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-other-root"
-expect_violation "a derived tail approval not rooted at the replaced plan's approval is rejected" "decision-turn parent needs" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-human-derived"
-expect_violation "a derived tail approval under a human decision parent is rejected" "human decision parent needs a user-plan approval" audit --file ledger.jsonl "${EV[@]}"
 
 build "dispatch-model"
 expect_violation "a Claude Code call model on a turn with no approved model is rejected" "dispatch model differs from the approved resolution (opus vs null)" dispatch-check --file ledger.jsonl --turn 03 --call cc.json --deadline 1800 "${EV[@]}"
@@ -2830,9 +2487,6 @@ build "legacy-run"
 expect_ok "a run recorded with permission records and old route states is read" audit --file ledger.jsonl "${EV[@]}"
 expect_ok "a recorded old-vocabulary run still validates" validate --file ledger.jsonl "${EV[@]}"
 expect_ok "dispatch-check skips route-policy records in the old state vocabulary" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
-
-build "dispatch-superseded"
-with_calls expect_refused "dispatch-check refuses a superseded key" "is superseded by amend-1" 03 "${EV[@]}"
 
 build deadlines ok
 expect_ok "a ledger recording a deadline on every turn and delegation validates" validate --file ledger.jsonl "${EV[@]}"
@@ -2950,7 +2604,7 @@ expect_ok "v2 ledger inside an .md index validates" validate --file index.md "${
 
 build step-sources match
 expect_ok "audit accepts integer steps that name the source item of each planned turn" audit --file ledger.jsonl "${EV[@]}"
-with_calls expect_out "dispatch-check accepts a turn whose step matches its source table and amendment item" "dispatch-check turn=04" 04 "${EV[@]}"
+with_calls expect_out "dispatch-check accepts a turn whose step matches its source table" "dispatch-check turn=04" 04 "${EV[@]}"
 
 build step-sources other-item
 expect_violation "audit rejects a step that names another item" "line 19 (turn 05): step 1 does not match r1-task-sources.json (items listing 05: 2)" audit --file ledger.jsonl "${EV[@]}"
@@ -2995,7 +2649,7 @@ step-agree|dyn-origin-text|02b|an origin turn whose step is text
 CASES
 
 build step-agree match
-expect_ok "audit accepts dynamic and replacement steps that agree with their origin turns and amendment items" audit --file ledger.jsonl "${EV[@]}"
+expect_ok "audit accepts dynamic steps that agree with their origin turns" audit --file ledger.jsonl "${EV[@]}"
 with_calls expect_out "dispatch-check accepts a dynamic turn whose step equals its origin turn's" "dispatch-check turn=02b" 02b "${EV[@]}"
 
 build step-agree dyn-02a
@@ -3037,33 +2691,6 @@ all-text|turns whose steps are all text
 dyn-origin-missing|a dynamic turn whose origin turn is not in the ledger
 planned-suffix|a planned turn with a suffixed key
 CASES
-
-build step-agree repl-step
-expect_violation "audit rejects a replacement turn whose step differs from its amendment_item" "(turn 04): step 2 does not match amendment_item \"1\"" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "validate does not compare a replacement turn's step with its amendment_item" validate --file ledger.jsonl "${EV[@]}"
-expect_ok "dispatch-check of another turn ignores a replacement turn's step mismatch" dispatch-check --file ledger.jsonl --turn 05 --call pi.json "${EV[@]}"
-with_calls expect_violation "dispatch-check rejects a replacement turn whose step differs from its amendment_item" "(turn 04): step 2 does not match amendment_item \"1\"" 04 "${EV[@]}"
-
-build step-agree repl-item
-expect_violation "audit rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "validate does not compare a replacement turn's amendment_item with its step" validate --file ledger.jsonl "${EV[@]}"
-expect_violation "dispatch-check rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" dispatch-check --file ledger.jsonl --turn 04 --call cc.json --deadline 1800 "${EV[@]}"
-
-for cause in model-resolution policy user-revision; do
-  build step-agree repl-cause "$cause"
-  expect_ok "audit skips the amendment_item comparison for a $cause amendment" audit --file ledger.jsonl "${EV[@]}"
-done
-
-while IFS='|' read -r variant what; do
-  build step-agree "$variant"
-  expect_ok "audit skips the amendment_item comparison for $what" audit --file ledger.jsonl "${EV[@]}"
-done <<'CASES'
-repl-text|replacement turns whose steps are text
-repl-rebind|a replacement turn that rebinds a superseded turn
-CASES
-
-build step-agree repl-no-amendment
-expect_lacks "audit reports a missing amendment through the reference check only" "amendment_ref unresolved: amend-9" "does not match amendment_item" audit --file ledger.jsonl "${EV[@]}"
 
 clean_remaining() {
   rm -f "$tmp"/*-remaining.md "$tmp"/*-task-sources.json

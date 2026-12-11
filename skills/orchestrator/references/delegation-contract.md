@@ -467,9 +467,7 @@ only link.
   `explain`) is a source-table row with an empty `turns` list and has no turn;
   `remaining-steps` lists it as unexecuted and the plan table shows it as `not
   run`. `dispatch-check` makes the same comparisons for the turn it is about
-  to send, and for that turn only. In a ledger an earlier build wrote, an
-  integer `step` of a replacement turn of a `todolist` amendment must also
-  equal its `amendment_item`. The `step` of a dynamic turn
+  to send, and for that turn only. The `step` of a dynamic turn
   (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`)
   is the `step` of its originating turn (its key without the suffix letters),
   copied, never retyped from the todolist; `audit` compares an integer one with
@@ -665,13 +663,15 @@ the charging identity of the first-appearance turn found by walking `rebinds`
 back. A run this build writes holds none of these: no `amendment` record,
 `rebinds` and `amendment_ref` null, no `amendment_item`, one plan.
 
-Reading such a ledger, the helper still checks them (§8): `supersedes` names
-every unexecuted turn of the replaced plan and nothing else, each replacement
-turn carries its amendment, no attempt runs a superseded turn, a rebind chain
-is acyclic and unbranched and keeps what it kept, `budget_refs` are counted
-once at the first appearance, a `todolist` amendment's plan approval is fresh
-and its `event_ref` names the amendment's `parent` and `source_sha256`, and
-`dispatch-check` refuses a superseded turn. Amendment lineage and loop
+Reading such a ledger, the helper checks each record's shape (§8) and no longer
+how the amendments and rebinds relate: it does not check that `supersedes`
+names the unexecuted turns of the replaced plan, that a replacement turn
+carries its amendment, that no attempt runs a superseded turn, that a rebind
+chain is acyclic and keeps what it kept, that a `todolist` amendment's plan
+approval is fresh, or that a replacement turn's `step` equals its
+`amendment_item`, and `dispatch-check` does not refuse a superseded turn. It
+still reads `supersedes`: `remaining-steps`, `end-report` and the plan table
+leave a superseded turn out of the steps, and the agent check skips it. Amendment lineage and loop
 lineage stay separate fields there too: `parent` / `inherits` never carry an
 amendment key.
 
@@ -748,8 +748,7 @@ originates from it. It reads a `kind: close` turn an earlier build wrote as a
 turn (§5), and the amendments and rebinds of such a ledger as §7 says. `audit`
 adds the delegation/attempt conversion rules of §6, the report-contradiction
 stop, stale-plan handling, budget non-double-count and the `step` checks (a
-planned turn against the source table and, in a ledger an earlier build wrote,
-its `amendment_item`; a dynamic turn
+planned turn against the source table; a dynamic turn
 against its originating turn); `dispatch-check` runs the same `step` checks for the
 turn it is checking. `validate` and `audit` also check every `agent` record's
 values, and that each unsuperseded turn's approved agent has its record, is
@@ -781,12 +780,10 @@ inserted turn that breaks the agent rule of §2.2. For fixed runtime or
 skill thinking, it requires a resolution ref both in the plan and the saved
 call; `audit` also checks the recorded actual arguments. It refuses a turn of
 a run directory that holds `plan-change.json`, a `kind: close` turn, a turn
-sitting on a stale-plan or blocked attempt (and, in a ledger an earlier build
-wrote, a key an amendment has superseded), refuses a turn whose own `step`
+sitting on a stale-plan or blocked attempt, refuses a turn whose own `step`
 fails the `step` checks above, and
 refuses a `decision-turn` whose `<key>-remaining.md` is not in the run
-directory (in a ledger an earlier build wrote, a rebound one's is the file of
-the first turn of its `rebinds` chain). A Pi call's `contextMode` and `handoff` come together or not at all
+directory. A Pi call's `contextMode` and `handoff` come together or not at all
 (otherwise a usage error); a `handoff` is refused on any turn but a
 `decision-rerun`, and when it is not the generator's sentence naming a regular
 file in the run directory (`SKILL.md`, Child records). It refuses a route-parent turn outright: nothing dispatches it.

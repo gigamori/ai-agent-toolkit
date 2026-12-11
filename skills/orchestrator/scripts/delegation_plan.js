@@ -169,17 +169,6 @@ const AUTO_FLAG = /(^|[^\w-])--auto(?![\w-])/;
 
 const MAX_PRINTED_VIOLATIONS = 20;
 
-function canonicalJson(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    const keys = Object.keys(value).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
 function isParentTurn(turn) {
   return isObject(turn) && isObject(turn.dispatch_plan) && turn.dispatch_plan.route === PARENT_ROUTE;
 }
@@ -217,10 +206,6 @@ function plannedHostRef(turn) {
 
 function originKey(key) {
   return key.replace(/[a-z]+$/, "");
-}
-
-function sameJson(a, b) {
-  return canonicalJson(a) === canonicalJson(b);
 }
 
 function isObject(v) {
@@ -872,18 +857,6 @@ class Checker {
           }
         }
       }
-      if (entry.rebinds !== null && entry.rebinds !== undefined) {
-        const target = ledger.get(entry.rebinds);
-        if (target === null || target.record !== "turn") {
-          this.violation(where, `rebinds reference unresolved: ${entry.rebinds}`);
-        }
-      }
-      if (entry.amendment_ref !== null && entry.amendment_ref !== undefined) {
-        const amendment = ledger.get(entry.amendment_ref);
-        if (amendment === null || amendment.record !== "amendment") {
-          this.violation(where, `amendment_ref unresolved: ${entry.amendment_ref}`);
-        }
-      }
     }
     for (const { line, entry } of ledger.plans) {
       const where = `line ${line} (plan ${entry.id})`;
@@ -892,34 +865,6 @@ class Checker {
       }
       if (entry.after_turn !== null && (ledger.get(entry.after_turn) === null || ledger.get(entry.after_turn).record !== "turn")) {
         this.violation(where, `after_turn unresolved: ${entry.after_turn}`);
-      }
-    }
-    for (const { line, entry } of ledger.amendments) {
-      const where = `line ${line} (amendment ${entry.key})`;
-      if (ledger.get(entry.plan) === null || ledger.get(entry.plan).record !== "plan") {
-        this.violation(where, `plan unresolved: ${entry.plan}`);
-      }
-      if (ledger.get(entry.replaces) === null || ledger.get(entry.replaces).record !== "plan") {
-        this.violation(where, `replaces unresolved: ${entry.replaces}`);
-      }
-      if (entry.parent !== null && (ledger.get(entry.parent) === null || !["turn", "decision"].includes(ledger.get(entry.parent).record))) {
-        this.violation(where, `parent unresolved: ${entry.parent}`);
-      }
-      if (entry.after_turn !== null && (ledger.get(entry.after_turn) === null || ledger.get(entry.after_turn).record !== "turn")) {
-        this.violation(where, `after_turn unresolved: ${entry.after_turn}`);
-      }
-      for (const key of entry.supersedes || []) {
-        const target = ledger.get(key);
-        if (target === null || target.record !== "turn") this.violation(where, `supersedes unresolved: ${key}`);
-      }
-      for (const replacement of entry.replacements || []) {
-        if (!isObject(replacement)) continue;
-        const turn = ledger.get(replacement.key);
-        if (turn === null || turn.record !== "turn") {
-          this.violation(where, `replacement key has no turn record: ${replacement.key}`);
-        } else if (turn.amendment_ref !== entry.key || turn.amendment_item !== replacement.amendment_item) {
-          this.violation(where, `replacement turn does not carry this amendment_ref/amendment_item: ${replacement.key}`);
-        }
       }
     }
     for (const { line, entry } of ledger.delegations) {
@@ -983,59 +928,7 @@ class Checker {
           this.violation(where, `turn ${origin.key} is a route-parent step, which takes no inserted turn`);
         }
       }
-      if (entry.rebinds !== null && entry.rebinds !== undefined) {
-        if (entry.amendment_ref === null || entry.amendment_ref === undefined) {
-          this.violation(where, "a rebind goes through an amendment (amendment_ref required)");
-        }
-        const target = ledger.get(entry.rebinds);
-        if (target !== null && target.record === "turn") {
-          const old = target;
-          this.check(kind === old.kind, where, `rebind keeps kind (${old.kind} -> ${kind})`);
-          this.check(entry.mode === old.mode, where, "rebind keeps mode");
-          this.check(entry.role === old.role, where, "rebind keeps role");
-          this.check(entry.step === old.step, where, "rebind keeps the step's own work text");
-          this.check(sameJson(entry.budget_refs, old.budget_refs), where, "rebind keeps budget_refs from the origin turn");
-          this.check((entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)
-            && (entry.dispatch_plan?.agent_scope ?? null) === (old.dispatch_plan?.agent_scope ?? null), where, "rebind keeps the agent and agent scope");
-          this.check(entry.plan !== old.plan, where, "a rebind's turn belongs to the new plan");
-          this.check(entry.parent === this.mappedParent(old, entry), where, "rebind keeps the loop parent (mapped within the replacement tail)");
-        }
-      }
     }
-    const rebindTargets = new Map();
-    for (const { line, entry } of ledger.turns) {
-      if (entry.rebinds === null || entry.rebinds === undefined) continue;
-      if (rebindTargets.has(entry.rebinds)) {
-        this.violation(`line ${line} (turn ${entry.key})`, `branching successors rebind one target: ${entry.rebinds} already rebound at line ${rebindTargets.get(entry.rebinds)}`);
-      }
-      rebindTargets.set(entry.rebinds, line);
-    }
-    for (const { line, entry } of ledger.turns) {
-      const seen = new Set();
-      let cursor = entry;
-      while (cursor !== null && cursor.rebinds !== null && cursor.rebinds !== undefined) {
-        if (seen.has(cursor.key)) {
-          this.violation(`line ${line} (turn ${entry.key})`, `rebinds chain is cyclic at ${cursor.key}`);
-          break;
-        }
-        seen.add(cursor.key);
-        const next = ledger.get(cursor.rebinds);
-        if (next === null || next.record !== "turn") break;
-        cursor = next;
-      }
-    }
-  }
-
-  mappedParent(oldTurn, newTurn) {
-    const amendment = newTurn.amendment_ref ? this.ledger.get(newTurn.amendment_ref) : null;
-    if (!amendment || amendment.record !== "amendment") return oldTurn.parent;
-    const supersedes = amendment.supersedes || [];
-    const replacements = amendment.replacements || [];
-    const index = supersedes.indexOf(oldTurn.parent);
-    if (oldTurn.parent !== null && index >= 0 && isObject(replacements[index])) {
-      return replacements[index].key;
-    }
-    return oldTurn.parent;
   }
 
   budgets() {
@@ -1227,7 +1120,6 @@ class Checker {
       }
       const later = lastAttemptOfTurn.get(entry.turn);
       this.check(later === entry, where, `no attempt after stale-plan on the same key (${entry.turn})`);
-      this.staleLineage(entry.turn, line, where);
     }
     for (const { line, entry } of ledger.delegations) {
       if (entry.owner_kind !== "turn") continue;
@@ -1267,99 +1159,10 @@ class Checker {
       }
     }
     for (const { line, entry } of ledger.turns) {
-      if (entry.rebinds === turnKey) {
-        this.violation(where, `${why}: ${entry.key} rebinds the started turn ${turnKey}`);
-      }
       const touches = entry.parent === turnKey || entry.inherits === turnKey || (Array.isArray(entry.inputs) && entry.inputs.includes(turnKey));
       if (touches && DYNAMIC_KINDS.includes(entry.kind)) {
         const covered = ledger.amendments.some(({ entry: amendment }) => amendment.supersedes.includes(turnKey));
         this.check(covered, where, `${why}: dynamic successor ${entry.key} of ${turnKey} needs an amendment superseding it`);
-      }
-    }
-  }
-
-  staleLineage(turnKey, staleLine, where) {
-    const ledger = this.ledger;
-    const coveredBy = ledger.amendments.filter(({ entry }) => entry.supersedes.includes(turnKey));
-    if (coveredBy.length > 0) return;
-    for (const { line, entry } of ledger.turns) {
-      if (line <= staleLine) continue;
-      const touches = entry.parent === turnKey || entry.inherits === turnKey || (Array.isArray(entry.inputs) && entry.inputs.includes(turnKey));
-      if (touches && DYNAMIC_KINDS.includes(entry.kind)) {
-        this.violation(where, `stale-plan ${turnKey}: dynamic successor ${entry.key} at line ${line} without an amendment superseding it`);
-      }
-    }
-  }
-
-  amendments() {
-    const ledger = this.ledger;
-    const supersededEarlier = new Set();
-    const STARTED = ["ok", "failed", "needs-human", "needs-decision"];
-    const isExecuted = (turnKey) => ledger.attempts.some(({ entry }) => entry.turn === turnKey && STARTED.includes(entry.effective_status));
-    for (const { line, entry } of ledger.amendments) {
-      const where = `line ${line} (amendment ${entry.key})`;
-      const oldPlan = entry.replaces;
-      const unexecuted = new Set();
-      for (const { line: turnLine, entry: turn } of ledger.turns) {
-        if (turn.plan !== oldPlan || turnLine >= line) continue;
-        if (supersededEarlier.has(turn.key)) continue;
-        if (!isExecuted(turn.key)) unexecuted.add(turn.key);
-      }
-      const supersedes = new Set(entry.supersedes || []);
-      for (const key of supersedes) {
-        if (!unexecuted.has(key)) {
-          this.violation(where, `supersedes names a key that is not an unexecuted turn of ${oldPlan}: ${key}`);
-        }
-      }
-      for (const key of unexecuted) {
-        if (!supersedes.has(key)) {
-          this.violation(where, `incomplete tail: unexecuted turn ${key} of ${oldPlan} is not superseded`);
-        }
-      }
-      for (const key of supersedes) supersededEarlier.add(key);
-      for (const { line: attemptLine, entry: attempt } of ledger.attempts) {
-        if (attemptLine > line && supersedes.has(attempt.turn)) {
-          this.violation(`line ${attemptLine} (attempt ${attempt.turn}-${attempt.attempt})`, `attempt for a superseded turn (${attempt.turn})`);
-        }
-      }
-      const replacementKeys = new Set();
-      for (const replacement of entry.replacements || []) {
-        if (!isObject(replacement)) continue;
-        if (replacementKeys.has(replacement.key)) {
-          this.violation(where, `duplicate replacement key: ${replacement.key}`);
-        }
-        replacementKeys.add(replacement.key);
-        const turn = ledger.get(replacement.key);
-        if (turn && turn.record === "turn" && turn.plan !== entry.plan) {
-          this.violation(where, `replacement ${replacement.key} belongs to plan ${turn.plan}, not ${entry.plan}`);
-        }
-      }
-    }
-  }
-
-  amendmentApprovals() {
-    const evidence = this.evidence;
-    if (!evidence.approvals) return;
-    const ledger = this.ledger;
-    for (const { line, entry } of ledger.amendments) {
-      if (entry.cause !== "todolist" || entry.parent === null) continue;
-      const where = `line ${line} (amendment ${entry.key})`;
-      const plan = ledger.get(entry.plan);
-      const parent = ledger.get(entry.parent);
-      if (plan === null || plan.record !== "plan" || parent === null) continue;
-      const approval = evidence.approvals.byKey.get(plan.approval_ref);
-      if (approval === undefined || approval.record !== "approval") continue;
-      const other = ledger.plans.find(({ entry: candidate }) => candidate !== plan && candidate.approval_ref === plan.approval_ref);
-      this.check(other === undefined, where, `tail approval ${approval.key} is also the approval of plan ${other ? other.entry.id : "(none)"}`);
-      const tokens = typeof approval.event_ref === "string" ? approval.event_ref.split(/[^\w-]+/) : [];
-      this.check(tokens.includes(entry.parent), where, `tail approval ${approval.key} event_ref does not name the amendment parent ${entry.parent}`);
-      this.check(tokens.includes(entry.source_sha256), where, `tail approval ${approval.key} event_ref does not name the amendment source_sha256`);
-      if (parent.record === "decision") {
-        this.check(approval.kind === "user-plan", where, `a human decision parent needs a user-plan approval (got ${approval.kind})`);
-      } else if (parent.record === "turn") {
-        const replaced = ledger.get(entry.replaces);
-        const rooted = approval.kind === "derived" && replaced !== null && replaced.record === "plan" && approval.parent_approval_ref === replaced.approval_ref;
-        this.check(rooted || approval.kind === "user-plan", where, `a decision-turn parent needs a derived approval of the replaced plan's approval or a user-plan approval (got ${approval.kind}, parent_approval_ref ${approval.parent_approval_ref})`);
       }
     }
   }
@@ -1403,22 +1206,6 @@ class Checker {
       if (origin === null || origin.record !== "turn" || !Number.isInteger(origin.step)) continue;
       this.check(entry.step === origin.step, `line ${line} (turn ${entry.key})`,
         `step ${entry.step} does not match origin turn ${origin.key} (step ${origin.step})`);
-    }
-  }
-
-  // A todolist-replacement turn's integer step is the item it carries as
-  // amendment_item. A rebind, an amendment of another cause or one the ledger
-  // lacks, and a non-integer step are skipped.
-  replacementSteps(only) {
-    for (const { line, entry } of this.ledger.turns) {
-      if (only !== undefined && entry.key !== only) continue;
-      if (entry.kind !== "planned" || !Number.isInteger(entry.step)) continue;
-      if (entry.rebinds !== null && entry.rebinds !== undefined) continue;
-      if (entry.amendment_ref === null || entry.amendment_ref === undefined) continue;
-      const amendment = this.ledger.get(entry.amendment_ref);
-      if (amendment === null || amendment.record !== "amendment" || amendment.cause !== "todolist") continue;
-      this.check(String(entry.step) === entry.amendment_item, `line ${line} (turn ${entry.key})`,
-        `step ${entry.step} does not match amendment_item ${JSON.stringify(entry.amendment_item)}`);
     }
   }
 
@@ -1472,11 +1259,8 @@ class Checker {
   runAudit() {
     this.run();
     this.conversion();
-    this.amendments();
-    this.amendmentApprovals();
     this.stepSources();
     this.dynamicSteps();
-    this.replacementSteps();
   }
 }
 
@@ -1571,13 +1355,6 @@ function opDispatchCheck(args) {
   const run = path.dirname(util.absolutePath(file));
   if (fs.existsSync(path.join(run, PLAN_CHANGE))) throw new Refusal(`${where}: ${PLAN_CHANGE} marks a plan change in this run: none of its turns is dispatched, and the next plan runs in a new run directory`);
   const turnEntry = turn;
-  const superseding = checker.ledger.amendments.find(({ entry }) => (entry.supersedes || []).includes(turnKey));
-  if (superseding) {
-    const amendment = superseding.entry;
-    const index = (amendment.supersedes || []).indexOf(turnKey);
-    const replacement = isObject(amendment.replacements[index]) ? amendment.replacements[index].key : "(none)";
-    throw new Refusal(`${where}: ${turnKey} is superseded by ${amendment.key} (replacement ${replacement}); dispatch the successor instead`);
-  }
   const latest = checker.ledger.attempts.filter(({ entry }) => entry.turn === turnKey);
   if (latest.length > 0) {
     const last = latest[latest.length - 1].entry;
@@ -1589,16 +1366,7 @@ function opDispatchCheck(args) {
     }
   }
   if (turnEntry.kind === "decision-turn") {
-    let first = turnKey;
-    const seen = new Set([turnKey]);
-    for (let cursor = turnEntry; cursor.rebinds !== null && cursor.rebinds !== undefined;) {
-      const previous = ledger.get(cursor.rebinds);
-      if (previous === null || previous.record !== "turn" || seen.has(cursor.rebinds)) break;
-      seen.add(cursor.rebinds);
-      first = cursor.rebinds;
-      cursor = previous;
-    }
-    const remaining = `${first}-remaining.md`;
+    const remaining = `${turnKey}-remaining.md`;
     let regular = false;
     try {
       regular = fs.lstatSync(path.join(path.dirname(util.absolutePath(file)), remaining)).isFile();
@@ -1606,9 +1374,7 @@ function opDispatchCheck(args) {
       regular = false;
     }
     if (!regular) {
-      throw new Refusal(first === turnKey
-        ? `${where}: ${remaining} is not a regular file in the run directory; run remaining-steps for ${turnKey} first`
-        : `${where}: ${remaining} (the remaining-steps file of ${turnKey}'s first turn ${first}) is not a regular file in the run directory`);
+      throw new Refusal(`${where}: ${remaining} is not a regular file in the run directory; run remaining-steps for ${turnKey} first`);
     }
   }
   const plan = turnEntry.dispatch_plan || {};
@@ -1687,7 +1453,6 @@ function opDispatchCheck(args) {
   }
   checker.stepSources(turnKey);
   checker.dynamicSteps(turnKey);
-  checker.replacementSteps(turnKey);
   if (ledger.delegations.length === 0) sameTodolistCheck(checker, ledger, evidence, util.absolutePath(file));
   if (ledger.delegations.length === 0 && /\.md$/i.test(file)) {
     const continues = proseValues(proseLines(fs.readFileSync(util.absolutePath(file), "utf8")), "continues")[0];
