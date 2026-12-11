@@ -439,7 +439,7 @@ that can fail at runtime. Indicators:
 
 Read `create-skill-context.md` when the skill being created involves a workflow that can be
 decomposed into multiple subtasks delegated to SubAgents. Indicators:
-- The workflow has 2+ distinct task types that can run independently
+- The workflow has 2+ distinct task types, each with its own deliverable or knowledge that hardly overlaps with the others'
 - Sequential execution in a single thread would exhaust the context window
 - The user mentions parallel execution, delegation, or multi-agent orchestration
 

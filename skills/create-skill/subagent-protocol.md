@@ -54,7 +54,7 @@ Discovery (main thread)
 Execution (per routing decision)
 ├── [single subtask] Delegate directly to one SubAgent
 └── [multiple subtasks]
-    ├── Independent SubAgents x N (parallel, max 4)
+    ├── SubAgents x N (parallel where they touch nothing in common, max 4)
     └── Merge intermediate results (main thread or Integration SubAgent)
 
 Integration (main thread)
@@ -65,12 +65,14 @@ Integration (main thread)
 
 | Criterion | single | multi |
 |-----------|--------|-------|
-| independent subtasks | 1 | 2+ |
+| subtasks, each boundary with a reason (deliverable, context, parallel, deadline, user) | 1 | 2+ |
 | merge/integration step | not needed | after all subtasks complete |
+
+Subtasks are separated only for those reasons (`create-skill-context.md`, Step 2). That parts are independent is not one.
 
 ## SubAgent Launch Spec
 
 - Use the subagent delegation tool (e.g. Task/Agent tool), general-purpose subagent type
 - No model override (inherits parent model)
-- Independent subtasks: run in parallel (max 4)
+- Subtasks that touch nothing in common, when running them side by side pays: run in parallel (max 4); the others run in order
 - Integration/final task: single invocation after all subtasks complete
