@@ -30,6 +30,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import log_region  # noqa: E402
+
 try:
     sys.stdout.reconfigure(encoding="utf-8")
 except (AttributeError, OSError):
@@ -37,12 +40,9 @@ except (AttributeError, OSError):
 
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 NEXT_STEPS_SECTION_RE = re.compile(
-    r"^##\s+Next Steps\s*$([\s\S]*?)(?=^##\s+|^<!--\s*@log:begin|\Z)",
+    r"^##\s+Next Steps\s*$([\s\S]*?)(?=^##\s+|"
+    + log_region.BEGIN_LINE_PATTERN + r"|\Z)",
     re.MULTILINE,
-)
-LOG_BLOCK_RE = re.compile(
-    r"<!--\s*@log:begin\s*-->(.*?)<!--\s*@log:end\s*-->",
-    re.DOTALL,
 )
 LOG_SID_RE = re.compile(r"\[s:([0-9a-f]{6,16})\]")
 
@@ -93,10 +93,7 @@ def extract_next_steps(body: str) -> tuple[bool, list[str]]:
 
 
 def extract_last_session_id(body: str) -> str | None:
-    m = LOG_BLOCK_RE.search(body)
-    if not m:
-        return None
-    sids = LOG_SID_RE.findall(m.group(1))
+    sids = LOG_SID_RE.findall(log_region.log_text(body))
     return sids[-1] if sids else None
 
 

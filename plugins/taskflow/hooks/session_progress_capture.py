@@ -101,6 +101,7 @@ import sys
 # own directory to sys.path before importing it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from log_lock import log_lock  # noqa: E402
+import log_region  # noqa: E402
 from note_links import (  # noqa: E402
     _AUTO_COMMENT,
     NOTES_BEGIN,
@@ -228,15 +229,9 @@ _CLEANUP_SUFFIXES = ('.bind', '.touched', '.capture')
 
 # task md files live under `tasks/<status>/*.md` within a project.
 _TASK_PATH_RE = re.compile(r'(?:^|/)tasks/[^/]+/[^/]+\.md$', re.IGNORECASE)
-_LOG_BLOCK_RE = re.compile(
-    r'<!--\s*@log:begin\s*-->(.*?)<!--\s*@log:end\s*-->', re.DOTALL
-)
-_LOG_END_RE = re.compile(r'<!--\s*@log:end\s*-->')
-# Begin-marker probe for the D3 both-absent case (§4.2). Mirrors `_LOG_END_RE`'s
-# whitespace tolerance so "neither marker present" is decided on the same
-# grammar as `_LOG_BLOCK_RE` — a literal-substring probe would mis-classify a
-# whitespace-variant `<!--@log:begin-->` as absent and generate a SECOND block.
-_LOG_BEGIN_RE = re.compile(r'<!--\s*@log:begin\s*-->')
+# `@log` markers are recognised by their LINE (`log_region`): the same text quoted
+# inside prose or a log entry is not a marker, so "neither marker present" (D3,
+# §4.2) and "exactly one block" are decided on one grammar for read and write.
 # exec-binding carry: `[tasks: a.md b.md]` (space-separated basenames).
 _TASKS_RE = re.compile(r'\[tasks:\s*([^\]]+)\]')
 # D2 (§3.2): the project a `.touched` line belongs to, read from the line ITSELF
@@ -251,7 +246,8 @@ _PROJECT_RE = re.compile(r'^_projects/([^/]+)/')
 # off of) — a single-source unification is out of this landing's scope
 # (§1.12 residual).
 _NEXT_STEPS_SECTION_RE = re.compile(
-    r'^##\s+Next Steps\s*$([\s\S]*?)(?=^##\s+|^<!--\s*@log:begin|\Z)',
+    r'^##\s+Next Steps\s*$([\s\S]*?)(?=^##\s+|'
+    + log_region.BEGIN_LINE_PATTERN + r'|\Z)',
     re.MULTILINE,
 )
 
@@ -572,8 +568,7 @@ def _log_block_of(path):
             content = f.read()
     except OSError:
         return ''
-    m = _LOG_BLOCK_RE.search(content)
-    return m.group(1) if m else ''
+    return log_region.log_text(content)
 
 
 def log_block_has_sid(path, sid_tag):
@@ -625,8 +620,8 @@ def repair_log_markers(content):
     `@log` (observed damage shape: an LLM Edit appends a log line by replacing
     the `<!-- @log:end -->` / `<!-- @notes:begin -->` boundary and drops the
     markers). Returns the repaired content, or None when the damage shape is
-    ambiguous (repair only when there is exactly one `@log:begin` and no
-    `@log:end`; anything else is left untouched).
+    ambiguous (repair only when there is exactly one `@log:begin` line and no
+    `@log:end` line; anything else is left untouched).
 
     - `<!-- @log:end -->` is re-inserted before the `@notes` block (its begin
       marker, the auto-managed comment, or its end marker — whichever comes
@@ -634,9 +629,10 @@ def repair_log_markers(content):
     - `<!-- @notes:begin -->` is re-inserted before the auto-managed comment
       when it is missing while the comment and `@notes:end` survive.
     """
-    if content.count('<!-- @log:begin -->') != 1 or _LOG_END_RE.search(content):
+    begins, ends = log_region.marker_lines(content)
+    if len(begins) != 1 or ends:
         return None
-    begin_at = content.index('<!-- @log:begin -->') + len('<!-- @log:begin -->')
+    begin_at = begins[0].end()
     if (NOTES_BEGIN not in content and _AUTO_COMMENT in content
             and NOTES_END in content):
         content = content.replace(_AUTO_COMMENT, f'{NOTES_BEGIN}\n{_AUTO_COMMENT}', 1)
@@ -691,10 +687,13 @@ def _clip_note(s, cap=NOTE_CAP):
 
 def append_auto_binding(path, sid_tag, iso_ts, note='(auto) touched; summary pending'):
     """Code-append a `- <iso_ts> [s:<sid_tag>]: <note>` line immediately before the
-    `<!-- @log:end -->` marker. Append-only; never edits existing lines.
+    `<!-- @log:end -->` marker line. Append-only; never edits existing lines.
     Returns True on success.
 
-    Idempotency (§1.5): if the block already holds the text key
+    Only marker LINES count (`log_region`): the marker text quoted inside prose or
+    a log entry is neither an anchor nor evidence of a block.
+
+    Idempotency (§1.5): if a block already holds the text key
     `[s:<sid_tag>]: <note>` this is a no-op that returns True. A session may now
     bind the same task once per round, so "a `[s:sid_tag]` line exists" cannot be
     the guard; the note text separates rounds (placeholders carry an `(r{N})`
@@ -707,7 +706,8 @@ def append_auto_binding(path, sid_tag, iso_ts, note='(auto) touched; summary pen
       - NEITHER marker present (a task md that never carried an `@log` region)
         → the block is GENERATED here (capture-detection-gaps.md §4.2 / D3),
         immediately before the `@notes` block when one exists, otherwise at EOF.
-      - anything else (ambiguous residue, e.g. two `@log:begin`) → False.
+      - anything else (ambiguous residue, e.g. two `@log:begin` lines, a lone
+        `@log:end`, or two blocks) → False; nothing is written.
 
     The read-modify-write is serialized through the shared bounded advisory lock
     (`log_lock`, INV-2). Residual gap: an LLM Edit-tool append at the tool layer
@@ -718,17 +718,17 @@ def append_auto_binding(path, sid_tag, iso_ts, note='(auto) touched; summary pen
                 content = f.read()
         except OSError:
             return False
-        m_blk = _LOG_BLOCK_RE.search(content)
-        if m_blk and f'[s:{sid_tag}]: {note}' in m_blk.group(1):
+        if f'[s:{sid_tag}]: {note}' in log_region.log_text(content):
             return True  # text-key idempotency (§1.5) — already recorded
-        m = _LOG_END_RE.search(content)
-        if not m:
-            if _LOG_BEGIN_RE.search(content):
+        begins, ends = log_region.marker_lines(content)
+        region = log_region.sole_region(content)
+        if region is None:
+            if begins and not ends:
                 repaired = repair_log_markers(content)
                 if repaired is None:
                     return False
                 content = repaired
-            else:
+            elif not begins and not ends:
                 # D3 (§4.2): no `@log` region at all — generate an empty one and
                 # let the normal insert-before-`@log:end` path below fill it, so
                 # there is exactly one write site and one line-format source.
@@ -740,11 +740,13 @@ def append_auto_binding(path, sid_tag, iso_ts, note='(auto) touched; summary pen
                     head += '\n'
                 content = (head + '\n<!-- @log:begin -->\n<!-- @log:end -->\n'
                            + tail)
-            m = _LOG_END_RE.search(content)
-            if not m:
+            else:
+                return False
+            region = log_region.sole_region(content)
+            if region is None:
                 return False
         line = f'- {iso_ts} [s:{sid_tag}]: {note}\n'
-        insert_at = m.start()
+        insert_at = region.body_end
         prefix = content[:insert_at]
         if prefix and not prefix.endswith('\n'):
             line = '\n' + line

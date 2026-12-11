@@ -353,6 +353,7 @@ updated: 2026-05-14
 - 本文領域は自由編集、`<!-- @log -->` ブロックは **append-only**。
 - `## Next Steps` が非空 = pending、`1_in_progress/` で空 = 完了候補。ガイドラインがエージェントにタスクを前進させたターンの終わりに `## Next Steps` を維持するよう指示し、`/progress audit` がコードで検査する（[仕組み](#仕組み) 参照）。
 - log 行には `[s:<session-id 末尾12桁>]` タグが付き、audit の参照用 index になる。
+- `<!-- @log:begin -->` と `<!-- @log:end -->` は、その行だけで成り立つ行（字下げなし、同じ行に他の文字なし。コメント内側の空白は許容）のときだけマーカーとして扱う。文中・コードスパン・log 行に引用された同じ文字列は普通の本文なので、task は自分のマーカーについて書ける。読み取りは全ての begin/end の対を読み、hook が書き込むのは begin 行と end 行がちょうど 1 つずつのときだけ。それ以外は file に触れず、bind できない task として報告する。
 - task には、関連する `project-notes/` パスを列挙する自動管理ブロック `<!-- @notes:begin/end -->`（`@log:end` の直後に配置）が付くことがある。note↔task link 機構が書き込む（[仕組み](#仕組み) 参照）ため手編集禁止。
 
 status 遷移は `/progress start` / `/progress approve` / `/progress unstart` で行う（上記参照）。

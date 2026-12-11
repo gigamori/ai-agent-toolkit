@@ -39,6 +39,9 @@ from urllib.parse import parse_qs, urlparse
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import log_region  # noqa: E402
+
 # ── paths ──────────────────────────────────────────────────────────────────
 
 SCRIPT_DIR = Path(__file__).parent          # plugins/taskflow/scripts
@@ -154,16 +157,14 @@ def extract_h1(content: str) -> str | None:
 
 
 def extract_sessions(content: str) -> list[SessionRef]:
-    log_m = re.search(
-        r"<!-- @log:begin -->(.*?)<!-- @log:end -->", content, re.DOTALL
-    )
-    if log_m:
-        region = log_m.group(1)
+    bodies = log_region.bodies(content)
+    if bodies:
+        region = "\n".join(bodies)
     else:
         # Tolerate a missing @log:end (marker destroyed by a hand edit): fall
         # back to the span from @log:begin to the @notes block / EOF, so the
         # task's session bindings survive the damage.
-        begin_m = re.search(r"<!-- @log:begin -->", content)
+        begin_m = log_region.BEGIN_LINE_RE.search(content)
         if not begin_m:
             return []
         region = content[begin_m.end():]
@@ -345,7 +346,8 @@ def load_tasks(
                 return s[:10]
             created = _date(fm.get("created", ""))
             updated = _date(fm.get("updated", ""))
-            if "<!-- @log:begin -->" in content and "<!-- @log:end -->" not in content:
+            begin_lines, end_lines = log_region.marker_lines(content)
+            if begin_lines and not end_lines:
                 print(
                     f"[kanban] warn: unbalanced @log markers (missing @log:end): {p}",
                     file=sys.stderr,

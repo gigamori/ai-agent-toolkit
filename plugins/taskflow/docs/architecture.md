@@ -509,11 +509,13 @@ session end
         resolved, so each also refuses to re-append its own text key — that presence, being
         monotone, is what keeps the gate silent instead of re-reporting a no-op write (§1.9,
         W5).
-        A task md carrying NEITHER `<!-- @log:begin -->` NOR `<!-- @log:end -->` no longer
+        Markers are recognised as lines of their own (`hooks/log_region.py`); the same text
+        quoted inside prose or a log entry is not a marker.
+        A task md carrying NEITHER `<!-- @log:begin -->` NOR `<!-- @log:end -->` line no longer
         blocks the bind: the block is GENERATED (before the `@notes` block when one exists,
         otherwise at EOF) and the line lands inside it
         (project-notes/specs/capture-detection-gaps.md §4.2). Only ambiguous damage — e.g.
-        two `@log:begin` — is still unbindable, and it is now REPORTED once on stderr and in
+        two `@log:begin` lines, a lone `@log:end` line, or two blocks — is still unbindable, and it is now REPORTED once on stderr and in
         the block reason as `bind-skip(no-anchor)` rather than dropped silently (§4.3).
      8. gate (INV-1, no-loop): return {"decision":"block", ...} ONLY to (b) report a code
         auto-bind / applied capture entry, (c) report a NEW exec-bind skip — either

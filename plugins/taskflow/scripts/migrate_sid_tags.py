@@ -16,8 +16,9 @@ import re
 import sys
 from pathlib import Path
 
-LOG_BEGIN = "<!-- @log:begin -->"
-LOG_END = "<!-- @log:end -->"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import log_region  # noqa: E402
+
 TAG8_RE = re.compile(r"\[s:([0-9a-f]{8})\]")
 BACKUP_SUFFIX = ".bak-sidmigrate"
 
@@ -42,14 +43,8 @@ def tail12(stem: str) -> str:
     return stem.replace("-", "")[-12:]
 
 
-def log_region_span(text: str) -> tuple[int, int] | None:
-    b = text.find(LOG_BEGIN)
-    if b < 0:
-        return None
-    e = text.find(LOG_END, b)
-    if e < 0:
-        return None
-    return b, e + len(LOG_END)
+def log_region_spans(text: str) -> list[tuple[int, int]]:
+    return [(r.begin_at, r.end_at) for r in log_region.regions(text)]
 
 
 def main() -> int:
@@ -88,14 +83,14 @@ def main() -> int:
             print(f"SKIP (not utf-8): {tf} ({e})", file=sys.stderr)
             files_skipped += 1
             continue
-        span = log_region_span(text)
-        if span is None:
+        spans = log_region_spans(text)
+        if not spans:
             if TAG8_RE.search(text):
                 print(f"SKIP (no balanced @log markers, legacy tags present): {tf}",
                       file=sys.stderr)
                 files_skipped += 1
             continue
-        region = text[span[0]:span[1]]
+        region = "\n".join(text[b:e] for b, e in spans)
         tags = sorted(set(TAG8_RE.findall(region)))
         if not tags:
             continue
@@ -117,17 +112,19 @@ def main() -> int:
                 tag_outcome[tag] = ("unresolved", "no state stem by prefix or tail-8")
         if not repl:
             continue
-        new_region = region
-        for old, new in repl.items():
-            new_region = new_region.replace(old, new)
-        if new_region == region:
+        new_text = text
+        for b, e in reversed(spans):
+            new_region = new_text[b:e]
+            for old, new in repl.items():
+                new_region = new_region.replace(old, new)
+            new_text = new_text[:b] + new_region + new_text[e:]
+        if new_text == text:
             continue
         n_here = sum(region.count(old) for old in repl)
         if args.write:
             backup = tf.with_name(tf.name + BACKUP_SUFFIX)
             if not backup.exists():
                 backup.write_bytes(raw)
-            new_text = text[:span[0]] + new_region + text[span[1]:]
             tf.write_bytes(new_text.encode("utf-8"))
         files_changed += 1
         total_converted += n_here

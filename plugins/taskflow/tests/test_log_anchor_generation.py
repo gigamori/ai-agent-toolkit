@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+import log_region  # noqa: E402
 import session_progress_capture as spc  # noqa: E402
 from note_links import NOTES_BEGIN, NOTES_END  # noqa: E402
 
@@ -45,8 +46,8 @@ def make_task(d: Path, name: str, body: str) -> Path:
 
 
 def block_of(content: str) -> str | None:
-    m = spc._LOG_BLOCK_RE.search(content)
-    return m.group(1) if m else None
+    found = log_region.bodies(content)
+    return found[0] if found else None
 
 
 _HEAD = (
