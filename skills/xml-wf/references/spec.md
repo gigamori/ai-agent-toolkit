@@ -270,9 +270,7 @@ validation. Quote string variables in comparisons: `test="'{status}' == 'ok'"`
   and judged by **basic** (changeable via the `ask-model` attribute) with the
   structured output `{answer: boolean, reason: string}`. The judgment agent is
   allowed only the `Read` tool, so it can actually read file paths named in
-  the question. On the claude backend `Agent` is also withheld
-  (`--disallowedTools Agent`), so it cannot start a subagent; `Skill` is not.
-  The reason is recorded in events.jsonl
+  the question. The reason is recorded in events.jsonl
 - If a `<while>` condition is still true after `max` iterations, a warning
   event is recorded and execution **continues** (it is not a failure)
 - `<each>` provides the loop variable `{x}` and `{x_index}` (0-based). Both
