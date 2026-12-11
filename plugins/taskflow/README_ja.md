@@ -33,7 +33,7 @@ upgrade で壊れるものは無い。古い release で書かれた workspace �
 
 #### task log の session tag — 0.2.8 以前で書かれたもの
 
-`@log` の各 entry は、それを書いた session を `[s:<hex>]` で持つ。0.2.8 までは session id の先頭 8 hex で、これは衝突する。現在は dehyphenate した id の末尾 12 hex。古い entry は短い tag のまま残り、どの session を指すのか引き直せない。
+`@log` の各 entry は、それを書いた session を `[s:<hex>]` で持つ。0.2.8 までは session id の先頭 8 hex で、これは衝突する。現在は dehyphenate した id の末尾 12 hex。古い entry は短い tag のまま残り、どの session を指すのか引き直せない。kanban が entry を一覧に出すのは現行の形（offset 付きの `T` 区切り timestamp と 12 文字の tag）のときだけで、短い tag のままの entry や offset の無い timestamp の entry は、もう kanban に現れない。
 
 ```bash
 # dry run — 何を書き換えるか報告するだけで、書き込まない
@@ -345,8 +345,8 @@ updated: 2026-05-14
 - 残作業項目 2
 
 <!-- @log:begin -->
-- 2026-05-13 [s:abc123456789]: 着手
-- 2026-05-14 [s:def678901234]: phase A 完了 | next: テスト追加
+- 2026-05-13T09:15:00+09:00 [s:abc123456789]: 着手
+- 2026-05-14T14:30:00+09:00 [s:def678901234]: phase A 完了 | next: テスト追加
 <!-- @log:end -->
 ```
 

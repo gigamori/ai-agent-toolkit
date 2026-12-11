@@ -33,7 +33,7 @@ Nothing breaks on upgrade. Two one-time scripts bring a workspace written under 
 
 #### Session tags in task logs — written under 0.2.8 or earlier
 
-A `@log` entry carries the session that wrote it as `[s:<hex>]`. Up to 0.2.8 that was the session id's first 8 hex digits, which collide; it is now the last 12 of the dehyphenated id. Old entries keep their short tags, and nothing reads them back to the session they name.
+A `@log` entry carries the session that wrote it as `[s:<hex>]`. Up to 0.2.8 that was the session id's first 8 hex digits, which collide; it is now the last 12 of the dehyphenated id. Old entries keep their short tags, and nothing reads them back to the session they name. The kanban lists an entry only when it is in the current form — an offset-aware `T` timestamp and a 12-character tag — so an entry still carrying a short tag, or a timestamp without an offset, no longer appears there.
 
 ```bash
 # dry run — reports what it would rewrite, writes nothing
@@ -346,8 +346,8 @@ Body (mutable region — replace freely).
 - remaining item 2
 
 <!-- @log:begin -->
-- 2026-05-13 [s:abc123456789]: started
-- 2026-05-14 [s:def678901234]: phase A complete | next: write tests
+- 2026-05-13T09:15:00+09:00 [s:abc123456789]: started
+- 2026-05-14T14:30:00+09:00 [s:def678901234]: phase A complete | next: write tests
 <!-- @log:end -->
 ```
 
