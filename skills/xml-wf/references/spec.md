@@ -720,7 +720,7 @@ requests).
    one step's `timeout`; or the user asked for the split. None of these is a
    reason: that files or parts are independent; a point where the agent could
    stop and report (write it into the step as a condition to stop at); that
-   the request lists its parts in separate sections; a line that only says how
+   the request lists its parts in separate sections or numbered lines; a line that only says how
    another line's result is checked or when it is done (put it in that line's
    step: a step checks its own result)
 2. **Model by difficulty, canonical names only**: `basic` for mechanical

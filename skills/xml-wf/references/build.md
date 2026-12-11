@@ -56,7 +56,9 @@ boundary with the previous row is. If the role, mode, or rules differ, say
 which. If all three are the same, name one of the reasons in the first design
 principle below, with its substance: the two deliverables' names, the inputs,
 the other step and what running side by side gains, the estimated seconds
-against `timeout`, or the user's words. This column is for the human at the
+against `timeout`, or the user's words. A boundary the user's own XML already
+has is the user's split: write `user: from the XML`, not an invented quote.
+This column is for the human at the
 approval gate; it is not an XML attribute, and `lint` and `wfrun` do not read
 it.
 
@@ -80,7 +82,7 @@ Design principles (follow "Workflow design guidelines (for builders)" in spec.md
   split. None of these is a reason: that files or parts are independent; a
   point where the agent could stop and report (write it into the step as a
   condition to stop at); that the request lists its parts in separate
-  sections; a line that only says how another line's result is checked or
+  sections or numbered lines; a line that only says how another line's result is checked or
   when it is done (put it in that line's step: a step checks its own result)
 - Decide the steps first, then assign `model=`: a difference in `model` that
   you inferred is not a reason to split
