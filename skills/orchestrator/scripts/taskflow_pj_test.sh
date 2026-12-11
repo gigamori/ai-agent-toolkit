@@ -398,6 +398,76 @@ mkhead "$f" <<EOF
 EOF
 expect_ok "next-steps: a log region without an end marker runs to the end of the file" "$(want_simple rg4 "$f" 2026-11-10T10:00:00+09:00)" --ws "$r4" --next-steps "$sid" rg4
 
+newpj "$r4" q1
+f=$(task_at "$r4" q1 1_in_progress 2026-11-10_quoted-end.md)
+mklinked "$f" "- 2026-11-10T10:00:00+09:00 [s:$sid]: said <!-- @log:end --> inline" "- 2026-11-10T11:00:00+09:00 [s:$sid]: later entry"
+expect_ok "next-steps: an end marker quoted inside a log entry does not close the region, so a later entry still links" "$(want_simple q1 "$f" 2026-11-10T11:00:00+09:00)" --ws "$r4" --next-steps "$sid" q1
+
+newpj "$r4" q2
+f=$(task_at "$r4" q2 1_in_progress 2026-11-10_quoted-begin.md)
+mkfile "$f" <<EOF
+---
+priority: HIGH
+created: 2026-11-01
+updated: 2026-11-01
+---
+
+# Quoted begin
+
+## Next Steps
+
+- do it
+
+## Context
+
+The region opens at <!-- @log:begin --> in this sentence.
+- 2026-11-10T10:00:00+09:00 [s:$sid]: a tagged line in the body
+
+  <!-- @log:begin -->
+- 2026-11-10T10:30:00+09:00 [s:$sid]: after an indented marker
+
+<!-- @log:begin -->
+- 2026-11-10T09:00:00+09:00 [s:$other_sid]: another session
+<!-- @log:end -->
+EOF
+expect_refused "next-steps: a begin marker quoted in a sentence or indented is not a marker, so tagged lines before the real block do not link" "taskflow_pj: no-linked-task q2" --ws "$r4" --next-steps "$sid" q2
+
+newpj "$r4" q3
+f=$(task_at "$r4" q3 1_in_progress 2026-11-10_two-blocks.md)
+mkhead "$f" <<EOF
+<!-- @log:begin -->
+- 2026-11-10T09:00:00+09:00 [s:$other_sid]: another session
+<!-- @log:end -->
+
+<!-- @log:begin -->
+- 2026-11-10T10:00:00+09:00 [s:$sid]: second block
+<!-- @log:end -->
+EOF
+expect_ok "next-steps: with two begin..end pairs every pair is read, so an entry in the second one links" "$(want_simple q3 "$f" 2026-11-10T10:00:00+09:00)" --ws "$r4" --next-steps "$sid" q3
+
+newpj "$r4" q4
+f=$(task_at "$r4" q4 1_in_progress 2026-11-10_quoted-in-steps.md)
+mkfile "$f" <<EOF
+---
+priority: HIGH
+created: 2026-11-01
+updated: 2026-11-01
+---
+
+# Quoted in steps
+
+## Next Steps
+
+- do it
+<!-- @log:begin --> is the begin marker
+- then this
+
+<!-- @log:begin -->
+- 2026-11-10T10:00:00+09:00 [s:$sid]: linked
+<!-- @log:end -->
+EOF
+expect_ok "next-steps: a line that only starts with the begin marker text does not end the Next Steps section" "$(want_next q4 "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- do it\n<!-- @log:begin --> is the begin marker\n- then this\n\n')" '["do it\n<!-- @log:begin --> is the begin marker","then this"]' '[]')" --ws "$r4" --next-steps "$sid" q4
+
 r5="$base/r5"
 mkroot "$r5"
 newpj "$r5" pr

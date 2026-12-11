@@ -24,10 +24,12 @@
 // task files and linked-task-not-in-progress names the task and its folder,
 // each on an indented line.
 //
-// The @log region is the first <!-- @log:begin --> ... <!-- @log:end --> block;
-// without an end marker it runs from the first begin marker to the first notes
-// marker or EOF (plugins/taskflow/scripts/generate_kanban.py extract_sessions).
-// The section is the first match of NEXT_STEPS_SECTION_RE in
+// A @log marker is a line holding only <!-- @log:begin --> or <!-- @log:end -->
+// (plugins/taskflow/hooks/log_region.py); the same text quoted inside a sentence
+// or a log entry is not one. The @log region is every begin..end pair, read as
+// one text in file order; with no pair it runs from the first begin line to the
+// first notes marker or EOF (plugins/taskflow/scripts/generate_kanban.py
+// extract_sessions). The section is the first match of NEXT_STEPS_SECTION_RE in
 // plugins/taskflow/scripts/audit_progress.py, on text with newlines made LF; its
 // capture group is hashed. Each item is its first line without the list marker
 // plus its continuation lines, joined with LF, trailing blank lines removed.
@@ -49,9 +51,9 @@ const SID_RE = /^[0-9a-f]{12}$/;
 const STATES = ["0_todo", "1_in_progress", "2_done"];
 const ACTIVE_STATE = "1_in_progress";
 const TIMED_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/;
-const NEXT_STEPS_RE = /^##\s+Next Steps\s*$([\s\S]*?)(?=^##\s+|^<!--\s*@log:begin|(?![\s\S]))/m;
-const LOG_BLOCK_RE = /<!--\s*@log:begin\s*-->([\s\S]*?)<!--\s*@log:end\s*-->/;
-const LOG_BEGIN_RE = /<!--\s*@log:begin\s*-->/;
+const BEGIN_LINE_SOURCE = "^<!--\\s*@log:begin\\s*-->[ \\t\\r]*$";
+const END_LINE_SOURCE = "^<!--\\s*@log:end\\s*-->[ \\t\\r]*$";
+const NEXT_STEPS_RE = new RegExp(`^##\\s+Next Steps\\s*$([\\s\\S]*?)(?=^##\\s+|${BEGIN_LINE_SOURCE}|(?![\\s\\S]))`, "m");
 const LOG_STOP_RE = /<!-- @notes:begin -->|<!-- auto-managed by taskflow note-link[^>]*-->|<!-- @notes:end -->/;
 const ITEM_RE = /^(?:[-*+]|\d+[.)]) /;
 
@@ -101,10 +103,32 @@ function readText(p) {
   return fs.readFileSync(p, "utf8").replace(/\r\n?/g, "\n");
 }
 
+function logBodies(text) {
+  const tokens = [];
+  for (const m of text.matchAll(new RegExp(BEGIN_LINE_SOURCE, "gm"))) {
+    tokens.push({ at: m.index, end: m.index + m[0].length, isBegin: true });
+  }
+  for (const m of text.matchAll(new RegExp(END_LINE_SOURCE, "gm"))) {
+    tokens.push({ at: m.index, end: m.index + m[0].length, isBegin: false });
+  }
+  tokens.sort((a, b) => a.at - b.at);
+  const bodies = [];
+  let opened = null;
+  for (const t of tokens) {
+    if (t.isBegin) {
+      if (opened === null) opened = t;
+    } else if (opened !== null) {
+      bodies.push(text.slice(opened.end, t.at));
+      opened = null;
+    }
+  }
+  return bodies;
+}
+
 function logRegion(text) {
-  const block = LOG_BLOCK_RE.exec(text);
-  if (block) return block[1];
-  const begin = LOG_BEGIN_RE.exec(text);
+  const bodies = logBodies(text);
+  if (bodies.length > 0) return bodies.join("\n");
+  const begin = new RegExp(BEGIN_LINE_SOURCE, "m").exec(text);
   if (!begin) return "";
   const region = text.slice(begin.index + begin[0].length);
   const stop = LOG_STOP_RE.exec(region);
