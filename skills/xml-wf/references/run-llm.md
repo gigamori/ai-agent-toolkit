@@ -113,12 +113,14 @@ ok/error, and true/false**. All content flows through wfrun and files:
       each line that failed, and STOP. Never replace the request with another
       one:
 
-      > run-llm cannot run here: `<the models line>` is <state> ("<reason>"). See `<field>` in `child-session/config.json` and "Pi setup" in `docs/skills/xml-wf/README.md`, or run this workflow with `--run-pi` or `--run-cc`.
+      > run-llm cannot run here: `<the models line>` is <state> ("<reason>"). See `<field>` in `<file>` and "Pi setup" in `docs/skills/xml-wf/README.md`, or run this workflow with `--run-pi` or `--run-cc`.
 
       `<state>` and `<reason>` are the result's; for a line with no call,
       `<state>` is `settings[<tier>].state` and `<reason>` is that entry's
       reason if it has one, otherwise `none`. `<field>` is `explicitModels` for
-      a `model` request, `profiles` otherwise
+      a `model` request, `profiles` otherwise; `<file>` is
+      `subagent/config.json` for `explicitModels` and `child-session/config.json`
+      for `profiles`
 5. **Fix `<ws>` before anything changes directory.** `<ws>` is the absolute
    path of the directory you were started in, even when that is a worktree —
    never one created later for this run. Every `<ws>` below means that path,

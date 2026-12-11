@@ -148,7 +148,7 @@ writer が advisory write lock（`hooks/log_lock.py`）の取得を諦めるま�
 }
 ```
 
-いずれも呼び出しごとに読み直される。Pi の taskflow 拡張も同じ 2 つの変数名を読むため、両者で同一の値を設定すること（異なる値では、2 つのハーネスが別々のスケジュールで待機・期限切れする）。
+いずれも呼び出しごとに読み直される。Pi の taskflow 拡張も同じ 2 つの変数名を読むため、両者で同一の値を設定すること（異なる値では、2 つのハーネスが別々のスケジュールで待機・期限切れする）。Pi では、global の `<agent dir>/extensions/taskflow/config.json` の `lockTimeout`・`lockStale` でも設定できる。どちらもユーザ専用のキーなので、workspace の `.pi/extensions/taskflow/config.json` に書いても無視され、警告が出る。このファイルに有効な値があれば環境変数より優先し、値が無いキーはこれまでどおりプロセスの環境変数を読む。
 
 ### `TASKFLOW_QMD_BIN`
 
@@ -184,7 +184,7 @@ qmd の `bin/qmd` スクリプトのパス。未設定（既定）なら `PATH` 
 
 ### `TASKFLOW_QMD_TIMEOUT`
 
-毎ターンの project-notes push が 1 回の qmd query に許す秒数。既定 `6`。query は `project-notes/.qmd/` index を持つ project の毎ターン、prompt 注入経路で同期に走る — 参照 machine（GPU embedding、79〜210 note）で 2.7〜2.9 秒の実測で、これは明示的に受容したコスト。予算は cold / busy な machine を有界にするためのもので、通常経路の調整ではない。超過したターンは lexical rank へ fallback し、起きたターンのたびに告知する。数値でない・正でない値は既定に戻る。Pi の taskflow 拡張も同じ名前を読むため両側で同一に設定すること。ただし経路は同じではない — Pi の設定には `env` ブロックが無く、拡張はプロセス環境からのみ値を取る。両側に効かせるには OS レベルのユーザ環境変数を使うことになり、既に動いているプロセスは起動時の値を持ち続ける。
+毎ターンの project-notes push が 1 回の qmd query に許す秒数。既定 `6`。query は `project-notes/.qmd/` index を持つ project の毎ターン、prompt 注入経路で同期に走る — 参照 machine（GPU embedding、79〜210 note）で 2.7〜2.9 秒の実測で、これは明示的に受容したコスト。予算は cold / busy な machine を有界にするためのもので、通常経路の調整ではない。超過したターンは lexical rank へ fallback し、起きたターンのたびに告知する。数値でない・正でない値は既定に戻る。Pi の taskflow 拡張も同じ名前を読むため両側で同一に設定すること。ただし経路は同じではない — Pi は Claude Code の `settings.json` の `env` ブロックを読まない。Pi は `config.json`（global の `<agent dir>/extensions/taskflow/config.json`、または信頼済み workspace の `<cwd>/.pi/extensions/taskflow/config.json`）の `qmdTimeout` から値を取り、そこに有効な値があれば環境変数より優先する。どの `config.json` にも値が無いときだけ、拡張はプロセスの環境変数を読む。両側に同じ値を効かせるには、OS レベルのユーザ環境変数を設定して `qmdTimeout` をどの `config.json` にも書かないか、Claude Code の `env` ブロックに設定して同じ数値を Pi の `config.json` の `qmdTimeout` にも書く。既に動いているプロセスは起動時の値を持ち続ける（Pi は次の `/reload` か `/new` で `config.json` を読み直す）。
 
 ```json
 {

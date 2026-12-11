@@ -108,14 +108,13 @@ SRC=<built pi-extensions checkout>
 X=<agent dir>/extensions
 D="$X/subagent"
 C="$D/node_modules/@gigamori/pi-child-session-core"
-rm -rf "$D"
+rm -rf "$D/dist" "$D/node_modules" "$D/package.json"
 mkdir -p "$C"
 cp -r "$SRC/packages/child-session-core/dist" "$C/dist"
 cp "$SRC/packages/child-session-core/package.json" "$C/package.json"
 cp -r "$SRC/packages/subagent/dist" "$D/dist"
 cp "$SRC/packages/subagent/package.json" "$D/package.json"
-mkdir -p "$X/child-session"
-printf '{"explicitModels":"registry"}\n' > "$X/child-session/config.json"
+[ -e "$D/config.json" ] || printf '{"explicitModels":"registry"}\n' > "$D/config.json"
 grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 ```
 
@@ -124,19 +123,31 @@ grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 
 - リストは `package.json` を最後にコピーします。インストールの途中で起動した Pi が
   未完成のパッケージを見ないようにするためです。リンクではなくコピーなので、あとで
-  拡張を外すときに消えるのはコピーだけです。リストは `rm -rf "$D"` で始まるので、
-  再実行すると、古いコピーの中に 2 つ目の `dist/` を作らず、古いコピーを置き換えます。
-  消えるのはこのパッケージのコピーだけで `child-session/` は消えませんが、すぐ後の `printf` 行が
-  `child-session/config.json` を書き直すので、再実行すると追加した `profiles` は消えます。
-- `child-session/config.json` は `{"explicitModels":"registry"}` です。これが無いと
+  拡張を外すときに消えるのはコピーだけです。リストは `$D` 配下の `dist/`・
+  `node_modules/`・`package.json` を消すところから始まるので、再実行すると、古い
+  コピーの中に 2 つ目の `dist/` を作らず、古いコピーを置き換えます。`$D/config.json`
+  には触れず、`printf` 行はこのファイルがまだ無いときだけ書くので、再実行しても
+  足したキー（`agentScope`・`contextMode`・`nested`・`depthLimit`）は残ります。
+- `subagent/config.json` は `{"explicitModels":"registry"}` です。これが無いと
   host は `model` の明示指定を拒否します（`resolve` が `blocked` を返し、
   "Explicit model channel is not configured." と出る）。profile を持たない tier に
   対して `run-llm` が出すのがこの要求です。`profiles` は置かないので、各 tier
   （`basic`・`pro`・`ultra`）は `absent` になり、`run-llm` は `model_map.json` の
-  `llm` 表がその tier に与えるモデルを要求します。`profiles` を足す（書式は
-  `subagent` の README の "CLI configuration"）と、設定済みの tier は呼び出し単位の
-  `effort` profile として要求され、モデルは host の設定が選びます。このファイルは
-  child-session を使うすべての consumer で共有されます。
+  `llm` 表がその tier に与えるモデルを要求します。`profiles` を
+  `child-session/config.json` に足す（書式は `subagent` の README の
+  "CLI configuration"。このリストはそのファイルを作りません）と、
+  設定済みの tier は呼び出し単位の `effort` profile として要求され、モデルは host の
+  設定が選びます。`child-session/config.json` は child-session を使うすべての
+  パッケージで共有され、`subagent/config.json` は `subagent` だけのものです。
+  `explicitModels` はユーザ専用のキーで、`<agent dir>/extensions/subagent/config.json`
+  でだけ効きます。workspace の `<cwd>/.pi/extensions/subagent/config.json` に書いても
+  無視され、警告が出ます。Pi はこれらのファイルを `session_start` で読むので、書き換え
+  たら `/reload` か `/new` で反映します。
+- 以前 `{"explicitModels":"registry"}` を `child-session/config.json` に書いた場合は、
+  `subagent/config.json` に移してください（リストを再実行すると、無ければ作られます）。
+  `child-session/config.json` の `explicitModels` はもう読まれず、警告も出ません。
+  `profiles`・`timeoutSeconds`・`stopGraceSeconds` は引き続き `child-session/config.json`
+  に置きます。
 - セットアップの確認は、Pi のセッションで `delegation_contract` を
   `{"operation":"observe"}` で呼びます。`routes.native.state` が `available` になる
   はずです。
@@ -147,7 +158,8 @@ grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
   対応します）。Anthropic の認証も対応する provider 拡張も無い Pi では
   `unavailable`（"No unique compatible binding in the host catalog snapshot."）が
   返り、`run-llm` は run dir を作る前にそこで止まります。`/login` で Anthropic に
-  ログインするか、その provider を導入するか、`profiles` を設定してください。
+  ログインするか、その provider を導入するか、`child-session/config.json` に `profiles` を設定
+  してください。
   `ask=` はこの確認の外です。workflow がそこに達すると、`wfrun ask` が Pi を
   `--model haiku` で起動するので、Pi 自体で `haiku` が動く必要があり、`profiles`
   では補えません。
@@ -163,9 +175,11 @@ grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 - 修正済みの core を同梱した Pi Studio では、子セッションに `subagent` ツールが
   ありませんでした（1 回の観測）。Pi Studio で `run-llm` が動くかは検証していません。
 
-外すには `rm -rf <agent dir>/extensions/subagent
-<agent dir>/extensions/child-session` を実行し（先に `child-session/` に自分で足した
-ファイルが無いか確認）、`/reload` します。セットアップは `settings.json` に触れません。
+外すには `rm -rf <agent dir>/extensions/subagent` を実行し（`subagent/config.json`
+も消えるので、足したキーがあれば先に控えておく）、`/reload` します。`child-session/`
+には自分で置いたもの（`profiles` など）だけが入っており、他のパッケージと共有される
+ので、それらの設定も消したいとき以外は残します。セットアップは `settings.json` に
+触れません。
 
 ---
 

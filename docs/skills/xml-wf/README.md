@@ -116,14 +116,13 @@ SRC=<built pi-extensions checkout>
 X=<agent dir>/extensions
 D="$X/subagent"
 C="$D/node_modules/@gigamori/pi-child-session-core"
-rm -rf "$D"
+rm -rf "$D/dist" "$D/node_modules" "$D/package.json"
 mkdir -p "$C"
 cp -r "$SRC/packages/child-session-core/dist" "$C/dist"
 cp "$SRC/packages/child-session-core/package.json" "$C/package.json"
 cp -r "$SRC/packages/subagent/dist" "$D/dist"
 cp "$SRC/packages/subagent/package.json" "$D/package.json"
-mkdir -p "$X/child-session"
-printf '{"explicitModels":"registry"}\n' > "$X/child-session/config.json"
+[ -e "$D/config.json" ] || printf '{"explicitModels":"registry"}\n' > "$D/config.json"
 grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 ```
 
@@ -132,20 +131,32 @@ listing in Git Bash.
 
 - The listing copies `package.json` last, so a Pi that starts halfway through
   the install does not see an unfinished package. It copies and does not link,
-  so removing the extension later deletes only the copy. The listing starts with
-  `rm -rf "$D"`, so running it again replaces an earlier copy instead of nesting
-  a second `dist/` inside the old one. That removes only this package's copy,
-  not `child-session/`; the `printf` line then rewrites `child-session/config.json`,
-  so a rerun drops any `profiles` you added to it.
-- `child-session/config.json` is `{"explicitModels":"registry"}`. Without it the
+  so removing the extension later deletes only the copy. The listing starts by
+  deleting `dist/`, `node_modules/` and `package.json` under `$D`, so running it
+  again replaces an earlier copy instead of nesting a second `dist/` inside the
+  old one. It leaves `$D/config.json` alone, and the `printf` line writes that
+  file only when it does not exist yet, so a rerun keeps the keys you added to
+  it (`agentScope`, `contextMode`, `nested`, `depthLimit`).
+- `subagent/config.json` is `{"explicitModels":"registry"}`. Without it the
   host refuses an explicit `model` request (`resolve` returns `blocked`:
   "Explicit model channel is not configured."), which is the request `run-llm`
   makes for a tier that has no profile. It sets no `profiles`, so each tier
   (`basic`, `pro`, `ultra`) is `absent` and `run-llm` asks for the model that
   `model_map.json`'s `llm` table gives for it. Adding `profiles` (syntax: the
-  `subagent` README, "CLI configuration") makes a configured tier a call-level
-  `effort` profile instead, and the host's setting then picks the model. The file
-  is shared by every child-session consumer.
+  `subagent` README, "CLI configuration") in `child-session/config.json` (this
+  listing does not create that file) makes a configured tier a call-level
+  `effort` profile instead, and the host's setting then picks the model.
+  `child-session/config.json` is shared by every package that uses
+  child-session; `subagent/config.json` belongs to `subagent` alone.
+  `explicitModels` is a user-only key: it takes effect in
+  `<agent dir>/extensions/subagent/config.json` and is ignored, with a warning,
+  in a workspace's `<cwd>/.pi/extensions/subagent/config.json`. Pi reads these
+  files at `session_start`, so after editing one run `/reload` or `/new`.
+- If you earlier wrote `{"explicitModels":"registry"}` to
+  `child-session/config.json`, move it to `subagent/config.json` (rerunning the
+  listing creates it when it is missing). `explicitModels` in
+  `child-session/config.json` is no longer read, and nothing warns about it. Keep
+  `profiles`, `timeoutSeconds` and `stopGraceSeconds` in `child-session/config.json`.
 - To check the setup, call `delegation_contract` with
   `{"operation":"observe"}` in a Pi session: `routes.native.state` should be
   `available`.
@@ -156,10 +167,10 @@ listing in Git Bash.
   name). A Pi with neither an Anthropic credential nor a provider extension for
   them returns `unavailable` ("No unique compatible binding in the host catalog
   snapshot."), and `run-llm` stops there, before it creates a run dir. Log in to
-  Anthropic with `/login`, install such a provider, or set `profiles`. `ask=` is
-  outside this check: `wfrun ask` starts Pi with `--model haiku` when the
-  workflow reaches it, so it needs `haiku` to work in Pi itself, and `profiles`
-  do not cover it.
+  Anthropic with `/login`, install such a provider, or set `profiles` in
+  `child-session/config.json`. `ask=` is outside this check: `wfrun ask` starts Pi
+  with `--model haiku` when the workflow reaches it, so it needs `haiku` to work
+  in Pi itself, and `profiles` do not cover it.
 
 **What else changes once it is installed.**
 - The extension is machine-wide: every Pi process that reads this agent
@@ -174,9 +185,11 @@ listing in Git Bash.
   `subagent` tool (observed once). That `run-llm` works in Pi Studio is not
   verified.
 
-To remove it: `rm -rf <agent dir>/extensions/subagent
-<agent dir>/extensions/child-session` (look in `child-session/` first for
-files you added), then `/reload`. `settings.json` is not touched by the setup.
+To remove it: `rm -rf <agent dir>/extensions/subagent` (this deletes
+`subagent/config.json` too, so copy out any keys you added first), then
+`/reload`. `child-session/` holds only what you put there (`profiles` and the
+like) and is shared with other packages, so leave it unless you want those
+settings gone. `settings.json` is not touched by the setup.
 
 ---
 

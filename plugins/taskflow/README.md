@@ -149,7 +149,7 @@ How old (in seconds) a lock sidecar must be before another writer may break it a
 }
 ```
 
-Both variables are read per call, and the Pi taskflow extension reads the same two names — set them identically on both sides, or the two harnesses will wait and expire on different schedules.
+Both variables are read per call, and the Pi taskflow extension reads the same two names — set them identically on both sides, or the two harnesses will wait and expire on different schedules. Pi can also take them from `lockTimeout` and `lockStale` in the global `<agent dir>/extensions/taskflow/config.json`; both are user-only keys, so the same keys in a workspace's `.pi/extensions/taskflow/config.json` are ignored with a warning. A valid value in that file wins over the environment variable; a key with no value there still reads the process environment.
 
 ### `TASKFLOW_QMD_BIN`
 
@@ -185,7 +185,7 @@ The same axis gates the Stop-hook qmd index follow-up (see [hooks](#hooks)): onl
 
 ### `TASKFLOW_QMD_TIMEOUT`
 
-Seconds one qmd query of the per-turn project-notes push may take. Default: `6`. The query runs synchronously on the prompt-injection path every turn of a project that has a `project-notes/.qmd/` index — an accepted cost, measured at 2.7–2.9 s on the reference machine (GPU embedding, 79–210 notes) — so the budget exists to bound a cold or busy machine, not the normal case. On expiry the push falls back to the lexical rank for that turn and announces it on every turn it happens. A non-numeric or non-positive value falls back to the default. The Pi taskflow extension reads the same name — set it identically on both sides, but not by the same route: Pi's settings have no `env` block, so its extension takes the value from the process environment only. Setting it for both therefore means the OS-level user environment, and a process already running keeps the value it started with.
+Seconds one qmd query of the per-turn project-notes push may take. Default: `6`. The query runs synchronously on the prompt-injection path every turn of a project that has a `project-notes/.qmd/` index — an accepted cost, measured at 2.7–2.9 s on the reference machine (GPU embedding, 79–210 notes) — so the budget exists to bound a cold or busy machine, not the normal case. On expiry the push falls back to the lexical rank for that turn and announces it on every turn it happens. A non-numeric or non-positive value falls back to the default. The Pi taskflow extension reads the same name — set it identically on both sides, but not by the same route: Pi does not read Claude Code's `settings.json` `env` block. Pi takes the value from `qmdTimeout` in a `config.json` (global `<agent dir>/extensions/taskflow/config.json`, or `<cwd>/.pi/extensions/taskflow/config.json` in a trusted workspace); a valid value there wins over the environment variable, and the extension reads the process environment only when no `config.json` has one. To give both harnesses the same value, either set the OS-level user environment variable and leave `qmdTimeout` out of every `config.json`, or set it in Claude Code's `env` block and write the same number to `qmdTimeout` in Pi's `config.json`. A process already running keeps the value it started with (Pi re-reads `config.json` at the next `/reload` or `/new`).
 
 ```json
 {
