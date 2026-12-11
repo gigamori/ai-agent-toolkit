@@ -6,7 +6,8 @@ Process guide for /create-skill when creating skills that involve SubAgent deleg
 
 Apply this guide when any of the following conditions are met:
 
-- The workflow can be decomposed into multiple independent subtasks
+- The workflow delivers more than one thing, each of which may be judged, sent back or redone on its own
+- Parts of the work need knowledge that hardly overlaps, so one session holding both would muddle its judgment
 - Tasks are large enough to exhaust the main thread's context
 - Parallel execution would improve efficiency
 
@@ -32,16 +33,28 @@ Confirm the following with the user:
 
 Decompose the workflow into task types. A task type = a unit of work handled by a single SubAgent invocation.
 
-Present to the user and obtain agreement:
+A SubAgent starts with nothing but its prompt and the files it names. Each task type costs a session's fixed overhead and a hand-over: what the SubAgent needs must be written into its task description, and what the writing leaves out, the SubAgent gets wrong. So work stays in one task type unless a reason below separates it. Draw a boundary between two task types only for one of these reasons:
+
+| Reason | Split when |
+|--------|------------|
+| deliverable | the two deliver different things, so one can be judged, sent back or redone without the other |
+| context | the two need knowledge that hardly overlaps, and holding both in one session would muddle its judgment |
+| parallel | running them side by side is worth it, and they touch nothing in common |
+| deadline | merged, the work would not fit one session's time limit |
+| user | the user asked for this split |
+
+None of these is a reason: that files or parts are independent; a point where the SubAgent could stop and report (write it into the task as a condition to stop at); that an input document splits its sections or steps; a line that only says how another line's result is checked or when it is done (put it in that line's task type: a task type checks its own result).
+
+Present to the user, with the reason for every boundary, and obtain agreement:
 
 ```
 Proposed task types:
 1. {task-type-a}: {what it does}
-2. {task-type-b}: {what it does}
+2. {task-type-b}: {what it does} (split from a: {reason and its substance})
 3. (Integration): {if cross-validation / final output is needed}
 
 Dependencies:
-- {task-type-a} and {task-type-b} are independent (can run in parallel)
+- {task-type-a} and {task-type-b} touch nothing in common and parallel pays (can run in parallel)
 - Integration runs after all tasks complete
 ```
 

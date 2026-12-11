@@ -5,9 +5,15 @@
 //        [--approvals approvals.jsonl] [--resolutions resolutions.jsonl]
 //        [--policy policy.jsonl]
 //   node delegation_plan.js dispatch-check --file <...> --turn <key>
-//        --call <saved assemble_turn.js output> [same evidence flags]
+//        --call <saved assemble_turn.js output> [--deadline <seconds>]
+//        [same evidence flags]
 //   node delegation_plan.js audit --file <...> [same evidence flags]
+//   node delegation_plan.js remaining-steps --file <index.md> --key <decision turn key>
 //   node delegation_plan.js plan-table --file <index.md> [--auto]
+//   node delegation_plan.js plan-state --file <index.md> [--input <document>]
+//   node delegation_plan.js start-run --file <index.md>
+//        --approval <user-plan|auto-invocation>
+//   node delegation_plan.js plan-compare --file <new index.md> --previous <old index.md>
 //   node delegation_plan.js end-report --file <index.md>
 //   node delegation_plan.js auto-budget --file <index.md>
 //   node delegation_plan.js plan-change --file <index.md> --cause <key>
@@ -16,12 +22,16 @@
 // launches a model, a CLI or an agent; it proves the integrity of the data
 // handed to it and nothing more.
 //
-// Exit 0 prints one OK line. Exit 1 prints VIOLATION lines (stdout) or one
-// REFUSED line (stderr): refused means the input could not be validated at
-// all (not a mo-delegation-v2 block, an unparseable line), a violation means
-// the ledger was parsed and found broken. Exit 64 usage: the command line or
-// the request/call file written for this call is wrong and nothing was
-// evaluated. Exit 70 internal.
+// Exit 0 prints one OK line, except plan-table, which prints the table it
+// drew and no OK line, and end-report, which prints its table before the OK
+// line. Exit 1 prints VIOLATION lines (stdout; a plan-table --auto stop
+// prints them after the table) or one REFUSED line (stderr): refused means
+// the input could not be validated at all (not a mo-delegation-v2 block, an
+// unparseable line), a violation means the ledger was parsed and found
+// broken. Exit 64 usage: the command line or the request/call file written
+// for this call is wrong and nothing was evaluated. Exit 70 internal.
+//
+// Required as a module it runs nothing and gives readLedger.
 //
 // Needs node.
 
@@ -100,7 +110,13 @@ const AGENT_STATES = ["found", "not-found", "tools-unknown"];
 const AGENT_SOURCES = ["user", "project", "built-in", "plugin"];
 const WRITE_TOOLS = ["write", "edit", "multiedit", "notebookedit", "bash", "powershell"];
 const NOT_FOUND_ONLY_NULL = ["source", "file", "tools", "disallowedTools", "model", "description", "effective_scope", "project_trusted"];
-const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model", "Thinking", "Route / Deadline", "Project", "Group"];
+const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model", "Thinking", "Route / Deadline", "Project", "Group", "Split reason"];
+const MODE_SOURCES = ["step", "inferred", "policy"];
+const ASKING_MODES = ["plan", "survey", "execute"];
+const APPROVAL_PARAGRAPH = "\n\nApproval in this run: ";
+const PRESENTED_SUFFIX = "-presented";
+const STARTED_SUFFIX = "-started";
+const APPROVAL_STARTS = ["user-plan", "auto-invocation"];
 const NO_VALUE = "\u2014";
 
 const FIELD_SETS = {
@@ -112,7 +128,7 @@ const FIELD_SETS = {
   turn: {
     required: ["record", "key", "plan", "kind", "step", "parent", "inherits", "inputs", "mode",
       "effort", "effort_source", "budget_refs", "rebinds", "amendment_ref", "selection", "dispatch_plan", "deadline"],
-    optional: ["role", "amendment_item"],
+    optional: ["role", "amendment_item", "mode_source"],
   },
   delegation: {
     required: ["record", "id", "owner", "owner_kind", "plan", "approval_ref", "resolution_ref",
@@ -169,17 +185,6 @@ const AUTO_FLAG = /(^|[^\w-])--auto(?![\w-])/;
 
 const MAX_PRINTED_VIOLATIONS = 20;
 
-function canonicalJson(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    const keys = Object.keys(value).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
 function isParentTurn(turn) {
   return isObject(turn) && isObject(turn.dispatch_plan) && turn.dispatch_plan.route === PARENT_ROUTE;
 }
@@ -217,10 +222,6 @@ function plannedHostRef(turn) {
 
 function originKey(key) {
   return key.replace(/[a-z]+$/, "");
-}
-
-function sameJson(a, b) {
-  return canonicalJson(a) === canonicalJson(b);
 }
 
 function isObject(v) {
@@ -364,6 +365,7 @@ function readCall(file) {
     agent: harness === "pi" ? call.agent : call.subagent_type,
     agentScope: harness === "pi" ? call.agentScope : undefined,
     handoff: harness === "pi" ? call.handoff : undefined,
+    text: harness === "pi" ? call.task : call.prompt,
   };
 }
 
@@ -785,6 +787,13 @@ class Checker {
           this.violation(where, `effort not in ${EFFORTS.join("|")}|null: ${entry.effort}`);
         }
         if (!Array.isArray(entry.inputs)) this.violation(where, "inputs must be an array of record keys");
+        if (entry.mode_source !== undefined) {
+          if (!MODE_SOURCES.includes(entry.mode_source)) {
+            this.violation(where, `mode_source not in ${MODE_SOURCES.join("|")}: ${entry.mode_source}`);
+          } else if (entry.mode_source === "policy" && !DYNAMIC_KINDS.includes(entry.kind)) {
+            this.violation(where, "mode_source policy belongs to an inserted turn: a planned turn's mode comes from the step or the parent");
+          }
+        }
         if (isParentTurn(entry)) {
           this.checkParentTurn(entry, where);
         } else {
@@ -872,18 +881,6 @@ class Checker {
           }
         }
       }
-      if (entry.rebinds !== null && entry.rebinds !== undefined) {
-        const target = ledger.get(entry.rebinds);
-        if (target === null || target.record !== "turn") {
-          this.violation(where, `rebinds reference unresolved: ${entry.rebinds}`);
-        }
-      }
-      if (entry.amendment_ref !== null && entry.amendment_ref !== undefined) {
-        const amendment = ledger.get(entry.amendment_ref);
-        if (amendment === null || amendment.record !== "amendment") {
-          this.violation(where, `amendment_ref unresolved: ${entry.amendment_ref}`);
-        }
-      }
     }
     for (const { line, entry } of ledger.plans) {
       const where = `line ${line} (plan ${entry.id})`;
@@ -892,34 +889,6 @@ class Checker {
       }
       if (entry.after_turn !== null && (ledger.get(entry.after_turn) === null || ledger.get(entry.after_turn).record !== "turn")) {
         this.violation(where, `after_turn unresolved: ${entry.after_turn}`);
-      }
-    }
-    for (const { line, entry } of ledger.amendments) {
-      const where = `line ${line} (amendment ${entry.key})`;
-      if (ledger.get(entry.plan) === null || ledger.get(entry.plan).record !== "plan") {
-        this.violation(where, `plan unresolved: ${entry.plan}`);
-      }
-      if (ledger.get(entry.replaces) === null || ledger.get(entry.replaces).record !== "plan") {
-        this.violation(where, `replaces unresolved: ${entry.replaces}`);
-      }
-      if (entry.parent !== null && (ledger.get(entry.parent) === null || !["turn", "decision"].includes(ledger.get(entry.parent).record))) {
-        this.violation(where, `parent unresolved: ${entry.parent}`);
-      }
-      if (entry.after_turn !== null && (ledger.get(entry.after_turn) === null || ledger.get(entry.after_turn).record !== "turn")) {
-        this.violation(where, `after_turn unresolved: ${entry.after_turn}`);
-      }
-      for (const key of entry.supersedes || []) {
-        const target = ledger.get(key);
-        if (target === null || target.record !== "turn") this.violation(where, `supersedes unresolved: ${key}`);
-      }
-      for (const replacement of entry.replacements || []) {
-        if (!isObject(replacement)) continue;
-        const turn = ledger.get(replacement.key);
-        if (turn === null || turn.record !== "turn") {
-          this.violation(where, `replacement key has no turn record: ${replacement.key}`);
-        } else if (turn.amendment_ref !== entry.key || turn.amendment_item !== replacement.amendment_item) {
-          this.violation(where, `replacement turn does not carry this amendment_ref/amendment_item: ${replacement.key}`);
-        }
       }
     }
     for (const { line, entry } of ledger.delegations) {
@@ -983,59 +952,7 @@ class Checker {
           this.violation(where, `turn ${origin.key} is a route-parent step, which takes no inserted turn`);
         }
       }
-      if (entry.rebinds !== null && entry.rebinds !== undefined) {
-        if (entry.amendment_ref === null || entry.amendment_ref === undefined) {
-          this.violation(where, "a rebind goes through an amendment (amendment_ref required)");
-        }
-        const target = ledger.get(entry.rebinds);
-        if (target !== null && target.record === "turn") {
-          const old = target;
-          this.check(kind === old.kind, where, `rebind keeps kind (${old.kind} -> ${kind})`);
-          this.check(entry.mode === old.mode, where, "rebind keeps mode");
-          this.check(entry.role === old.role, where, "rebind keeps role");
-          this.check(entry.step === old.step, where, "rebind keeps the step's own work text");
-          this.check(sameJson(entry.budget_refs, old.budget_refs), where, "rebind keeps budget_refs from the origin turn");
-          this.check((entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)
-            && (entry.dispatch_plan?.agent_scope ?? null) === (old.dispatch_plan?.agent_scope ?? null), where, "rebind keeps the agent and agent scope");
-          this.check(entry.plan !== old.plan, where, "a rebind's turn belongs to the new plan");
-          this.check(entry.parent === this.mappedParent(old, entry), where, "rebind keeps the loop parent (mapped within the replacement tail)");
-        }
-      }
     }
-    const rebindTargets = new Map();
-    for (const { line, entry } of ledger.turns) {
-      if (entry.rebinds === null || entry.rebinds === undefined) continue;
-      if (rebindTargets.has(entry.rebinds)) {
-        this.violation(`line ${line} (turn ${entry.key})`, `branching successors rebind one target: ${entry.rebinds} already rebound at line ${rebindTargets.get(entry.rebinds)}`);
-      }
-      rebindTargets.set(entry.rebinds, line);
-    }
-    for (const { line, entry } of ledger.turns) {
-      const seen = new Set();
-      let cursor = entry;
-      while (cursor !== null && cursor.rebinds !== null && cursor.rebinds !== undefined) {
-        if (seen.has(cursor.key)) {
-          this.violation(`line ${line} (turn ${entry.key})`, `rebinds chain is cyclic at ${cursor.key}`);
-          break;
-        }
-        seen.add(cursor.key);
-        const next = ledger.get(cursor.rebinds);
-        if (next === null || next.record !== "turn") break;
-        cursor = next;
-      }
-    }
-  }
-
-  mappedParent(oldTurn, newTurn) {
-    const amendment = newTurn.amendment_ref ? this.ledger.get(newTurn.amendment_ref) : null;
-    if (!amendment || amendment.record !== "amendment") return oldTurn.parent;
-    const supersedes = amendment.supersedes || [];
-    const replacements = amendment.replacements || [];
-    const index = supersedes.indexOf(oldTurn.parent);
-    if (oldTurn.parent !== null && index >= 0 && isObject(replacements[index])) {
-      return replacements[index].key;
-    }
-    return oldTurn.parent;
   }
 
   budgets() {
@@ -1227,7 +1144,6 @@ class Checker {
       }
       const later = lastAttemptOfTurn.get(entry.turn);
       this.check(later === entry, where, `no attempt after stale-plan on the same key (${entry.turn})`);
-      this.staleLineage(entry.turn, line, where);
     }
     for (const { line, entry } of ledger.delegations) {
       if (entry.owner_kind !== "turn") continue;
@@ -1267,99 +1183,10 @@ class Checker {
       }
     }
     for (const { line, entry } of ledger.turns) {
-      if (entry.rebinds === turnKey) {
-        this.violation(where, `${why}: ${entry.key} rebinds the started turn ${turnKey}`);
-      }
       const touches = entry.parent === turnKey || entry.inherits === turnKey || (Array.isArray(entry.inputs) && entry.inputs.includes(turnKey));
       if (touches && DYNAMIC_KINDS.includes(entry.kind)) {
         const covered = ledger.amendments.some(({ entry: amendment }) => amendment.supersedes.includes(turnKey));
-        this.check(covered, where, `${why}: dynamic successor ${entry.key} of ${turnKey} needs an amendment superseding it`);
-      }
-    }
-  }
-
-  staleLineage(turnKey, staleLine, where) {
-    const ledger = this.ledger;
-    const coveredBy = ledger.amendments.filter(({ entry }) => entry.supersedes.includes(turnKey));
-    if (coveredBy.length > 0) return;
-    for (const { line, entry } of ledger.turns) {
-      if (line <= staleLine) continue;
-      const touches = entry.parent === turnKey || entry.inherits === turnKey || (Array.isArray(entry.inputs) && entry.inputs.includes(turnKey));
-      if (touches && DYNAMIC_KINDS.includes(entry.kind)) {
-        this.violation(where, `stale-plan ${turnKey}: dynamic successor ${entry.key} at line ${line} without an amendment superseding it`);
-      }
-    }
-  }
-
-  amendments() {
-    const ledger = this.ledger;
-    const supersededEarlier = new Set();
-    const STARTED = ["ok", "failed", "needs-human", "needs-decision"];
-    const isExecuted = (turnKey) => ledger.attempts.some(({ entry }) => entry.turn === turnKey && STARTED.includes(entry.effective_status));
-    for (const { line, entry } of ledger.amendments) {
-      const where = `line ${line} (amendment ${entry.key})`;
-      const oldPlan = entry.replaces;
-      const unexecuted = new Set();
-      for (const { line: turnLine, entry: turn } of ledger.turns) {
-        if (turn.plan !== oldPlan || turnLine >= line) continue;
-        if (supersededEarlier.has(turn.key)) continue;
-        if (!isExecuted(turn.key)) unexecuted.add(turn.key);
-      }
-      const supersedes = new Set(entry.supersedes || []);
-      for (const key of supersedes) {
-        if (!unexecuted.has(key)) {
-          this.violation(where, `supersedes names a key that is not an unexecuted turn of ${oldPlan}: ${key}`);
-        }
-      }
-      for (const key of unexecuted) {
-        if (!supersedes.has(key)) {
-          this.violation(where, `incomplete tail: unexecuted turn ${key} of ${oldPlan} is not superseded`);
-        }
-      }
-      for (const key of supersedes) supersededEarlier.add(key);
-      for (const { line: attemptLine, entry: attempt } of ledger.attempts) {
-        if (attemptLine > line && supersedes.has(attempt.turn)) {
-          this.violation(`line ${attemptLine} (attempt ${attempt.turn}-${attempt.attempt})`, `attempt for a superseded turn (${attempt.turn})`);
-        }
-      }
-      const replacementKeys = new Set();
-      for (const replacement of entry.replacements || []) {
-        if (!isObject(replacement)) continue;
-        if (replacementKeys.has(replacement.key)) {
-          this.violation(where, `duplicate replacement key: ${replacement.key}`);
-        }
-        replacementKeys.add(replacement.key);
-        const turn = ledger.get(replacement.key);
-        if (turn && turn.record === "turn" && turn.plan !== entry.plan) {
-          this.violation(where, `replacement ${replacement.key} belongs to plan ${turn.plan}, not ${entry.plan}`);
-        }
-      }
-    }
-  }
-
-  amendmentApprovals() {
-    const evidence = this.evidence;
-    if (!evidence.approvals) return;
-    const ledger = this.ledger;
-    for (const { line, entry } of ledger.amendments) {
-      if (entry.cause !== "todolist" || entry.parent === null) continue;
-      const where = `line ${line} (amendment ${entry.key})`;
-      const plan = ledger.get(entry.plan);
-      const parent = ledger.get(entry.parent);
-      if (plan === null || plan.record !== "plan" || parent === null) continue;
-      const approval = evidence.approvals.byKey.get(plan.approval_ref);
-      if (approval === undefined || approval.record !== "approval") continue;
-      const other = ledger.plans.find(({ entry: candidate }) => candidate !== plan && candidate.approval_ref === plan.approval_ref);
-      this.check(other === undefined, where, `tail approval ${approval.key} is also the approval of plan ${other ? other.entry.id : "(none)"}`);
-      const tokens = typeof approval.event_ref === "string" ? approval.event_ref.split(/[^\w-]+/) : [];
-      this.check(tokens.includes(entry.parent), where, `tail approval ${approval.key} event_ref does not name the amendment parent ${entry.parent}`);
-      this.check(tokens.includes(entry.source_sha256), where, `tail approval ${approval.key} event_ref does not name the amendment source_sha256`);
-      if (parent.record === "decision") {
-        this.check(approval.kind === "user-plan", where, `a human decision parent needs a user-plan approval (got ${approval.kind})`);
-      } else if (parent.record === "turn") {
-        const replaced = ledger.get(entry.replaces);
-        const rooted = approval.kind === "derived" && replaced !== null && replaced.record === "plan" && approval.parent_approval_ref === replaced.approval_ref;
-        this.check(rooted || approval.kind === "user-plan", where, `a decision-turn parent needs a derived approval of the replaced plan's approval or a user-plan approval (got ${approval.kind}, parent_approval_ref ${approval.parent_approval_ref})`);
+        this.check(covered, where, `${why}: dynamic successor ${entry.key} of ${turnKey}; more work after the contradiction needs the plan made again (plan-change), not a turn in this run`);
       }
     }
   }
@@ -1388,6 +1215,35 @@ class Checker {
     }
   }
 
+  // A planned turn whose mode_source is step must have its mode named in the
+  // item that lists it or in request.md beside the ledger. Read-only; with
+  // neither file readable the turn is skipped.
+  modeSources(only) {
+    const run = path.dirname(util.absolutePath(this.ledger.source));
+    let request = null;
+    try {
+      request = fs.readFileSync(path.join(run, "request.md"), "utf8");
+    } catch {
+      request = null;
+    }
+    const tables = new Map();
+    for (const { line, entry } of this.ledger.turns) {
+      if (only !== undefined && entry.key !== only) continue;
+      if (entry.kind !== "planned" || entry.mode_source !== "step" || !isText(entry.mode)) continue;
+      const name = `${entry.plan}-task-sources.json`;
+      if (!tables.has(name)) {
+        const table = util.readJson(path.join(run, name));
+        tables.set(name, table !== null && Array.isArray(table.items) && table.items.every((row) => isObject(row) && Array.isArray(row.turns)) ? table : null);
+      }
+      const table = tables.get(name);
+      if (table === null && request === null) continue;
+      const owner = table === null ? undefined : table.items.find((row) => row.turns.includes(entry.key));
+      const named = new RegExp(`(?<![\\w-])${entry.mode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i");
+      const found = (owner !== undefined && isText(owner.text) && named.test(owner.text)) || (request !== null && named.test(request));
+      this.check(found, `line ${line} (turn ${entry.key})`, `mode_source step: the mode ${entry.mode} is named neither in the step's text nor in request.md`);
+    }
+  }
+
   // A dynamic turn's integer step is the integer step of its originating
   // turn (its key without the trailing letters). A key without letters, an
   // origin that is absent or not a turn, a key that is not text, and a
@@ -1403,22 +1259,6 @@ class Checker {
       if (origin === null || origin.record !== "turn" || !Number.isInteger(origin.step)) continue;
       this.check(entry.step === origin.step, `line ${line} (turn ${entry.key})`,
         `step ${entry.step} does not match origin turn ${origin.key} (step ${origin.step})`);
-    }
-  }
-
-  // A todolist-replacement turn's integer step is the item it carries as
-  // amendment_item. A rebind, an amendment of another cause or one the ledger
-  // lacks, and a non-integer step are skipped.
-  replacementSteps(only) {
-    for (const { line, entry } of this.ledger.turns) {
-      if (only !== undefined && entry.key !== only) continue;
-      if (entry.kind !== "planned" || !Number.isInteger(entry.step)) continue;
-      if (entry.rebinds !== null && entry.rebinds !== undefined) continue;
-      if (entry.amendment_ref === null || entry.amendment_ref === undefined) continue;
-      const amendment = this.ledger.get(entry.amendment_ref);
-      if (amendment === null || amendment.record !== "amendment" || amendment.cause !== "todolist") continue;
-      this.check(String(entry.step) === entry.amendment_item, `line ${line} (turn ${entry.key})`,
-        `step ${entry.step} does not match amendment_item ${JSON.stringify(entry.amendment_item)}`);
     }
   }
 
@@ -1472,11 +1312,9 @@ class Checker {
   runAudit() {
     this.run();
     this.conversion();
-    this.amendments();
-    this.amendmentApprovals();
     this.stepSources();
     this.dynamicSteps();
-    this.replacementSteps();
+    this.modeSources();
   }
 }
 
@@ -1544,6 +1382,64 @@ function sameTodolistCheck(checker, ledger, evidence, file) {
   }
 }
 
+// The paragraphs assemble_turn.js draws from the plan's source table: the
+// block common to every step, and for a turn whose mode asks for approval the
+// one approval sentence the table and the plan's approval decide. Read-only; a
+// table that is absent or unreadable is skipped, and so is the sentence of a
+// turn no item lists (stepSources reports that for a turn whose step is an
+// item number).
+function promptSourceCheck(checker, ledger, evidence, run, turn, text, where) {
+  const name = `${turn.plan}-task-sources.json`;
+  const table = util.readJson(path.join(run, name));
+  if (!isObject(table) || !isObject(table.source) || !Array.isArray(table.items)) return;
+  const framed = `\n\n${text}\n\n`;
+  const holds = (paragraph) => framed.includes(`\n\n${paragraph}\n\n`);
+  if (isText(table.common)) {
+    checker.check(holds(`${COMMON_LABEL}\n${table.common}`), where, `the call does not carry the block common to every step that ${name} holds`);
+  }
+  if (!ASKING_MODES.includes(String(turn.mode).replace(/^auto-/, ""))) return;
+  const origin = originKey(turn.key);
+  const row = table.items.find((item) => isObject(item) && Array.isArray(item.turns) && (item.turns.includes(turn.key) || item.turns.includes(origin)));
+  if (row === undefined) return;
+  const fragments = require("./prompt_fragments.json");
+  let key = "approvedTask";
+  if (row.source === "model") key = "modelTask";
+  else if (isObject(table.source.from)) {
+    const plan = ledger.get(turn.plan);
+    const approval = evidence.approvals === undefined || !isObject(plan) ? undefined : evidence.approvals.byKey.get(plan.approval_ref);
+    if (approval === undefined) {
+      checker.violation(where, `${name} holds steps a model wrote from a document and the plan's approval record is not among the approvals, so its approval sentence cannot be told`);
+      return;
+    }
+    if (approval.kind === "auto-invocation") key = "autoStepsTask";
+  }
+  const sentence = key === "autoStepsTask" ? fragments.autoStepsTask.replaceAll("<document path>", () => String(table.source.from.file)) : fragments[key];
+  const count = framed.split(APPROVAL_PARAGRAPH).length - 1;
+  checker.check(holds(sentence) && count === 1, where, `the call does not carry exactly one approval sentence, the ${key} one that ${name} and the plan's approval call for`);
+}
+
+// The first dispatch needs the plan's execution mark, which holds the
+// approval kind start-run wrote, and that kind must be the one the plan's
+// approval record holds. A mark that is missing, unreadable or holds no kind
+// start-run writes is a refusal; an approval record of another kind, or one
+// that cannot be read, is a violation.
+function startMarkCheck(checker, ledger, evidence, run, turn, where) {
+  const name = `${turn.plan}${STARTED_SUFFIX}`;
+  let text;
+  try {
+    text = fs.readFileSync(path.join(run, name), "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") throw new Refusal(`${where}: ${name} is missing from the run directory: run start-run before the first dispatch`);
+    throw new Refusal(`${where}: cannot read ${name} (${(err && err.code) || "IO"})`);
+  }
+  const started = text.replace(/\r?\n$/, "");
+  if (!APPROVAL_STARTS.includes(started)) throw new Refusal(`${where}: ${name} holds ${JSON.stringify(started)}, not an approval kind start-run writes`);
+  const plan = ledger.get(turn.plan);
+  const record = evidence.approvals === undefined || !isObject(plan) ? undefined : evidence.approvals.byKey.get(plan.approval_ref);
+  const approval = evidence.approvals === undefined ? "no approval evidence" : record?.record === "approval" ? record.kind : "no approval record";
+  checker.check(approval === started, where, `${name} records a start on ${started}, so the plan's approval record must be ${started} (got ${approval})`);
+}
+
 function opDispatchCheck(args) {
   const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy", "deadline"]);
   const file = requireFlag(flags, "file");
@@ -1570,14 +1466,8 @@ function opDispatchCheck(args) {
   if (PAST_KINDS.includes(turn.kind)) throw new Refusal(`${where}: ${turnKey} is a ${turn.kind} turn, a kind an earlier build wrote: it is never dispatched`);
   const run = path.dirname(util.absolutePath(file));
   if (fs.existsSync(path.join(run, PLAN_CHANGE))) throw new Refusal(`${where}: ${PLAN_CHANGE} marks a plan change in this run: none of its turns is dispatched, and the next plan runs in a new run directory`);
+  if (ledger.delegations.length === 0) startMarkCheck(checker, ledger, evidence, run, turn, where);
   const turnEntry = turn;
-  const superseding = checker.ledger.amendments.find(({ entry }) => (entry.supersedes || []).includes(turnKey));
-  if (superseding) {
-    const amendment = superseding.entry;
-    const index = (amendment.supersedes || []).indexOf(turnKey);
-    const replacement = isObject(amendment.replacements[index]) ? amendment.replacements[index].key : "(none)";
-    throw new Refusal(`${where}: ${turnKey} is superseded by ${amendment.key} (replacement ${replacement}); dispatch the successor instead`);
-  }
   const latest = checker.ledger.attempts.filter(({ entry }) => entry.turn === turnKey);
   if (latest.length > 0) {
     const last = latest[latest.length - 1].entry;
@@ -1589,16 +1479,7 @@ function opDispatchCheck(args) {
     }
   }
   if (turnEntry.kind === "decision-turn") {
-    let first = turnKey;
-    const seen = new Set([turnKey]);
-    for (let cursor = turnEntry; cursor.rebinds !== null && cursor.rebinds !== undefined;) {
-      const previous = ledger.get(cursor.rebinds);
-      if (previous === null || previous.record !== "turn" || seen.has(cursor.rebinds)) break;
-      seen.add(cursor.rebinds);
-      first = cursor.rebinds;
-      cursor = previous;
-    }
-    const remaining = `${first}-remaining.md`;
+    const remaining = `${turnKey}-remaining.md`;
     let regular = false;
     try {
       regular = fs.lstatSync(path.join(path.dirname(util.absolutePath(file)), remaining)).isFile();
@@ -1606,9 +1487,7 @@ function opDispatchCheck(args) {
       regular = false;
     }
     if (!regular) {
-      throw new Refusal(first === turnKey
-        ? `${where}: ${remaining} is not a regular file in the run directory; run remaining-steps for ${turnKey} first`
-        : `${where}: ${remaining} (the remaining-steps file of ${turnKey}'s first turn ${first}) is not a regular file in the run directory`);
+      throw new Refusal(`${where}: ${remaining} is not a regular file in the run directory; run remaining-steps for ${turnKey} first`);
     }
   }
   const plan = turnEntry.dispatch_plan || {};
@@ -1687,12 +1566,13 @@ function opDispatchCheck(args) {
   }
   checker.stepSources(turnKey);
   checker.dynamicSteps(turnKey);
-  checker.replacementSteps(turnKey);
+  checker.modeSources(turnKey);
+  promptSourceCheck(checker, ledger, evidence, run, turnEntry, call.text, where);
   if (ledger.delegations.length === 0) sameTodolistCheck(checker, ledger, evidence, util.absolutePath(file));
   if (ledger.delegations.length === 0 && /\.md$/i.test(file)) {
-    const continues = proseValues(proseLines(fs.readFileSync(util.absolutePath(file), "utf8")), "continues")[0];
-    const prior = continues === undefined ? null : util.absolutePath(continues.replace(/[ \t]+\(.*$/, ""));
-    const mark = prior === null ? null : readPlanChange(prior, (message) => { throw new Refusal(`${where}: ${message}`); });
+    const refuse = (message) => { throw new Refusal(`${where}: ${message}`); };
+    const prior = continuedRun(proseLines(fs.readFileSync(util.absolutePath(file), "utf8")), refuse);
+    const mark = prior === null ? null : readPlanChange(prior, refuse);
     if (mark !== null && !mark.granted) {
       const planEntry = ledger.get(turnEntry.plan);
       const approval = evidence.approvals === undefined ? "no approval evidence"
@@ -1717,17 +1597,41 @@ function opRemainingSteps(args) {
   if (!/^[0-9]{2,}[a-z]+$/.test(key)) throw new UsageError(`remaining-steps: invalid decision turn key: ${key}`);
   const ledger = readLedger(index);
   ledger.index();
-  const { content, listed } = remainingList(index, ledger, refuse);
+  const { content, listed } = remainingList(index, ledger, refuse, key);
   const target = path.join(path.dirname(index), `${key}-remaining.md`);
   writeOnce(target, content, refuse);
   process.stdout.write(`OK remaining-steps file=${target} items=${listed}\n`);
   return 0;
 }
 
+// The state of each step number as the ledger records it: the record that
+// decides it is the last turn or decision record whose key is the number, or
+// the number with trailing letters, and the step is done when that record is
+// a human decision or a turn whose last attempt ended ok.
+function stepStates(ledger, numbers) {
+  const lastAttempt = new Map();
+  for (const { entry } of ledger.attempts) lastAttempt.set(entry.turn, entry);
+  const deciding = new Map();
+  for (const { entry } of ledger.records) {
+    if (!(entry.record === "turn" || entry.record === "decision") || PAST_KINDS.includes(entry.kind) || typeof entry.key !== "string") continue;
+    const number = numbers.has(entry.key) ? entry.key : originKey(entry.key);
+    if (numbers.has(number)) deciding.set(number, entry);
+  }
+  const done = (number) => {
+    const record = deciding.get(number);
+    if (record === undefined) return false;
+    if (record.record === "decision") return true;
+    return lastAttempt.get(record.key)?.effective_status === "ok";
+  };
+  return { lastAttempt, deciding, done };
+}
+
 // The items of the run's last plan not yet done, as the numbered list
-// remaining-steps and plan-change write: an item part of whose turns ended ok
-// names their deliverables.
-function remainingList(index, ledger, refuse) {
+// remaining-steps and plan-change write. The step of the key they were given
+// is never done: its decision is what the remaining steps are written for.
+// An item part of whose turns are done names, for each, the deliverable that
+// stands and the record that settled it.
+function remainingList(index, ledger, refuse, key) {
   const plan = ledger.plans.length ? ledger.plans[ledger.plans.length - 1].entry.id : undefined;
   if (plan === undefined) refuse("the ledger has no plan");
   const run = path.dirname(index);
@@ -1753,41 +1657,36 @@ function remainingList(index, ledger, refuse) {
       if (!planned.has(turn)) refuse(`${tableName} lists turn ${turn}, which is not a planned turn of plan ${plan}`);
     }
   }
-  const turnByKey = new Map(ledger.turns.map(({ entry }) => [entry.key, entry]));
-  const lineage = (turnKey) => {
-    const chain = [];
-    let current = turnByKey.get(turnKey);
-    while (current && !chain.includes(current.key)) {
-      chain.push(current.key);
-      current = current.inherits ? turnByKey.get(current.inherits) : undefined;
-    }
-    return chain;
+  const { lastAttempt, deciding, done } = stepStates(ledger, new Set(table.items.flatMap((row) => row.turns)));
+  const own = originKey(key);
+  const settled = (turn) => turn !== own && done(turn);
+  const standing = (turn) => {
+    const record = deciding.get(turn);
+    const fileOf = (turnKey) => lastAttempt.get(turnKey)?.file;
+    if (record.record === "decision") return [fileOf(record.parent), record.file];
+    if (record.kind === "decision-turn") return [fileOf(record.parent), fileOf(record.key)];
+    return [fileOf(record.key)];
   };
-  const okFiles = new Map();
-  for (const { entry } of ledger.attempts) {
-    if (entry.effective_status !== "ok") continue;
-    for (const turnKey of lineage(entry.turn)) {
-      okFiles.set(turnKey, [...(okFiles.get(turnKey) || []), entry.file]);
-    }
-  }
   const lines = [];
   let listed = 0;
   for (const row of table.items) {
-    const done = row.turns.filter((turn) => okFiles.has(turn));
-    if (row.turns.length > 0 && done.length === row.turns.length) continue;
+    const finished = row.turns.filter(settled);
+    if (row.turns.length > 0 && finished.length === row.turns.length) continue;
     listed += 1;
     const [first, ...rest] = row.text.split("\n");
     lines.push(`${listed}. ${first}`, ...rest);
-    if (done.length > 0) {
-      const files = done.flatMap((turn) => okFiles.get(turn));
+    if (finished.length > 0) {
+      const files = finished.flatMap(standing);
       if (!files.every((file) => typeof file === "string" && file !== "")) {
-        refuse(`an ok attempt of item ${row.item} records no deliverable file`);
+        refuse(`a done turn of item ${row.item} records no deliverable file, or its settling record names none`);
       }
       lines.push(`   Already done: ${files.map((file) => file.split(/[\\/]/).pop()).join(", ")}`);
     }
   }
   if (listed === 0) refuse(`no remaining step: every item of plan ${plan} has run`);
-  return { content: `${lines.join("\n")}\n`, listed };
+  if (table.common !== undefined && !isText(table.common)) refuse(`${tableName} has a common block that is not text`);
+  const head = table.common === undefined ? [] : [COMMON_LABEL, ...table.common.split("\n"), ""];
+  return { content: `${[...head, ...lines].join("\n")}\n`, listed };
 }
 
 // Writes content to target unless the file there holds it already; anything
@@ -1850,10 +1749,28 @@ function autoBudget(text, refuse) {
     }
     limit = match[1] === undefined ? DEFAULT_AUTO : Number(match[1]);
   }
-  const continues = proseValues(prose, "continues")[0];
-  const mark = continues === undefined ? null : readPlanChange(util.absolutePath(continues.replace(/[ \t]+\(.*$/, "")), refuse);
+  const prior = continuedRun(prose, refuse);
+  const mark = prior === null ? null : readPlanChange(prior, refuse);
   if (mark !== null) return { limit: mark.limit, used: mark.used + (mark.granted ? 1 : 0) };
   return { limit, used: 0 };
+}
+
+// The earlier run a run index names on its continues: line, or null when it
+// names none; a line that names no existing directory is a refusal, never
+// read as no earlier run.
+function continuedRun(prose, refuse) {
+  const continues = proseValues(prose, "continues")[0];
+  if (continues === undefined) return null;
+  const named = continues.replace(/[ \t]+\(.*$/, "");
+  const prior = named === "" ? "" : util.absolutePath(named);
+  let directory = false;
+  try {
+    directory = prior !== "" && fs.statSync(prior).isDirectory();
+  } catch {
+    directory = false;
+  }
+  if (!directory) refuse(`the continues: line names ${JSON.stringify(prior.split(path.sep).join("/"))}, which is not an existing directory`);
+  return prior;
 }
 
 function opAutoBudget(args) {
@@ -1916,12 +1833,20 @@ function opPlanChange(args) {
     if (!(err && err.code === "ENOENT")) refuse(`cannot read ${PLAN_CHANGE} (${(err && err.code) || "IO"})`);
   }
   if (held !== null && !held.equals(Buffer.from(content, "utf8"))) refuse(`${PLAN_CHANGE} already marks another plan change`);
-  writeOnce(target, remainingList(index, ledger, refuse).content, refuse);
+  writeOnce(target, remainingList(index, ledger, refuse, key).content, refuse);
   if (held === null) {
     try {
       fs.writeFileSync(markFile, content, { flag: "wx" });
     } catch (err) {
-      refuse(`cannot write ${PLAN_CHANGE} (${(err && err.code) || "IO"})`);
+      if (!(err && err.code === "EEXIST")) refuse(`cannot write ${PLAN_CHANGE} (${(err && err.code) || "IO"})`);
+      let raced = null;
+      try {
+        raced = fs.readFileSync(markFile);
+      } catch (readError) {
+        refuse(`cannot read ${PLAN_CHANGE} (${(readError && readError.code) || "IO"})`);
+      }
+      if (!raced.equals(Buffer.from(content, "utf8"))) refuse(`${PLAN_CHANGE} already marks another plan change`);
+      held = raced;
     }
   }
   process.stdout.write(`OK plan-change cause=${key} auto=${granted ? "yes" : "no"} limit=${budget.limit} used=${budget.used} remaining=${target}${held === null ? "" : " unchanged"}\n`);
@@ -1947,6 +1872,7 @@ function proseValues(lines, label) {
 }
 
 const SAME_TODOLIST_LABEL = "Same todolist";
+const COMMON_LABEL = "Common to every step:";
 
 // A run is the same todolist as another by the hash of the document its steps
 // came from: source.from.sha256 for a steps.md run, else source.sha256.
@@ -2156,15 +2082,37 @@ function opPlanTable(args) {
     [...byKey.keys()].forEach((key, position) => groupOf.set(key, position + 1));
   }
 
+  if (table.common !== undefined && !isText(table.common)) refuse(`${tableName} has a common block that is not text`);
+  const groupsOfItem = (number) => {
+    const owner = table.items.find((row) => row.item === number);
+    return new Set(owner === undefined ? [] : owner.turns.map((key) => groupOf.get(key)));
+  };
+  const splitCell = (item) => {
+    const split = item.split;
+    if (!isObject(split)) return NO_VALUE;
+    if (split.reason === "user-edited") return "edited by the user";
+    if (split.reason === null) {
+      return `none needed (${split.exempt === "workflow-step" ? "another workflow step" : "the document sets a different model, thinking, agent or effort"})`;
+    }
+    let shown = `${split.reason}: ${split.text}`;
+    if (split.reason === "parallel") {
+      const own = groupsOfItem(item.item);
+      const lead = /^\s*(\d+)/.exec(String(split.text));
+      const partners = (lead === null ? [] : [Number(lead[1])]).filter((number) => number !== item.item && table.items.some((row) => row.item === number));
+      const same = partners.some((number) => [...groupsOfItem(number)].some((group) => own.has(group)));
+      shown += ` [${same ? "same" : "different"} group]`;
+    }
+    return shown;
+  };
   const cell = (value) => String(value).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
   const rowFor = (item, turn) => {
     const step = `${item.item}: ${item.text.split("\n", 1)[0].trim()}`;
     if (turn === null) {
-      return ["\u2014", step, `${item.mode} / not run`, ...Array(7).fill(NO_VALUE)];
+      return ["\u2014", step, `${item.mode} / not run`, ...Array(7).fill(NO_VALUE), splitCell(item)];
     }
     if (isParentTurn(turn)) {
       return [turn.key, step, `${NO_VALUE} / ${NO_VALUE}`, NO_VALUE, NO_VALUE, NO_VALUE, NO_VALUE, `${PARENT_ROUTE} / ${NO_VALUE}`,
-        projects.get(turn.key) ?? "none (default)", String(groupOf.get(turn.key))];
+        projects.get(turn.key) ?? "none (default)", String(groupOf.get(turn.key)), splitCell(item)];
     }
     const selection = turn.selection;
     const thinking = selection.thinking;
@@ -2185,7 +2133,7 @@ function opPlanTable(args) {
     return [
       turn.key,
       step,
-      `${turn.mode} / ${turn.role ?? NO_VALUE}`,
+      `${turn.mode}${turn.mode_source === undefined ? "" : ` (${turn.mode_source})`} / ${turn.role ?? NO_VALUE}`,
       agent,
       turn.effort === null || turn.effort === undefined ? NO_VALUE : `${turn.effort} (${turn.effort_source})`,
       `${model} \u2190 "${selection.request}" (${selection.source}, ${selection.scope_ref})`,
@@ -2193,6 +2141,7 @@ function opPlanTable(args) {
       `${turn.dispatch_plan.route} / ${turn.deadline}s`,
       projects.get(turn.key) ?? "none (default)",
       String(groupOf.get(turn.key)),
+      splitCell(item),
     ];
   };
   const rows = [];
@@ -2304,11 +2253,16 @@ function opPlanTable(args) {
   lines.push(`Ignored metadata: ${ignored}`);
   if (from !== undefined) {
     lines.push("Steps:");
+    if (table.common !== undefined) lines.push(COMMON_LABEL, ...table.common.split("\n"), "");
     for (const item of table.items) lines.push(`${item.item}. ${item.text}`);
+  } else if (table.common !== undefined) {
+    lines.push(COMMON_LABEL, ...table.common.split("\n"));
   }
 
   const content = `${lines.join("\n")}\n`;
   const target = path.join(run, `${planId}-table.md`);
+  const presented = path.join(run, `${planId}${PRESENTED_SUFFIX}`);
+  let drawn = true;
   try {
     fs.writeFileSync(target, content, { flag: "wx" });
   } catch (err) {
@@ -2320,6 +2274,18 @@ function opPlanTable(args) {
       same = false;
     }
     if (!same) refuse(`${path.basename(target)} already exists with other content: draw a changed plan in a new run directory`);
+    drawn = false;
+  }
+  if (!auto) {
+    if (drawn) {
+      try {
+        fs.writeFileSync(presented, "presented\n", { flag: "wx" });
+      } catch (err) {
+        if (!(err && err.code === "EEXIST")) refuse(`cannot write ${path.basename(presented)} (${(err && err.code) || "IO"})`);
+      }
+    } else if (!fs.existsSync(presented)) {
+      refuse(`${path.basename(target)} was drawn with --auto and is not presented: present a plan drawn in a new run directory`);
+    }
   }
   process.stdout.write(content);
   if (auto && autoStops.length > 0) {
@@ -2328,6 +2294,149 @@ function opPlanTable(args) {
     if (autoStops.length > shown.length) process.stdout.write(`VIOLATION ... ${autoStops.length - shown.length} more\n`);
     return 1;
   }
+  return 0;
+}
+
+// The initial plan of a run that has no other plan, its source table and the
+// run directory, or null when the ledger holds anything else.
+function singleInitialPlan(index, refuse) {
+  let text;
+  try {
+    text = fs.readFileSync(index, "utf8");
+  } catch {
+    return refuse(`cannot read ${index}`);
+  }
+  const ledger = readLedger(index, text);
+  ledger.index();
+  if (ledger.plans.length !== 1 || ledger.plans[0].entry.replaces !== null) return null;
+  const plan = ledger.plans[0].entry;
+  const run = path.dirname(index);
+  return { ledger, plan, run, table: util.readJson(path.join(run, `${plan.id}-task-sources.json`)) };
+}
+
+// Whether the files a plan was drawn from still hold what its source table
+// recorded: same, or edited when only steps.md changed, or changed.
+function documentState(table) {
+  const { currentSha256 } = require("./task_sources");
+  const source = table.source;
+  if (!isObject(source) || !isText(source.sha256)) return "changed";
+  const own = currentSha256(source);
+  if (own === null) return "changed";
+  if (isObject(source.from)) {
+    const original = currentSha256({ kind: "document", file: source.from.file, heading_line: source.from.heading_line });
+    if (original !== source.from.sha256) return "changed";
+    return own === source.sha256 ? "same" : "edited";
+  }
+  return own === source.sha256 ? "same" : "changed";
+}
+
+// Answers whether the run holds a plan that was presented and waits for the
+// user: state=presented, state=edited when only steps.md changed since it was
+// drawn, or state=none with the reason. It does not read the launch settings.
+function opPlanState(args) {
+  const { flags } = parseArguments(args, ["file", "input"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  if (path.basename(index) !== "index.md") throw new UsageError("plan-state: --file must be the run's index.md");
+  const refuse = (message) => { throw new Refusal(`plan-state: ${message}`); };
+  const none = (reason) => {
+    process.stdout.write(`OK plan-state state=none reason=${reason}\n`);
+    return 0;
+  };
+  const found = singleInitialPlan(index, refuse);
+  if (found === null) return none("not-a-single-initial-plan");
+  const { ledger, plan, run, table } = found;
+  if (!fs.existsSync(path.join(run, `${plan.id}${PRESENTED_SUFFIX}`))) return none("not-presented");
+  if (fs.existsSync(path.join(run, `${plan.id}${STARTED_SUFFIX}`)) || ledger.delegations.length > 0) return none("started");
+  const approved = util.jsonLines(path.join(run, "approvals.jsonl"))
+    .some(({ entry }) => entry.record === "approval" && entry.key === plan.approval_ref);
+  if (approved) return none("approved");
+  if (table === null || !isObject(table.source)) return none("no-source-table");
+  if (flags.input !== undefined) {
+    const input = util.absolutePath(flags.input);
+    const named = [table.source.file, isObject(table.source.from) ? table.source.from.file : undefined].filter(isText);
+    if (!named.some((candidate) => util.samePath(util.absolutePath(candidate), input))) return none("other-input");
+  }
+  const state = documentState(table);
+  if (state === "changed") return none("document-changed");
+  process.stdout.write(`OK plan-state state=${state === "edited" ? "edited" : "presented"} run=${run.split(path.sep).join("/")}\n`);
+  return 0;
+}
+
+// Starts a plan's run: checks that the files still hold what the source table
+// recorded, then makes the execution mark exclusively. A user-plan start needs
+// the presented mark; an auto-invocation start needs it absent.
+function opStartRun(args) {
+  const { flags } = parseArguments(args, ["file", "approval"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  const approval = requireFlag(flags, "approval");
+  if (path.basename(index) !== "index.md") throw new UsageError("start-run: --file must be the run's index.md");
+  if (!APPROVAL_STARTS.includes(approval)) throw new UsageError(`start-run: --approval must be one of ${APPROVAL_STARTS.join(", ")}`);
+  const refuse = (message) => { throw new Refusal(`start-run: ${message}`); };
+  const found = singleInitialPlan(index, refuse);
+  if (found === null) refuse("the ledger must hold the initial plan alone");
+  const { ledger, plan, run, table } = found;
+  const started = path.join(run, `${plan.id}${STARTED_SUFFIX}`);
+  if (fs.existsSync(started) || ledger.delegations.length > 0) refuse(`plan ${plan.id} has started already`);
+  if (table === null || !isObject(table.source)) refuse(`${plan.id}-task-sources.json is missing or unreadable`);
+  const state = documentState(table);
+  if (state === "changed") refuse("the document the plan was drawn from has changed since: draw the plan again");
+  if (state === "edited") refuse("steps.md has changed since the plan was drawn: draw the plan again from it");
+  const presented = fs.existsSync(path.join(run, `${plan.id}${PRESENTED_SUFFIX}`));
+  if (approval === "user-plan" && !presented) refuse(`plan ${plan.id} was never presented, so the user cannot have approved it`);
+  if (approval === "auto-invocation" && presented) refuse(`plan ${plan.id} was presented, so it starts on the user's approval`);
+  try {
+    fs.writeFileSync(started, `${approval}\n`, { flag: "wx" });
+  } catch (err) {
+    refuse(err && err.code === "EEXIST" ? `plan ${plan.id} has started already` : `cannot write ${path.basename(started)} (${(err && err.code) || "IO"})`);
+  }
+  process.stdout.write(`OK start-run plan=${plan.id} approval=${approval}\n`);
+  return 0;
+}
+
+// Compares two runs' initial plans apart from the text of their steps and
+// their plan ids: the turn count, every field of each pair of turns but
+// plan and a step held as text, and the groups line.
+function opPlanCompare(args) {
+  const { flags } = parseArguments(args, ["file", "previous"]);
+  const refuse = (message) => { throw new Refusal(`plan-compare: ${message}`); };
+  const shape = (name) => {
+    const index = util.absolutePath(requireFlag(flags, name));
+    if (path.basename(index) !== "index.md") throw new UsageError(`plan-compare: --${name} must be a run's index.md`);
+    const found = singleInitialPlan(index, refuse);
+    if (found === null) refuse(`--${name} does not hold the initial plan alone`);
+    const turns = found.ledger.turns.map(({ entry }) => entry).filter((entry) => entry.plan === found.plan.id && entry.kind === "planned");
+    const prose = proseLines(fs.readFileSync(index, "utf8"));
+    const groups = proseValues(prose, "groups").map((body) => body.split(";").map((part) => part.trim()))
+      .filter((parts) => parts[0] === found.plan.id).map((parts) => parts.slice(1).join(";"));
+    return { turns, groups };
+  };
+  const now = shape("file");
+  const before = shape("previous");
+  const differences = [];
+  if (now.turns.length !== before.turns.length) differences.push(`turn count ${before.turns.length} -> ${now.turns.length}`);
+  const shown = (value) => (value === undefined ? "absent" : JSON.stringify(value));
+  const compare = (where, old, current) => {
+    if (isObject(old) && isObject(current)) {
+      for (const key of new Set([...Object.keys(old), ...Object.keys(current)])) compare(`${where}.${key}`, old[key], current[key]);
+    } else if (JSON.stringify(old) !== JSON.stringify(current)) {
+      differences.push(`${where} ${shown(old)} -> ${shown(current)}`);
+    }
+  };
+  now.turns.forEach((turn, position) => {
+    const old = before.turns[position];
+    if (old === undefined) return;
+    for (const key of new Set([...Object.keys(old), ...Object.keys(turn)])) {
+      if (key === "plan" || (key === "step" && typeof old.step === "string" && typeof turn.step === "string")) continue;
+      compare(`turn ${turn.key} ${key}`, old[key], turn[key]);
+    }
+  });
+  if (JSON.stringify(now.groups) !== JSON.stringify(before.groups)) differences.push("groups line differs");
+  if (differences.length > 0) {
+    for (const difference of differences.slice(0, MAX_PRINTED_VIOLATIONS)) process.stdout.write(`VIOLATION ${difference}\n`);
+    process.stdout.write(`FAILED ${differences.length} difference(s)\n`);
+    return 1;
+  }
+  process.stdout.write(`OK plan-compare turns=${now.turns.length}\n`);
   return 0;
 }
 
@@ -2355,20 +2464,8 @@ function opEndReport(args) {
   const superseded = new Set(ledger.amendments.flatMap(({ entry }) => entry.supersedes || []));
   const numbers = new Set(ledger.turns.map(({ entry }) => entry)
     .filter((entry) => entry.kind === "planned" && !superseded.has(entry.key)).map((entry) => entry.key));
-  const lastAttempt = new Map();
-  for (const { entry } of ledger.attempts) lastAttempt.set(entry.turn, entry);
-  const deciding = new Map();
-  for (const { entry } of ledger.records) {
-    if (!(entry.record === "turn" || entry.record === "decision") || PAST_KINDS.includes(entry.kind) || typeof entry.key !== "string") continue;
-    const number = numbers.has(entry.key) ? entry.key : originKey(entry.key);
-    if (numbers.has(number)) deciding.set(number, entry);
-  }
-  const done = (record) => {
-    if (record === undefined) return false;
-    if (record.record === "decision") return true;
-    return lastAttempt.get(record.key)?.effective_status === "ok";
-  };
-  const finished = [...numbers].every((number) => done(deciding.get(number)));
+  const { lastAttempt, deciding, done } = stepStates(ledger, numbers);
+  const finished = [...numbers].every((number) => done(number));
   const marked = fs.existsSync(path.join(run, PLAN_CHANGE));
   const state = finished && !marked ? "ended" : "stopped";
   const deliverable = (file) => (isText(file) && file !== "-" ? file : NO_VALUE);
@@ -2382,7 +2479,7 @@ function opEndReport(args) {
       continue;
     }
     counted += 1;
-    if (item.turns.every((key) => done(deciding.get(key)))) completed += 1;
+    if (item.turns.every((key) => done(key))) completed += 1;
     for (const key of item.turns) {
       const record = deciding.get(key);
       if (record === undefined) {
@@ -2412,10 +2509,15 @@ const USAGE = [
   `       node ${SCRIPT}.js auto-budget --file <index.md>`,
   `       node ${SCRIPT}.js plan-change --file <index.md> --cause <human decision key | decision turn key | stale-plan turn key>`,
   `       node ${SCRIPT}.js plan-table --file <index.md> [--auto]`,
+  `       node ${SCRIPT}.js plan-state --file <index.md> [--input <document>]`,
+  `       node ${SCRIPT}.js start-run --file <index.md> --approval <user-plan|auto-invocation>`,
+  `       node ${SCRIPT}.js plan-compare --file <new index.md> --previous <old index.md>`,
   `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [--deadline <seconds>, required for a Claude Code call] [same evidence flags]`,
 ];
 
-runCli(SCRIPT, USAGE, function main(args) {
+module.exports = { readLedger };
+
+if (require.main === module) runCli(SCRIPT, USAGE, function main(args) {
   const operation = args[0];
   const rest = args.slice(1);
   if (operation === "validate") return opValidate(rest);
@@ -2425,6 +2527,9 @@ runCli(SCRIPT, USAGE, function main(args) {
   if (operation === "auto-budget") return opAutoBudget(rest);
   if (operation === "plan-change") return opPlanChange(rest);
   if (operation === "plan-table") return opPlanTable(rest);
+  if (operation === "plan-state") return opPlanState(rest);
+  if (operation === "start-run") return opStartRun(rest);
+  if (operation === "plan-compare") return opPlanCompare(rest);
   if (operation === "dispatch-check") return opDispatchCheck(rest);
   throw new UsageError(`unknown operation: ${operation}`);
 });

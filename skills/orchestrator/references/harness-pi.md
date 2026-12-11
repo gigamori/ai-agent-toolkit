@@ -148,6 +148,27 @@ When `effective_scope` differs from `scope`, say so under `Warnings:`. The
 record has no `extensions:`: `resolve` returns none, so the `Agents:` line does
 not show an agent's extensions.
 
+The step-design child's agent (`SKILL.md`, Step design) is checked with the
+same `resolve` call, once per invocation, before its first launch, but with
+`agent: "orchestrator-step-design"`, `agentScope: "user"` (the scope its
+launch call carries) and the request of its own model (effort `ultra`); it
+writes no `agent` record: the ledger does not hold that child. Pi loads
+user-level agents from `agents/` in its agent directory (`~/.pi/agent` by
+default; `PI_CODING_AGENT_DIR` or `--agent-dir` moves it), so the bundled
+definition is found there only once the user links it:
+
+```
+ln -s "$HOME/.pi/agent/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.pi/agent/agents/orchestrator-step-design.md"
+```
+
+With the agent directory moved, both paths start there instead. `Unknown
+agent: orchestrator-step-design` is answered with that link: stop `blocked`
+and give it. A result whose `agent.tools` is anything but `Read`,
+`Grep` and `Glob` (any case; Pi reads `Glob` as `find`), or that carries no
+`agent`, is `blocked` too. The `resolve` result is what the definition
+declares, not what the child will hold; `step_design.js reply` checks that
+from the child's record.
+
 ### The subagent route
 
 - One launching `subagent` call per turn, single mode (`agent` and `task`), with
@@ -221,6 +242,20 @@ not show an agent's extensions.
   turn that reported nothing: `aborted`. The exception is a result whose
   evidence shows the turn never started: the contract's host-result table
   classifies it (a refusal is `blocked`, a changed resolution `stale-plan`).
+- **The step-design child** (`SKILL.md`, Step design) is one `subagent` call
+  too, with the argument object `step_design.js launch` printed passed
+  unchanged: the bundled agent with `agentScope: "user"`, `contextMode: "inherit"` (the child gets this
+  conversation, so a constraint the user stated reaches it), `nested: false`
+  (without it the host adds the `subagent` tool, whatever the definition
+  says), the `expectedResolution` of its own `ultra` resolve, and the fixed
+  `timeout`. There is no `dispatch-check` and no ledger record. Wait for it as
+  for a turn; take its `childSessionPath` from a `wait` or `status` result as
+  above (write no `child-session:` line: the `step-design:` line `reply`
+  prints names the record), and once
+  it has ended, whatever its outcome, run `step_design.js reply --run <run-dir>
+  --pi-session <that path>` and read what it prints as `SKILL.md` Step design
+  says. A child whose session is in memory only has no record to check: its
+  reply is not taken, and the plan stops `blocked`.
 - This route has no stop observer, so an `aborted` attempt on it has an
   `UNCONFIRMED` stop and Execution step 4's restart gate refuses it:
   `needs-human`. The control line's outcome goes in the run index prose (above

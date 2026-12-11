@@ -5,8 +5,8 @@ this spec only recommends a sequence, pins an effort where needed, and sets fail
 policy. See `docs/skills/orchestrator/WORKFLOW_SPEC_AUTHORING.md`.
 
 A follow-up run that is asked for work, with no step list in any of its inputs,
-drafts its todolist from this sequence; "Drafting a follow-up run's todolist"
-below says how.
+has its steps built on this sequence by the orchestrator's step-design child;
+"Building a follow-up run's steps" below says how.
 
 ## Target task type
 
@@ -32,10 +32,10 @@ Development / implementation work: investigate → design → build → name the
 `docs-sync-judgement` pins `ultra` because cross-doc consistency and EN/JA
 equivalence are judgement-heavy.
 
-## Drafting a follow-up run's todolist
+## Building a follow-up run's steps
 
-The drafting rules are in `SKILL.md`, Follow-up runs, case 3. For this spec the
-draft also keeps these:
+The rules are in `SKILL.md`, Follow-up runs, case 3, and Step design. For this
+spec the step-design child also keeps these:
 
 - `implement` stays one numbered step;
 - each step names the earlier steps whose deliverables it reads, giving an
@@ -48,10 +48,11 @@ matching step when that step fixes a defect; a step that fixes none carries none
 The orchestrator never adds a clause to a step it was given, so a turn receives a
 clause only on its Task line.
 
-In a todolist the orchestrator drafts for a follow-up run, it is the writer but
-does not judge whether the work is a defect fix. It copies a block only when the
-follow-up input says the work is a defect fix; otherwise it copies none and notes
-in its warnings that the blocks are to be added for a defect fix.
+In the steps the step-design child builds for a follow-up run, the child is the
+writer but does not judge whether the work is a defect fix. It copies a block
+only when the follow-up input says the work is a defect fix; otherwise it copies
+none, and the orchestrator notes in its warnings that the blocks are to be added
+for a defect fix.
 
 ### implement
 
@@ -118,4 +119,4 @@ and record both.
 - Class disposition is unconditional and names sites; it does not bulk-fix them.
 - Docs judgement and application stay separate; pin `ultra` only when a specific step needs it.
 - In a defect fix, name the `implement` step among the inputs of its `implementation-review` and `remediate` steps: their Defect-fix clauses read its change-report.
-- A drafted todolist applies these notes without reading any earlier deliverable; what a step needs from one reaches it as a path.
+- Steps built for a follow-up run apply these notes without reading any earlier deliverable; what a step needs from one reaches it as a path.

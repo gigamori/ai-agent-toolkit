@@ -9,6 +9,7 @@ const EXIT_USAGE = 64;
 const EXIT_INTERNAL = 70;
 // Loaded in main() so that a load failure is reported as an internal error.
 let fragments;
+const COMMON_MARK = "Common to every step:";
 
 const modes = new Set(["survey", "plan", "execute", "auto-survey", "auto-plan", "auto-execute", "debug", "review-process", "review-dev", "review-doc"]);
 const kinds = new Set(["planned", "recovery-debug", "recovery-reexecute", "decision-turn", "decision-rerun"]);
@@ -103,6 +104,34 @@ function lastReplySentence(input) {
   return sentence;
 }
 
+// The plan's source table that task_sources.js wrote: the block common to
+// every step, and the document a model wrote the steps from.
+function readSourceTable(file) {
+  absolutePath(file, "sources");
+  let table;
+  try {
+    table = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    fail(`sources: cannot read the source table: ${error.code ?? "not valid JSON"}`);
+  }
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isObject(table) || !isObject(table.source)) fail("sources: the source table is not an object with a source");
+  if (table.common !== undefined && (typeof table.common !== "string" || !table.common.trim())) fail("sources: common must be non-empty text");
+  const from = table.source.from;
+  if (from !== undefined && (!isObject(from) || !absolute(from.file))) fail("sources: source.from.file must be an absolute path");
+  return { common: table.common, from: from === undefined ? null : from.file };
+}
+
+function approvalSentence(input, from) {
+  if (input.taskSource === "model") return fragments.modelTask;
+  if (input.approval === "auto-invocation" && from !== null) {
+    const sentence = fragments.autoStepsTask.replaceAll("<document path>", () => from);
+    checkBody(sentence, "sources", false);
+    return sentence;
+  }
+  return fragments.approvedTask;
+}
+
 function prompt(input, handoff) {
   if (!input || typeof input !== "object" || Array.isArray(input)) fail("input: expected object");
   if (Object.hasOwn(input, "routedModelFork")) fail("routedModelFork: not accepted: who answers a fork is set by the run's decider, whoever wrote its sides");
@@ -111,6 +140,7 @@ function prompt(input, handoff) {
   const base = baseMode(mode);
   const hasAsk = ["plan", "survey", "execute"].includes(base);
   if (hasAsk && !["user", "model"].includes(input.taskSource)) fail("taskSource: expected user or model");
+  if (hasAsk && !["user-plan", "auto-invocation"].includes(input.approval)) fail("approval: expected user-plan or auto-invocation");
   if (!kinds.has(kind)) fail("kind: invalid turn kind");
   if (kind === "decision-turn" && mode !== "review-dev") fail("decision-turn requires review-dev");
   if (role != null && (typeof role !== "string" || !role.trim() || control.test(role))) fail("role: expected single line");
@@ -120,12 +150,15 @@ function prompt(input, handoff) {
   text(task, "task");
   if (!Array.isArray(inputs) || inputs.some((p) => !absolute(p))) fail("inputs: expected absolute paths");
   absolutePath(deliverable, "deliverable");
+  const sourceTable = readSourceTable(input.sources);
+  checkBody(sourceTable.common, "common");
   const readMode = (name) => fs.readFileSync(path.join(__dirname, "..", "modes", name + ".md"), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
   const pieces = [readMode(role ? "_meta_role" : "_meta")];
   if (role) pieces.push(`role: ${role}`);
   pieces.push(`mode: ${mode}`, readMode(mode), readMode("_common"), `Task: ${task}`);
   if (part != null) pieces.push(`Part: ${part}`);
-  if (hasAsk) pieces.push(input.taskSource === "user" ? fragments.approvedTask : fragments.modelTask);
+  if (sourceTable.common !== undefined) pieces.push(`${COMMON_MARK}\n${sourceTable.common}`);
+  if (hasAsk) pieces.push(approvalSentence(input, sourceTable.from));
   if (inputs.length) pieces.push(`Context to read: ${inputs.join(", ")}`);
   if (handoff !== null && input.harness === "cc") pieces.push(handoff);
   if (project !== null) {

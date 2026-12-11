@@ -48,8 +48,19 @@ changes the outcome:
 ### 3. Plan table (the single approval gate)
 Decompose the task into this table:
 
-| step_id | instruction | role (named / inline / none) | mode | model (why) | rules (why) | input (vars/paths) | output (vars/paths) | on-error |
-|---|---|---|---|---|---|---|---|---|
+| step_id | instruction | role (named / inline / none) | mode | model (why) | rules (why) | split reason | input (vars/paths) | output (vars/paths) | on-error |
+|---|---|---|---|---|---|---|---|---|---|
+
+**Split reason** (every row after the first; `-` on the first): what the
+boundary with the previous row is. If the role, mode, or rules differ, say
+which. If all three are the same, name one of the reasons in the first design
+principle below, with its substance: the two deliverables' names, the inputs,
+the other step and what running side by side gains, the estimated seconds
+against `timeout`, or the user's words. A boundary the user's own XML already
+has is the user's split: write `user: from the XML`, not an invented quote.
+This column is for the human at the
+approval gate; it is not an XML attribute, and `lint` and `wfrun` do not read
+it.
 
 **When completing a partial XML**: mark each cell as either read from the
 provided XML or filled in by you (e.g. a `*` on inferred values, or a short
@@ -57,9 +68,24 @@ provided XML or filled in by you (e.g. a `*` on inferred values, or a short
 approve, every decision you invented — that visibility is what keeps the
 approval gate meaningful when starting from a sketch rather than a blank slate.
 
-Design principles (follow "Workflow authoring guidelines" in spec.md):
-- One step = one single-responsibility task completable by one agent.
-  Split at every boundary where the role, mode, or rules change
+Design principles (follow "Workflow design guidelines (for builders)" in spec.md):
+- One step = one task completable by one agent, with one role, one mode and
+  one rule set, so a boundary where any of the three changes is a split.
+  Work that keeps the same role, mode, and rules stays in one step by
+  default: each extra step costs a session's fixed overhead and a hand-over
+  (the task body must carry everything the agent needs; what it leaves out,
+  the agent gets wrong). Split such work only for a reason: different
+  deliverables (one can be judged, sent back, or redone without the other);
+  contexts that hardly overlap and would muddle one agent's judgment in one
+  step; parallel runs worth having (the steps touch nothing in common);
+  work that would not fit one step's `timeout`; or the user asked for the
+  split. None of these is a reason: that files or parts are independent; a
+  point where the agent could stop and report (write it into the step as a
+  condition to stop at); that the request lists its parts in separate
+  sections or numbered lines; a line that only says how another line's result is checked or
+  when it is done (put it in that line's step: a step checks its own result)
+- Decide the steps first, then assign `model=`: a difference in `model` that
+  you inferred is not a reason to split
 - **Assign `model=` by difficulty, canonical names only**: `basic` =
   mechanical extraction / formatting / simple transforms; `pro` = standard
   analysis and writing (the default when unsure); `ultra` = design, diagnosis,
@@ -129,7 +155,8 @@ Design principles (follow "Workflow authoring guidelines" in spec.md):
   a `<replan>` node instead of guessing — it lets a builder agent plan that part
   mid-run, with recursion capped at one level (see spec.md § replan)
 
-Self-review once — feasibility, variable flow, single responsibility,
+Self-review once — feasibility, variable flow, single responsibility, a
+reason on every step boundary (the plan table's split-reason column),
 self-containedness, no missing information left uninvestigated, **every file
 deliverable verified in code** (`expect-file=` on the producing step, or an
 explicit `test=` check), and failure points (which steps are most likely to

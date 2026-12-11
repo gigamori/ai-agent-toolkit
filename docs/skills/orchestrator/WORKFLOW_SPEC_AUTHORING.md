@@ -9,10 +9,10 @@ the todolist names it.
 The todolist is authoritative. A spec supplies guidance and failure-policy caps:
 
 - only the Step 0 gate rejects a missing or insufficient todolist; a follow-up
-  run is the one exception, as "Drafting from a spec" below says;
+  run is the one exception, as "Building steps from a spec" below says;
 - a sequence mismatch is a turn-plan warning;
-- no active spec means the todolist runs as written, and a follow-up run drafts
-  nothing;
+- no active spec means the todolist runs as written, and a follow-up run builds
+  no steps from a spec;
 - an invalid explicit `(workflow-step: ID)` is a setup fault and blocks before
   plan approval or delegation.
 
@@ -44,31 +44,37 @@ A short clause meant for particular steps can instead be copied: the spec holds
 it verbatim, and the todolist author copies it into the text of each step it
 applies to, as `dev` does with its Defect-fix clauses. It then reaches the turn
 on its Task line, visible in the todolist itself, with no file input. When the
-orchestrator drafts a follow-up run's todolist (below) it copies such a clause
-only if the follow-up input says the clause's condition holds, so word the
+step-design child builds a follow-up run's steps (below) a clause is copied into
+a step only if the follow-up input states the clause's condition, so word the
 condition as something the user's request can state.
 
-## Drafting from a spec
+## Building steps from a spec
 
 A follow-up run that is asked for work, with no step list in any of its inputs,
-drafts its todolist from an active spec's recommended sequence. This is the only
-use of a spec as a skeleton, and it is not a todolist the orchestrator invents:
-the rows are the steps, the user approves the table before anything is
-delegated, and each approved item counts as the user's work.
+has its steps built by the step-design child on an active spec's recommended
+sequence; the user's request is the child's document. This is the only use of a
+spec as a skeleton, and the steps are not ones the orchestrator invents: each
+step carries `(workflow-step: ID)` for a row, the user approves the table, with
+the steps in full, before anything is delegated, and each approved item counts as
+the user's work. With an active spec, a `steps.md` the child writes for any run
+may carry `(workflow-step: ID)` for an ID the spec lists; the same ID stands on
+two steps only when they are next to each other and a reason sits between them.
 
 What a spec author owes this use:
 
-- A row is the drafted turn's granularity. A row that must be several turns is
-  several rows.
-- The draft marks each step `(workflow-step: ID)` and finds the rows an earlier
-  run covered by those ids, so ids stay stable.
-- The drafter reads no deliverable. Authoring guidance a drafter cannot follow
-  without one (a step text that must name content found in an earlier
-  deliverable) states which step a draft does not cover, and what the draft does
-  instead.
+- The general rules are in `SKILL.md` (Follow-up runs, case 3, and Step design).
+  Where a spec needs more, it gives them in a section "Building a follow-up run's
+  steps", as `dev` does (`implement` stays one step) and `research` does (the
+  steps follow its rounds, not the table row by row).
+- Each built step marks `(workflow-step: ID)`, and the orchestrator finds the rows
+  an earlier run covered by those ids, so ids stay stable.
+- The step-design child reads no deliverable of the earlier run. Authoring
+  guidance it cannot follow without one (a step text that must name content found
+  in an earlier deliverable) states which step is not built from the request
+  alone, and what is done instead.
 - Policy that reaches a turn only through the todolist (see Turn-facing policy)
-  is delivered the same way in a draft: the step names its id and gets the file
-  by path.
+  is delivered the same way in built steps: the step names its id and gets the
+  file by path.
 
 ## Binding and precedence
 
@@ -85,12 +91,13 @@ text. Empty values, duplicate keys, invalid effort or thinking level, an ID abse
 active workflow, duplicate workflow row IDs, and a project that cannot be
 resolved are setup faults. Recognized metadata is removed before the
 instruction is classified and applies to every turn split from that numbered step.
-The orchestrator may regroup a document's list into its own `steps.md`
-(`SKILL.md`, Input). A `(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`,
-`(workflow-step:)` or auto-* mark the document carries then stays in force only
-where the orchestrator copies it onto a step's first line (it may add none of
-those; `(effort:)` remains open), and the plan table's `Ignored metadata:` line
-shows any of those marks it left out.
+The step-design child may regroup a document's list into a `steps.md`
+(`SKILL.md`, Input and Step design). A `(model:)`, `(thinking:)`, `(pj:)`,
+`(agent:)`, `(workflow-step:)` or auto-* mark the document carries then stays in
+force only where the child copies it onto a step's first line (it may add none of
+those, except a `(workflow-step: ID)` for an ID an active spec lists; `(effort:)`
+remains open), and the plan table's `Ignored metadata:` line shows any of those
+marks it left out.
 
 A workflow effort pin applies only when exactly one row's `id` is named by
 `(workflow-step: ID)`. A bound `(infer)` row does not pin effort: the final turn
@@ -122,5 +129,6 @@ fallback, and a higher-priority source never hides a broken profile.
    cell; duplicate IDs are a blocking invalid spec. Keep model routing out of the spec.
 3. Generate a turn plan and confirm explicit bindings, inferred rows, effort
    sources, model-request sources, failure policy, and planned dispatches.
-4. Read the spec once as a drafter that reads no deliverable would (see Drafting
-   from a spec) and settle the steps it cannot cover.
+4. Read the spec once as the step-design child, which reads no deliverable of an
+   earlier run, would (see Building steps from a spec) and settle the steps it
+   cannot cover.

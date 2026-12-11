@@ -12,7 +12,7 @@ few commands the agent runs for you. For the technical reference, see
 You have a task — say, "analyze last quarter's sales and write a report." xml-wf
 helps you:
 
-1. **Break the task into small, single-purpose steps** written in a structured
+1. **Break the task into single-purpose steps** written in a structured
    file (the workflow XML). Each step is one job for one AI agent.
 2. **Run those steps in order, automatically and reliably.** A small program
    (`wfrun`) drives them — not the AI — so the same workflow behaves the same way
@@ -88,8 +88,8 @@ When you ask the skill to build a workflow, expect this flow:
    should change each time you run it (these become *parameters*).
 2. **A plan table — this is your approval gate.** The agent shows every step it
    intends to create: what each does, which role and mode it uses, which AI tier
-   (`basic`/`pro`/`ultra`) and why, its inputs and outputs, and what happens on
-   error. **Read this table.** It is the moment to catch a misunderstanding
+   (`basic`/`pro`/`ultra`) and why, why it is a separate step from the one before
+   it (the split reason), its inputs and outputs, and what happens on error. **Read this table.** It is the moment to catch a misunderstanding
    cheaply — nothing has run yet.
 3. **You approve (or ask for changes).**
 4. **The agent writes the workflow file and validates it.** It reports the file

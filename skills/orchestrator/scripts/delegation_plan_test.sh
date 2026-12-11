@@ -310,31 +310,6 @@ function buildRebind() {
   return { ledger, evidence };
 }
 
-function buildRebindChain() {
-  const built = buildRebind();
-  built.ledger = built.ledger.filter((r) => !(r.record === "delegation" && r.id === "d6" || r.record === "attempt" && r.delegation_id === "d6"));
-  const chained = (key, from, item) => {
-    const old = findTurn(built.ledger, from);
-    return { ...deepCopy(old), plan: "r2", key, rebinds: from, amendment_ref: "amend-2", amendment_item: item,
-      selection: { ...deepCopy(old.selection), resolution_ref: `res-${key}` } };
-  };
-  built.ledger.push(
-    { record: "amendment", key: "amend-2", plan: "r2", replaces: "r1", after_turn: "04", parent: null, cause: "model-resolution", source_file: "amend-tail-2.md", source_sha256: "e".repeat(64), supersedes: ["03b", "04b"], replacements: [{ key: "03c", amendment_item: "1" }, { key: "04c", amendment_item: "2" }] },
-    { record: "plan", id: "r2", replaces: "r1", after_turn: "04", approval_ref: "ap3", contingency_policy_ref: null },
-    chained("03c", "03b", "1"),
-    chained("04c", "04b", "2"),
-  );
-  for (const [key, from] of [["03c", "res-03b"], ["04c", "res-04b"]]) {
-    built.evidence.resolutions.push({ ...deepCopy(built.evidence.resolutions.find((r) => r.key === from)), key: `res-${key}`, turn: key });
-  }
-  built.evidence.approvals.push({
-    record: "approval", key: "ap3", kind: "user-plan",
-    event_ref: "user message: second rebind approved", parent_approval_ref: null,
-    scope: "replaced tail",
-  });
-  return built;
-}
-
 function buildDecisionAmend(rerun) {
   const built = buildBase();
   const { ledger, evidence } = built;
@@ -450,25 +425,6 @@ function buildDecisionAmend(rerun) {
   return built;
 }
 
-function buildHumanDecisionAmend() {
-  const built = buildDecisionAmend(false);
-  const adjudicated = (r) => (r.record === "turn" && r.key === "02a")
-    || (r.record === "delegation" && r.id === "d5")
-    || (r.record === "attempt" && r.delegation_id === "d5");
-  const at = built.ledger.findIndex(adjudicated);
-  built.ledger = built.ledger.filter((r) => !adjudicated(r));
-  built.ledger.splice(at, 0, { record: "decision", key: "02a", parent: "02", decider: "human", file: "02a-decision.md" });
-  built.evidence.resolutions = built.evidence.resolutions.filter((r) => r.key !== "res-02a");
-  const amendment = findRecord(built, "amendment", "key", "amend-1");
-  amendment.after_turn = "02";
-  findRecord(built, "plan", "id", "r1").after_turn = "02";
-  Object.assign(findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2"), {
-    kind: "user-plan", parent_approval_ref: null,
-    event_ref: `user message: decision 02a, tail sha256 ${amendment.source_sha256}`,
-  });
-  return built;
-}
-
 function addDerived(built, key, kind, step) {
   const template = findTurn(built.ledger, "02a");
   const dynamic = kind !== "planned";
@@ -567,19 +523,27 @@ function changeRun(dir, cause, prose) {
   return dir.split(path.sep).join("/");
 }
 
+function stepPrompt() {
+  const { approvedTask } = JSON.parse(fs.readFileSync(path.join(process.env.MO_SCRIPTS_DIR, "prompt_fragments.json"), "utf8"));
+  return `Task: run the step\n\n${approvedTask}`;
+}
+
 function piCall(ref) {
-  return { agent: "general-purpose", task: "Task: run the step", expectedResolution: ref, nested: false, timeout: 1800 };
+  return { agent: "general-purpose", task: stepPrompt(), expectedResolution: ref, nested: false, timeout: 1800 };
 }
 
 function ccCall(model) {
-  return { description: "run the step", prompt: "Task: run the step", subagent_type: "general-purpose", model, run_in_background: true };
+  return { description: "run the step", prompt: stepPrompt(), subagent_type: "general-purpose", model, run_in_background: true };
 }
 
 function emit(built, calls = {}) {
   for (const name of fs.readdirSync(".")) {
-    if (name.endsWith("-remaining.md") || name === "plan-change.json") fs.rmSync(name, { recursive: true, force: true });
+    if (name.endsWith("-remaining.md") || name === "plan-change.json" || name.endsWith("-started") || name.endsWith("-presented")) fs.rmSync(name, { recursive: true, force: true });
   }
   writeJsonl("ledger.jsonl", built.ledger);
+  const plan = built.ledger.find((r) => r.record === "plan" && r.id === "r0");
+  const approval = built.evidence.approvals.find((a) => a.record === "approval" && plan !== undefined && a.key === plan.approval_ref);
+  fs.writeFileSync("r0-started", `${approval !== undefined && approval.kind === "auto-invocation" ? "auto-invocation" : "user-plan"}\n`);
   writeJsonl("approvals.jsonl", built.evidence.approvals);
   writeJsonl("resolutions.jsonl", built.evidence.resolutions);
   writeJsonl("policy.jsonl", built.evidence.policy);
@@ -616,25 +580,6 @@ function findRecord(built, record, keyField, keyValue) {
 const scenarios = {
   base() {
     emit(buildBase());
-  },
-  rebind() {
-    emit(buildRebind(), { model: "opus" });
-    fs.writeFileSync("04a-remaining.md", "1. review the change\n");
-  },
-  "dispatch-no-remaining"() {
-    emit(buildRebind(), { model: "opus" });
-  },
-  "dispatch-own-remaining"() {
-    emit(buildRebind(), { model: "opus" });
-    fs.writeFileSync("04b-remaining.md", "1. review the change\n");
-  },
-  "dispatch-remaining-dir"() {
-    emit(buildRebind(), { model: "opus" });
-    fs.mkdirSync("04a-remaining.md");
-  },
-  "rebind-chain"() {
-    emit(buildRebindChain(), { model: "opus" });
-    for (const key of process.argv.slice(3)) fs.writeFileSync(`${key}-remaining.md`, "1. review the change\n");
   },
   "decision-remaining"() {
     emit(buildDecisionAmend(false));
@@ -704,55 +649,6 @@ const scenarios = {
   "missing-key"() {
     const built = buildBase();
     delete findRecord(built, "turn", "key", "01").effort_source;
-    emit(built);
-  },
-  "rebind-kind"() {
-    const built = buildRebind();
-    findRecord(built, "turn", "key", "04b").kind = "recovery-debug";
-    emit(built);
-  },
-  "rebind-budget"() {
-    const built = buildRebind();
-    findRecord(built, "turn", "key", "04b").budget_refs.restart_owner = "04b";
-    emit(built);
-  },
-  "rebind-parent"() {
-    const built = buildRebind();
-    findRecord(built, "turn", "key", "04b").parent = "04a";
-    emit(built);
-  },
-  "rebind-cycle"() {
-    const built = buildRebind();
-    const staleStep = findRecord(built, "turn", "key", "04a").step;
-    const staleBudget = deepCopy(findRecord(built, "turn", "key", "04a").budget_refs);
-    const cycleA = {
-      record: "turn", plan: "r1", key: "90a", kind: "decision-turn",
-      step: staleStep, parent: "04", inherits: null, inputs: [],
-      mode: "review-dev", role: null, effort: "ultra", effort_source: "policy-effort",
-      budget_refs: deepCopy(staleBudget), rebinds: "90b", amendment_ref: "amend-1", amendment_item: "9a",
-      selection: deepCopy(findRecord(built, "turn", "key", "04a").selection),
-      dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } },
-    };
-    const cycleB = deepCopy(cycleA);
-    cycleB.key = "90b";
-    cycleB.rebinds = "90a";
-    cycleB.amendment_item = "9b";
-    cycleB.plan = "r0";
-    built.ledger.push(cycleA, cycleB);
-    emit(built);
-  },
-  "rebind-branch"() {
-    const built = buildRebind();
-    const staleTurn = findRecord(built, "turn", "key", "04a");
-    for (const key of ["91a", "91b"]) {
-      const branch = deepCopy(staleTurn);
-      branch.key = key;
-      branch.plan = "r1";
-      branch.rebinds = "04a";
-      branch.amendment_ref = "amend-1";
-      branch.amendment_item = key;
-      built.ledger.push(branch);
-    }
     emit(built);
   },
   "decision-rerun-human-parent"() {
@@ -841,25 +737,17 @@ const scenarios = {
     });
     emit(built);
   },
-  "stale-successor"() {
-    const built = buildRebind();
-    built.ledger = built.ledger.filter((r) => !(r.record === "amendment" || r.record === "plan" && r.id === "r1" || r.record === "turn" && (r.key === "04b" || r.key === "03b") || r.record === "delegation" && r.id === "d6" || r.record === "attempt" && r.turn === "04b"));
-    built.evidence.approvals = built.evidence.approvals.filter((a) => a.key === "ap1");
-    built.ledger.push({
-      record: "turn", plan: "r0", key: "04b", kind: "decision-rerun",
-      step: "re-run the forked step", parent: "04a", inherits: "04a", inputs: ["04a"],
-      mode: "execute", role: null, effort: "pro", effort_source: "inherited",
-      budget_refs: { recovery_owner: "04", decision_owner: "04", restart_owner: "04b" },
-      rebinds: null, amendment_ref: null,
-      selection: deepCopy(findRecord(built, "turn", "key", "04a").selection),
-      dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } },
-    });
-    emit(built);
-  },
   "contradiction-ok"() {
     const built = buildBase();
     findRecord(built, "delegation", "id", "d2").reported_model = "opus";
-    if (process.argv[3] === "blocked") findRecord(built, "attempt", "delegation_id", "d2").effective_status = "blocked";
+    if (process.argv[3] === "blocked" || process.argv[3] === "successor") findRecord(built, "attempt", "delegation_id", "d2").effective_status = "blocked";
+    if (process.argv[3] === "successor") {
+      const origin = findTurn(built.ledger, "02");
+      built.ledger.push({ ...deepCopy(origin), key: "02a", kind: "decision-turn", parent: "02", inherits: null, inputs: ["02"], mode: "review-dev",
+        effort: "ultra", effort_source: "policy-effort", budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: "02a" },
+        selection: { ...deepCopy(origin.selection), resolution_ref: "res-02a" } });
+      built.evidence.resolutions.push({ ...deepCopy(built.evidence.resolutions.find((r) => r.key === "res-02")), key: "res-02a", turn: "02a" });
+    }
     emit(built);
   },
   "delegation-orphan"() {
@@ -901,25 +789,6 @@ const scenarios = {
   "route-mismatch"() {
     const built = buildBase();
     findRecord(built, "delegation", "id", "d1").route = "cli";
-    emit(built);
-  },
-  "superseded-attempt"() {
-    const built = buildRebind();
-    built.ledger.push({
-      record: "delegation", id: "d7", owner: "04a", owner_kind: "turn", plan: "r0",
-      approval_ref: "ap1", resolution_ref: "res-04a", policy_ref: "rp1",
-      route: "native-subagent", actual_selection_args: { model: "sonnet" },
-      call_ref: "task-04a-2", reported_model: null, reported_thinking: null,
-    });
-    built.ledger.push({
-      record: "attempt", turn: "04a", attempt: 2, delegation_id: "d7",
-      reported_status: null, effective_status: "stale-plan", file: "-",
-    });
-    emit(built);
-  },
-  "incomplete-supersedes"() {
-    const built = buildRebind();
-    findRecord(built, "amendment", "key", "amend-1").supersedes = [];
     emit(built);
   },
   "todolist-parent"() {
@@ -1077,6 +946,10 @@ const scenarios = {
     let table = { plan: "r0", source, items: main };
     let expected = ["1. " + firstLine, ...body.slice(1), "   Already done: 06-execute.md", "2. review it again",
       "3. wrap up 日本語"].join("\n") + "\n";
+    if (variant === "main") {
+      fs.writeFileSync("expected-02a.md", ["1. implement the fix", "2. " + firstLine, ...body.slice(1), "   Already done: 06-execute.md",
+        "3. review it again", "4. wrap up 日本語"].join("\n") + "\n");
+    }
     if (variant === "steered") expected = expected.replace("   Already done: 06-execute.md\n", "");
     if (variant === "done-files") {
       table.items = rows([["survey the module layout", ["01", "02", "03"]], ["retry check", ["07", "08"]]]);
@@ -1112,55 +985,6 @@ const scenarios = {
     amendment.replacements = ["04", "05"];
     findTurn(built.ledger, "04").amendment_item = 1;
     findTurn(built.ledger, "05").amendment_item = 2;
-    emit(built);
-  },
-  "decision-amend-stands"() {
-    emit(buildDecisionAmend(false));
-  },
-  "decision-amend-rerun"() {
-    emit(buildDecisionAmend(true));
-  },
-  "decision-amend-parent-missing"() {
-    const built = buildDecisionAmend(false);
-    findRecord(built, "amendment", "key", "amend-1").parent = "02z";
-    emit(built);
-  },
-  "decision-amend-human-parent"() {
-    emit(buildHumanDecisionAmend());
-  },
-  "decision-amend-human-derived"() {
-    const built = buildHumanDecisionAmend();
-    Object.assign(findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2"), {
-      kind: "derived", parent_approval_ref: "ap1",
-    });
-    emit(built);
-  },
-  "decision-amend-approval-replaced"() {
-    const built = buildDecisionAmend(false);
-    findRecord(built, "plan", "id", "r1").approval_ref = "ap1";
-    emit(built);
-  },
-  "decision-amend-approval-reused-bound"() {
-    const built = buildDecisionAmend(false);
-    const sha = findRecord(built, "amendment", "key", "amend-1").source_sha256;
-    findRecord(built, "plan", "id", "r1").approval_ref = "ap1";
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "ap1").event_ref = `decision turn 02a: tail sha256 ${sha}`;
-    emit(built);
-  },
-  "decision-amend-approval-no-sha"() {
-    const built = buildDecisionAmend(false);
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2").event_ref = "decision turn 02a: tail approved";
-    emit(built);
-  },
-  "decision-amend-approval-no-parent"() {
-    const built = buildDecisionAmend(false);
-    const sha = findRecord(built, "amendment", "key", "amend-1").source_sha256;
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2").event_ref = `tail sha256 ${sha}`;
-    emit(built);
-  },
-  "decision-amend-approval-other-root"() {
-    const built = buildDecisionAmend(false);
-    findRecord({ ledger: built.evidence.approvals }, "approval", "key", "da2").parent_approval_ref = "da1";
     emit(built);
   },
   "dispatch-model"() {
@@ -1254,22 +1078,10 @@ const scenarios = {
     findRecord(built, "delegation", "id", "d2").policy_ref = "rp-old";
     emit(built);
   },
-  "dispatch-stale-old-key"() {
-    const built = buildRebind();
-    emit(built);
-  },
-  "dispatch-rebind-ok"() {
-    const built = buildRebind();
-    emit(built, { model: "opus" });
-  },
   "dispatch-stale-no-amendment"() {
     const built = buildRebind();
     built.ledger = built.ledger.filter((r) => !(r.record === "amendment" || r.record === "plan" && r.id === "r1" || r.record === "turn" && (r.key === "04b" || r.key === "03b") || r.record === "delegation" && r.id === "d6" || r.record === "attempt" && r.turn === "04b"));
     built.evidence.approvals = built.evidence.approvals.filter((a) => a.key === "ap1");
-    emit(built);
-  },
-  "dispatch-superseded"() {
-    const built = buildRebind();
     emit(built);
   },
   "insertion-plan-approval"() {
@@ -1480,34 +1292,6 @@ const scenarios = {
     built.evidence.policy.push(notFoundRecord({}));
     emit(built, { model: "opus" });
   },
-  "rebind-agent"() {
-    const variant = process.argv[3];
-    const built = buildRebind();
-    const old = findTurn(built.ledger, "03").dispatch_plan;
-    const replacement = findTurn(built.ledger, "03b").dispatch_plan;
-    const reviewer = (scope) => built.evidence.policy.push(agentRecord({ scope, effective_scope: scope, tools: ["read", "write"] }));
-    if (variant === "kept") {
-      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
-      Object.assign(replacement, { agent: "reviewer", agent_scope: "user" });
-      reviewer("user");
-    }
-    if (variant === "kept-default") replacement.agent = "general-purpose";
-    if (variant === "changed") {
-      replacement.agent = "reviewer";
-      reviewer(null);
-    }
-    if (variant === "dropped") {
-      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
-      reviewer("user");
-    }
-    if (variant === "scope-changed") {
-      Object.assign(old, { agent: "reviewer", agent_scope: "user" });
-      Object.assign(replacement, { agent: "reviewer", agent_scope: "both" });
-      reviewer("user");
-      reviewer("both");
-    }
-    emit(built, { model: "opus" });
-  },
   "cc-default"() {
     const variant = process.argv[3];
     const built = buildBase();
@@ -1581,7 +1365,7 @@ const scenarios = {
     const variant = process.argv[3] || "default";
     const here = process.cwd().split(path.sep).join("/");
     clearSiblings();
-    for (const name of ["r0-table.md", "next-steps.json", "expected.md", "policy.jsonl"]) fs.rmSync(name, { force: true });
+    for (const name of ["r0-table.md", "r0-presented", "next-steps.json", "expected.md", "policy.jsonl"]) fs.rmSync(name, { force: true });
     fs.rmSync("prior", { recursive: true, force: true });
     const built = buildBase();
     const turn = (key) => findTurn(built.ledger, key);
@@ -1628,6 +1412,23 @@ const scenarios = {
       items = [row(1, "survey the module layout", "survey", ["01", "02"]), items[1], row(3, "review the change", "review-dev", ["03"])];
       rows = [cellsOf("01", "1: survey the module layout"), cellsOf("02", "1: survey the module layout"), interactiveRow,
         cellsOf("03", "3: review the change")];
+    }
+    if (variant === "split-reasons" || variant === "split-same" || variant === "split-lead") {
+      const parallelText = variant === "split-lead" ? "1, saves 3 minutes" : "3, beside it, saves time";
+      items[1].split = { reason: null, exempt: "marks" };
+      items[2].split = { reason: "deliverable", text: "new: patch; previous: notes" };
+      items[3].split = { reason: "parallel", text: parallelText };
+      turn("01").mode_source = "step";
+      turn("02").mode_source = "inferred";
+      rows[0][2] = `survey (step) / ${dash}`;
+      rows[2][2] = `execute (inferred) / ${dash}`;
+      rows[1].push("none needed (the document sets a different model, thinking, agent or effort)");
+      rows[2].push("deliverable: new: patch; previous: notes");
+      rows[3].push(`parallel: ${parallelText} [${variant === "split-same" ? "same" : "different"} group]`);
+      if (variant === "split-same" || variant === "split-lead") {
+        prose.push("groups: r0; 01; 02,03");
+        rows[3][9] = "2";
+      }
     }
     let agents = "none";
     let policyRecords = null;
@@ -1790,6 +1591,7 @@ const scenarios = {
         ignored = "none";
       }
       stepsBlock = items.map((item) => `${item.item}. ${item.text}`);
+      if (variant === "steps-common") stepsBlock = ["Common to every step:", "Keep to the document.", "Report once.", "", ...stepsBlock];
     }
     if (variant === "two-plans") {
       built.ledger.splice(2, 0, { record: "plan", id: "r1", replaces: "r0", after_turn: "01", approval_ref: "ap2", contingency_policy_ref: null });
@@ -1821,6 +1623,7 @@ const scenarios = {
     if (variant === "no-route") find("02").dispatch_plan = { args: { model: "sonnet" } };
     if (variant === "bad-deadline") find("02").deadline = 0;
     const table = { plan: variant === "foreign-table" ? "r9" : "r0", source, items };
+    if (variant === "steps-common" || variant === "document-common") table.common = "Keep to the document.\nReport once.";
     if (variant === "table-no-items") table.items = [];
     const index = prose.join("\n") + "\n\n```jsonl\n" + records.map((r) => JSON.stringify(r)).join("\n") + "\n```\n";
     fs.writeFileSync("index.md", index.replace(/\n/g, eol));
@@ -1830,14 +1633,92 @@ const scenarios = {
     if (variant === "table-exists") fs.writeFileSync("r0-table.md", "other content\n");
     for (const cells of rows) if (cells[3] === "general-purpose (skill)") cells[3] = defaultCell + defaultSuffix;
     const lines = [
-      "| # | Step | Mode / Role | Agent | Effort | Model | Thinking | Route / Deadline | Project | Group |",
-      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-      ...rows.map((cells) => `| ${cells.join(" | ")} |`), "",
+      "| # | Step | Mode / Role | Agent | Effort | Model | Thinking | Route / Deadline | Project | Group | Split reason |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ...rows.map((cells) => `| ${(cells.length === 10 ? [...cells, "\u2014"] : cells).join(" | ")} |`), "",
       `Source: ${origin}`, "Same todolist: none", `Agents: ${agents}`, `Ignored metadata: ${ignored}`,
     ];
     if (stepsBlock !== null) lines.push("Steps:", ...stepsBlock);
+    if (variant === "document-common") lines.push("Common to every step:", "Keep to the document.", "Report once.");
     if (policyRecords !== null) writeJsonl("policy.jsonl", policyRecords);
     fs.writeFileSync("expected.md", lines.join("\n") + "\n");
+  },
+  "run-state"() {
+    const variant = process.argv[3] || "plain";
+    const crypto = require("crypto");
+    for (const name of ["r0-presented", "r0-started", "todolist.md", "steps.md", "document.md"]) fs.rmSync(name, { force: true });
+    process.argv[3] = "default";
+    scenarios["plan-table"]();
+    const sha = (content) => crypto.createHash("sha256").update(content, "utf8").digest("hex");
+    const table = JSON.parse(fs.readFileSync("r0-task-sources.json", "utf8"));
+    const here = process.cwd().split(path.sep).join("/");
+    const document = "1. survey the module layout\n2. discuss the options\n3. implement the fix\n4. review the change\n";
+    const steps = "1. survey the module layout\n2. implement the fix\n";
+    if (variant === "steps") {
+      fs.writeFileSync("document.md", document);
+      fs.writeFileSync("steps.md", steps);
+      table.source = { kind: "document", file: `${here}/steps.md`, heading_line: 0, sha256: sha(steps),
+        from: { file: `${here}/document.md`, heading_line: 0, sha256: sha(document), items: 4, marks: [] } };
+    } else {
+      fs.writeFileSync("todolist.md", document);
+      table.source = { kind: "document", file: `${here}/todolist.md`, heading_line: 0, sha256: sha(document) };
+    }
+    fs.writeFileSync("r0-task-sources.json", JSON.stringify(table));
+    if (variant === "approved") {
+      writeJsonl("approvals.jsonl", [{ record: "approval", key: "ap1", kind: "user-plan", event_ref: "user message: approved", parent_approval_ref: null, scope: "all steps" }]);
+    }
+  },
+  "mode-source"() {
+    const variant = process.argv[3] || "inferred";
+    const built = buildBase();
+    fs.rmSync("request.md", { force: true });
+    findTurn(built.ledger, "02").mode_source = { bad: "guess", "policy-planned": "policy", inferred: "inferred", "step-unnamed": "step", "step-named": "step" }[variant];
+    emit(built);
+    if (variant === "step-unnamed") fs.writeFileSync("request.md", "do the work as asked\n");
+    if (variant === "step-named") fs.writeFileSync("request.md", "please execute this\n");
+  },
+  "prompt-sources"() {
+    const variant = process.argv[3] || "common";
+    const { execFileSync } = require("child_process");
+    const fragments = JSON.parse(fs.readFileSync(path.join(process.env.MO_SCRIPTS_DIR, "prompt_fragments.json"), "utf8"));
+    const here = process.cwd().split(path.sep).join("/");
+    const built = buildBase();
+    for (const [key, step] of [["01", 1], ["02", 2], ["03", 3]]) findTurn(built.ledger, key).step = step;
+    const auto = ["steps-auto", "plain-auto"].includes(variant);
+    if (auto) built.evidence.approvals[0] = { ...built.evidence.approvals[0], kind: "auto-invocation", event_ref: "user message: run it --auto" };
+    if (variant === "no-record") built.evidence.approvals[0] = { ...built.evidence.approvals[0], key: "ap9" };
+    emit(built);
+    const steps = ["steps-auto", "steps-user", "no-record"].includes(variant);
+    const common = ["common", "steps-auto", "steps-user"].includes(variant) ? "Keep the public API unchanged.\nRun the suite before you report." : undefined;
+    const row = (item, text, mode, turns, source = "user") => ({ item, text, mode, turns, source, evidence: { approvalRef: "ap1" } });
+    fs.writeFileSync("r0-task-sources.json", JSON.stringify({
+      plan: "r0",
+      source: { kind: "document", file: `${here}/${steps ? "steps.md" : "todolist.md"}`, heading_line: 0, sha256: "e".repeat(64),
+        ...(steps ? { from: { file: `${here}/document.md`, heading_line: 0, sha256: "d".repeat(64), items: 3, marks: [] } } : {}) },
+      items: [row(1, "survey the module layout", "survey", ["01"]), row(2, "implement the fix", "execute", variant === "unlisted" ? ["02x"] : ["02"], variant === "model" ? "model" : "user"),
+        row(3, "review the change", "review-dev", ["03"])],
+      ...(common === undefined ? {} : { common }),
+    }));
+    const commonParagraph = `Common to every step:\nKeep the public API unchanged.\nRun the suite before you report.`;
+    const autoSteps = fragments.autoStepsTask.replaceAll("<document path>", () => `${here}/document.md`);
+    const calls = {
+      approved: [fragments.approvedTask], model: [fragments.modelTask], auto: [autoSteps], none: [],
+      "common-approved": [commonParagraph, fragments.approvedTask], "common-auto": [commonParagraph, autoSteps],
+      "common-both": [commonParagraph, autoSteps, fragments.approvedTask], "common-none": [commonParagraph],
+    };
+    for (const [name, paragraphs] of Object.entries(calls)) {
+      const task = ["Task: run the step", ...paragraphs, `Write your deliverable to: ${here}/02-execute.md`].join("\n\n");
+      fs.writeFileSync(`pi-${name}.json`, JSON.stringify({ ...piCall("host-ref-x"), task }));
+      fs.writeFileSync(`cc-${name}.json`, JSON.stringify({ ...ccCall("sonnet"), prompt: task }));
+    }
+    for (const harness of ["pi", "cc"]) {
+      const input = { harness, kind: "planned", mode: "execute", taskSource: variant === "model" ? "model" : "user", approval: auto ? "auto-invocation" : "user-plan",
+        sources: `${here}/r0-task-sources.json`, role: null, task: "implement the fix", part: null, inputs: [], project: null,
+        deliverable: `${here}/02-execute.md`, agent: "general-purpose",
+        ...(harness === "pi" ? { expectedResolution: "host-ref-x", timeout: 1800 } : { description: "run the step", model: "sonnet" }) };
+      fs.writeFileSync(`${harness}-assemble-input.json`, JSON.stringify(input));
+      fs.writeFileSync(`${harness}-assembled.json`, execFileSync(process.execPath, [path.join(process.env.MO_SCRIPTS_DIR, "assemble_turn.js"), `${here}/${harness}-assemble-input.json`], { encoding: "utf8" }));
+    }
   },
   "same-todolist"() {
     const variant = process.argv[3] || "one";
@@ -2005,6 +1886,30 @@ const scenarios = {
       changeRun(process.cwd(), "human", [`- continues: ${first}`]);
       return;
     }
+    if (variant === "gone") {
+      changeRun(process.cwd(), "human", [`- continues: ${sib("gone").split(path.sep).join("/")}`]);
+      return;
+    }
+    if (variant === "race-same" || variant === "race-other") {
+      changeRun(process.cwd(), "human", ["auto: --auto"]);
+      const mark = { record: "plan-change", cause: "02a", cause_kind: "human-decision", limit: 2, used: 0, granted: true, remaining: "02a-remaining.md" };
+      const other = { ...mark, cause: "01", cause_kind: "stale-plan", granted: false, remaining: "01-remaining.md" };
+      fs.writeFileSync("race-mark.json", JSON.stringify(variant === "race-same" ? mark : other) + "\n");
+      fs.writeFileSync("race.js", [
+        "\"use strict\";",
+        "const fs = require(\"fs\");",
+        "const write = fs.writeFileSync;",
+        "fs.writeFileSync = function writeFileSync(file, ...rest) {",
+        "  if (String(file).endsWith(\"plan-change.json\")) {",
+        "    fs.writeFileSync = write;",
+        "    write(file, fs.readFileSync(\"race-mark.json\"));",
+        "  }",
+        "  return write.call(fs, file, ...rest);",
+        "};",
+        "",
+      ].join("\n"));
+      return;
+    }
     changeRun(process.cwd(), variant === "conflict" ? "human" : variant, autoLines);
     if (variant === "conflict") {
       fs.writeFileSync("plan-change.json", JSON.stringify({ record: "plan-change", cause: "01", cause_kind: "stale-plan", limit: 0, used: 0, granted: false, remaining: "01-remaining.md" }) + "\n");
@@ -2028,8 +1933,8 @@ const scenarios = {
       return;
     }
     const prior = path.join(runsDir(), "prior");
-    fs.mkdirSync(prior);
-    if (variant !== "follow-up") fs.writeFileSync(path.join(prior, "plan-change.json"), mark(variant === "granted"));
+    if (variant !== "gone") fs.mkdirSync(prior);
+    if (variant !== "follow-up" && variant !== "gone") fs.writeFileSync(path.join(prior, "plan-change.json"), mark(variant === "granted"));
     fs.writeFileSync("index.md", ["# Run index", "", `- continues: ${prior.split(path.sep).join("/")}`, "", "```jsonl",
       ...stamp(built.ledger).map((r) => JSON.stringify(r)), "```", ""].join("\n"));
   },
@@ -2038,6 +1943,59 @@ const scenarios = {
     built.evidence.approvals[0].kind = "auto-invocation";
     built.evidence.approvals[0].event_ref = "user invocation: /orchestrator --auto=3 plan.md";
     emit(built);
+  },
+  settled() {
+    const [settler, layout, cause, keep] = process.argv.slice(3);
+    clearSiblings();
+    fs.rmSync("plan-change.json", { force: true });
+    for (const name of fs.readdirSync(".")) {
+      if (keep !== "keep" && name.endsWith("-remaining.md")) fs.rmSync(name, { recursive: true, force: true });
+    }
+    const built = buildBase();
+    const ledger = built.ledger;
+    for (const key of ["01", "02"]) {
+      Object.assign(findRecord(built, "attempt", "turn", key), { reported_status: "needs-decision", effective_status: "needs-decision" });
+    }
+    const decisionTurn = (origin, key) => ({ ...deepCopy(findTurn(ledger, origin)), key, kind: "decision-turn", parent: origin, inherits: null,
+      inputs: [origin], mode: "review-dev", effort: "ultra", effort_source: "policy-effort",
+      budget_refs: { recovery_owner: origin, decision_owner: origin, restart_owner: key },
+      selection: { ...deepCopy(findTurn(ledger, origin).selection), resolution_ref: `res-${key}` } });
+    const ran = (turn, file) => [
+      { record: "delegation", id: `ds${turn.key}`, owner: turn.key, owner_kind: "turn", plan: "r0", approval_ref: "ap1",
+        resolution_ref: turn.selection.resolution_ref, policy_ref: "rp1", route: "native-subagent", actual_selection_args: deepCopy(turn.dispatch_plan.args),
+        call_ref: `task-${turn.key}`, reported_model: null, reported_thinking: null },
+      { record: "attempt", turn: turn.key, attempt: 1, delegation_id: `ds${turn.key}`, reported_status: "ok", effective_status: "ok", file },
+    ];
+    const first = settler === "human" ? [{ record: "decision", key: "01a", parent: "01", decider: "human", file: "01a-decision.md" }]
+      : [decisionTurn("01", "01a")];
+    if (settler !== "human") first.push(...ran(first[0], "01a-review-dev.md"));
+    ledger.splice(ledger.indexOf(findRecord(built, "attempt", "turn", "01")) + 1, 0, ...first);
+    if (cause === "human") ledger.push({ record: "decision", key: "02a", parent: "02", decider: "human", file: "02a-decision.md" });
+    if (cause === "llm" || cause === "pending") {
+      const turn = decisionTurn("02", "02a");
+      ledger.push(turn, ...(cause === "llm" ? ran(turn, "02a-review-dev.md") : []));
+    }
+    const row = (item, text, mode, turns) => ({ item, text, mode, turns, source: "user", evidence: { approvalRef: "ap1" } });
+    const items = layout === "joined"
+      ? [row(1, "survey and implement", "execute", ["01", "02"]), row(2, "review the change", "review-dev", ["03"])]
+      : [row(1, "survey the module layout", "survey", ["01"]), row(2, "implement the fix", "execute", ["02"]), row(3, "review the change", "review-dev", ["03"])];
+    fs.writeFileSync("r0-task-sources.json", JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64) }, items }));
+    fs.writeFileSync("index.md", ["# Run index", "", "```jsonl", ...stamp(ledger).map((r) => JSON.stringify(r)), "```", ""].join("\n"));
+    const standing = `   Already done: 01-survey.md, ${settler === "human" ? "01a-decision.md" : "01a-review-dev.md"}`;
+    const expected = layout === "joined" ? ["1. survey and implement", standing, "2. review the change"] : ["1. implement the fix", "2. review the change"];
+    fs.writeFileSync("expected.md", expected.join("\n") + "\n");
+  },
+  "start-mark"() {
+    const [mark, kind] = process.argv.slice(3);
+    clearSiblings();
+    const built = buildBase();
+    built.ledger = built.ledger.filter((r) => r.record !== "delegation" && r.record !== "attempt");
+    if (kind === "auto-invocation") Object.assign(built.evidence.approvals[0], { kind, event_ref: "user invocation: /orchestrator --auto plan.md" });
+    if (kind === "missing") built.evidence.approvals[0].key = "ap9";
+    emit(built);
+    for (const name of ["r0-task-sources.json", "r0-table.md", "r0-started"]) fs.rmSync(name, { recursive: true, force: true });
+    if (mark === "directory") fs.mkdirSync("r0-started");
+    else fs.writeFileSync("r0-started", `${mark}\n`);
   },
   "end-report"() {
     const variant = process.argv[3] || "ended";
@@ -2276,40 +2234,14 @@ expect_ok "dispatch-check positive: Claude Code call" dispatch-check --file ledg
 expect_refused "dispatch-check refuses a turn the ledger lacks" "turn unresolved: 09" dispatch-check --file ledger.jsonl --turn 09 --call pi.json "${EV[@]}"
 expect_violation "validate without evidence files fails closed" "approval evidence required" validate --file ledger.jsonl
 
-build rebind
-expect_ok "rebind positive passes audit" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Claude Code call" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
-expect_ok "dispatch-check on the rebind's approved binding with its first turn's remaining file: Pi call" dispatch-check --file ledger.jsonl --turn 04b --call pi.json "${EV[@]}"
-
-build "dispatch-no-remaining"
-with_calls expect_refused "dispatch-check refuses a rebind whose first turn has no remaining file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" 04b "${EV[@]}"
-expect_lacks "the rebind refusal states the missing file and no next step" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" "run remaining-steps" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
-expect_ok "dispatch-check needs no remaining file for the rebind of a planned turn" dispatch-check --file ledger.jsonl --turn 03b --call pi.json "${EV[@]}"
-
-build "dispatch-own-remaining"
-with_calls expect_refused "dispatch-check refuses a rebind whose only remaining file is named after its own key" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file in the run directory" 04b "${EV[@]}"
-
-build "dispatch-remaining-dir"
-expect_refused "dispatch-check refuses a first turn's remaining path that is not a regular file" "04a-remaining.md (the remaining-steps file of 04b's first turn 04a) is not a regular file" dispatch-check --file ledger.jsonl --turn 04b --call cc.json --deadline 1800 "${EV[@]}"
-
-build rebind-chain 04a
-expect_ok "a two-step rebind chain passes audit" audit --file ledger.jsonl "${EV[@]}"
-with_calls expect_out "dispatch-check follows a two-step rebind chain to its first turn's remaining file" "dispatch-check turn=04c" 04c "${EV[@]}"
-
-build rebind-chain 04b 04c
-with_calls expect_refused "dispatch-check refuses a two-step rebind chain whose first turn has no remaining file" "04a-remaining.md (the remaining-steps file of 04c's first turn 04a) is not a regular file in the run directory" 04c "${EV[@]}"
-
 build decision-remaining
 with_calls expect_refused "dispatch-check refuses a first-appearance decision turn without its remaining file" "02a-remaining.md is not a regular file in the run directory" 02a "${EV[@]}"
 
 build decision-remaining 02a
 with_calls expect_out "dispatch-check accepts a first-appearance decision turn with its remaining file" "dispatch-check turn=02a" 02a "${EV[@]}"
 
-build "dispatch-stale-old-key"
-with_calls expect_refused "dispatch-check refuses the stale key" "is superseded by amend-1" 04a "${EV[@]}"
-
 build "dispatch-stale-no-amendment"
-with_calls expect_refused "dispatch-check refuses a stale key with no amendment yet" "stale-plan; replan and approval required" 04a "${EV[@]}"
+with_calls expect_refused "dispatch-check refuses a stale key" "stale-plan; replan and approval required" 04a "${EV[@]}"
 
 build "dispatch-blocked"
 with_calls expect_refused "dispatch-check refuses a blocked turn" "is blocked; no re-dispatch" 03 "${EV[@]}"
@@ -2434,15 +2366,6 @@ CASES
 build agent-superseded
 expect_ok "a superseded turn that names a not-found agent does not fail the audit" audit --file ledger.jsonl "${EV[@]}"
 
-for variant in kept kept-default; do
-  build rebind-agent "$variant"
-  expect_ok "rebind-agent $variant: a rebind that keeps the agent and scope passes the audit" audit --file ledger.jsonl "${EV[@]}"
-done
-for variant in changed dropped scope-changed; do
-  build rebind-agent "$variant"
-  expect_violation "rebind-agent $variant: a rebind that changes the agent or scope is rejected" "rebind keeps the agent and agent scope" audit --file ledger.jsonl "${EV[@]}"
-done
-
 for variant in plain inherited inherited-scope debug-default; do
   build inserted-agents "$variant"
   expect_ok "inserted-agents $variant: validate accepts the inserted turns' agents" validate --file ledger.jsonl "${EV[@]}"
@@ -2531,6 +2454,7 @@ mkdir -p "$mutant_dir"
 for name in delegation_plan gate_util task_sources taskflow_pj; do
   cp "$root/scripts/$name.js" "$mutant_dir/$name.js"
 done
+cp "$root/scripts/prompt_fragments.json" "$mutant_dir/prompt_fragments.json"
 real_script=$script
 while IFS='|' read -r label original replacement call scoped reason; do
   cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
@@ -2617,22 +2541,6 @@ script="$mutant_dir/delegation_plan.js"
 expect_ok "control: a dispatch-check without the agent comparison passes a Pi call naming another agent than the legacy plan's" dispatch-check --file ledger.jsonl --turn 03 --call call-pi-other-agent.json "${EV[@]}"
 script=$real_script
 
-build rebind-agent changed
-cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
-(cd "$tmp" && node -e '
-  const fs = require("fs");
-  const file = process.argv[1];
-  const source = fs.readFileSync(file, "utf8");
-  const original = "this.check((entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)";
-  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
-  fs.writeFileSync(file, source.replace(original, "this.check(true || (entry.dispatch_plan?.agent ?? this.runDefault) === (old.dispatch_plan?.agent ?? this.runDefault)"));
-' "$mutant_dir/delegation_plan.js")
-script="$mutant_dir/delegation_plan.js"
-expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the agent" audit --file ledger.jsonl "${EV[@]}"
-build rebind-agent scope-changed
-expect_ok "control: an audit without the rebind agent comparison passes a rebind that changes the scope" audit --file ledger.jsonl "${EV[@]}"
-script=$real_script
-
 build "v1-ledger"
 expect_refused "v1 ledger is refused" "not a mo-delegation-v2 ledger" validate --file ledger.jsonl "${EV[@]}"
 
@@ -2644,22 +2552,6 @@ expect_violation "unlisted turn key is rejected" "unlisted key: model" validate 
 
 build "missing-key"
 expect_violation "missing required key is rejected" "missing key: effort_source" validate --file ledger.jsonl "${EV[@]}"
-
-build "rebind-kind"
-expect_violation "rebind kind change is rejected" "rebind keeps kind" audit --file ledger.jsonl "${EV[@]}"
-
-build "rebind-budget"
-expect_violation "rebind budget_refs change is rejected" "rebind keeps budget_refs" audit --file ledger.jsonl "${EV[@]}"
-
-build "rebind-parent"
-expect_violation "rebind loop parent change is rejected" "rebind keeps the loop parent" audit --file ledger.jsonl "${EV[@]}"
-
-build "rebind-cycle"
-expect_violation "rebind cycle is rejected" "rebinds chain is cyclic" audit --file ledger.jsonl "${EV[@]}"
-expect_refused "dispatch-check stops at a rebind cycle on the last turn reached" "90b-remaining.md (the remaining-steps file of 90a's first turn 90b) is not a regular file in the run directory" dispatch-check --file ledger.jsonl --turn 90a --call cc.json --deadline 1800 "${EV[@]}"
-
-build "rebind-branch"
-expect_violation "branching rebinds are rejected" "branching successors rebind one target" audit --file ledger.jsonl "${EV[@]}"
 
 build "decision-rerun-human-parent"
 expect_ok "decision-rerun may name the human decision record as parent and input" validate --file ledger.jsonl "${EV[@]}"
@@ -2709,13 +2601,12 @@ expect_violation "stale-plan with a reported status is rejected" "effective-only
 build "stale-retry"
 expect_violation "attempt after stale-plan on the same key is rejected" "no attempt after stale-plan" audit --file ledger.jsonl "${EV[@]}"
 
-build "stale-successor"
-expect_violation "dynamic successor of a stale turn without an amendment is rejected" "without an amendment superseding it" audit --file ledger.jsonl "${EV[@]}"
-
 build "contradiction-ok"
 expect_violation "reported model contradiction without blocked is rejected" "turn must be blocked" audit --file ledger.jsonl "${EV[@]}"
 build "contradiction-ok" blocked
 expect_ok "audit accepts a correctly blocked model contradiction" audit --file ledger.jsonl "${EV[@]}"
+build "contradiction-ok" successor
+expect_lacks "audit sends more work after a blocked contradiction to a new plan, not to an amendment" "reported model contradiction: dynamic successor 02a of 02; more work after the contradiction needs the plan made again (plan-change)" "amendment" audit --file ledger.jsonl "${EV[@]}"
 
 build "delegation-orphan"
 expect_violation "delegation without an attempt is rejected" "at least one attempt" audit --file ledger.jsonl "${EV[@]}"
@@ -2737,49 +2628,11 @@ expect_violation "model and effort together are rejected" "exactly one of model|
 build "route-mismatch"
 expect_violation "delegation route disagreement is rejected" "delegation route agrees with dispatch_plan" audit --file ledger.jsonl "${EV[@]}"
 
-build "superseded-attempt"
-expect_violation "attempt for a superseded turn is rejected" "attempt for a superseded turn" audit --file ledger.jsonl "${EV[@]}"
-
-build "incomplete-supersedes"
-expect_violation "incomplete tail supersedes is rejected" "is not superseded" audit --file ledger.jsonl "${EV[@]}"
-
 build "todolist-parent"
 expect_violation "amendment-derived planned turn with a parent is rejected" "planned turn has null parent" audit --file ledger.jsonl "${EV[@]}"
 
 build "decision-amend-actual-shape"
 expect_violation "string replacement and numeric item records are rejected" "FAILED 4 violation(s)" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-stands"
-expect_ok "an amendment parented by a decision turn whose option stood validates" validate --file ledger.jsonl "${EV[@]}"
-expect_ok "audit accepts an amendment parented by a decision turn whose option stood" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-rerun"
-expect_ok "an amendment parented by a decision turn after a decision-rerun validates" validate --file ledger.jsonl "${EV[@]}"
-expect_ok "audit accepts an amendment parented by a decision turn after a decision-rerun" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-parent-missing"
-expect_violation "an amendment whose parent names no record is rejected" "parent unresolved: 02z" validate --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-human-parent"
-expect_ok "audit accepts an amendment parented by a human decision record under a bound user-plan approval" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-replaced"
-expect_violation "a tail plan approved by the replaced plan's own approval is rejected" "is also the approval of plan r0" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-reused-bound"
-expect_violation "a tail approval that another plan already uses is rejected even when its event_ref is bound" "is also the approval of plan r0" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-no-sha"
-expect_violation "a tail approval whose event_ref omits the source_sha256 is rejected" "does not name the amendment source_sha256" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-no-parent"
-expect_violation "a tail approval whose event_ref omits the parent key is rejected" "does not name the amendment parent" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-approval-other-root"
-expect_violation "a derived tail approval not rooted at the replaced plan's approval is rejected" "decision-turn parent needs" audit --file ledger.jsonl "${EV[@]}"
-
-build "decision-amend-human-derived"
-expect_violation "a derived tail approval under a human decision parent is rejected" "human decision parent needs a user-plan approval" audit --file ledger.jsonl "${EV[@]}"
 
 build "dispatch-model"
 expect_violation "a Claude Code call model on a turn with no approved model is rejected" "dispatch model differs from the approved resolution (opus vs null)" dispatch-check --file ledger.jsonl --turn 03 --call cc.json --deadline 1800 "${EV[@]}"
@@ -2830,9 +2683,6 @@ build "legacy-run"
 expect_ok "a run recorded with permission records and old route states is read" audit --file ledger.jsonl "${EV[@]}"
 expect_ok "a recorded old-vocabulary run still validates" validate --file ledger.jsonl "${EV[@]}"
 expect_ok "dispatch-check skips route-policy records in the old state vocabulary" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
-
-build "dispatch-superseded"
-with_calls expect_refused "dispatch-check refuses a superseded key" "is superseded by amend-1" 03 "${EV[@]}"
 
 build deadlines ok
 expect_ok "a ledger recording a deadline on every turn and delegation validates" validate --file ledger.jsonl "${EV[@]}"
@@ -2950,7 +2800,7 @@ expect_ok "v2 ledger inside an .md index validates" validate --file index.md "${
 
 build step-sources match
 expect_ok "audit accepts integer steps that name the source item of each planned turn" audit --file ledger.jsonl "${EV[@]}"
-with_calls expect_out "dispatch-check accepts a turn whose step matches its source table and amendment item" "dispatch-check turn=04" 04 "${EV[@]}"
+with_calls expect_out "dispatch-check accepts a turn whose step matches its source table" "dispatch-check turn=04" 04 "${EV[@]}"
 
 build step-sources other-item
 expect_violation "audit rejects a step that names another item" "line 19 (turn 05): step 1 does not match r1-task-sources.json (items listing 05: 2)" audit --file ledger.jsonl "${EV[@]}"
@@ -2995,7 +2845,7 @@ step-agree|dyn-origin-text|02b|an origin turn whose step is text
 CASES
 
 build step-agree match
-expect_ok "audit accepts dynamic and replacement steps that agree with their origin turns and amendment items" audit --file ledger.jsonl "${EV[@]}"
+expect_ok "audit accepts dynamic steps that agree with their origin turns" audit --file ledger.jsonl "${EV[@]}"
 with_calls expect_out "dispatch-check accepts a dynamic turn whose step equals its origin turn's" "dispatch-check turn=02b" 02b "${EV[@]}"
 
 build step-agree dyn-02a
@@ -3038,35 +2888,27 @@ dyn-origin-missing|a dynamic turn whose origin turn is not in the ledger
 planned-suffix|a planned turn with a suffixed key
 CASES
 
-build step-agree repl-step
-expect_violation "audit rejects a replacement turn whose step differs from its amendment_item" "(turn 04): step 2 does not match amendment_item \"1\"" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "validate does not compare a replacement turn's step with its amendment_item" validate --file ledger.jsonl "${EV[@]}"
-expect_ok "dispatch-check of another turn ignores a replacement turn's step mismatch" dispatch-check --file ledger.jsonl --turn 05 --call pi.json "${EV[@]}"
-with_calls expect_violation "dispatch-check rejects a replacement turn whose step differs from its amendment_item" "(turn 04): step 2 does not match amendment_item \"1\"" 04 "${EV[@]}"
-
-build step-agree repl-item
-expect_violation "audit rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" audit --file ledger.jsonl "${EV[@]}"
-expect_ok "validate does not compare a replacement turn's amendment_item with its step" validate --file ledger.jsonl "${EV[@]}"
-expect_violation "dispatch-check rejects a replacement turn whose amendment_item differs from its step" "(turn 04): step 1 does not match amendment_item \"2\"" dispatch-check --file ledger.jsonl --turn 04 --call cc.json --deadline 1800 "${EV[@]}"
-
-for cause in model-resolution policy user-revision; do
-  build step-agree repl-cause "$cause"
-  expect_ok "audit skips the amendment_item comparison for a $cause amendment" audit --file ledger.jsonl "${EV[@]}"
-done
-
-while IFS='|' read -r variant what; do
-  build step-agree "$variant"
-  expect_ok "audit skips the amendment_item comparison for $what" audit --file ledger.jsonl "${EV[@]}"
-done <<'CASES'
-repl-text|replacement turns whose steps are text
-repl-rebind|a replacement turn that rebinds a superseded turn
-CASES
-
-build step-agree repl-no-amendment
-expect_lacks "audit reports a missing amendment through the reference check only" "amendment_ref unresolved: amend-9" "does not match amendment_item" audit --file ledger.jsonl "${EV[@]}"
-
 clean_remaining() {
   rm -f "$tmp"/*-remaining.md "$tmp"/*-task-sources.json
+}
+
+expect_same() {
+  local label=$1 expected=$2 actual=$3
+  if ! cmp -s "$tmp/$expected" "$tmp/$actual"; then
+    printf 'FAIL %s: %s differs from %s\n' "$label" "$actual" "$expected" >&2
+    diff "$tmp/$expected" "$tmp/$actual" >&2 || true
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
+expect_not_same() {
+  local label=$1 expected=$2 actual=$3
+  if [[ ! -f "$tmp/$actual" ]] || cmp -s "$tmp/$expected" "$tmp/$actual"; then
+    printf 'FAIL %s: %s is missing or equals %s\n' "$label" "$actual" "$expected" >&2
+    exit 1
+  fi
+  pass=$((pass + 1))
 }
 
 clean_remaining
@@ -3078,8 +2920,8 @@ expect_out "remaining-steps writes the unexecuted items" "03a-remaining.md items
 expect_out "remaining-steps accepts an identical re-run without writing" "03a-remaining.md items=3" remaining-steps --file index.md --key 03a
 (cd "$tmp" && cmp expected.md 03a-remaining.md)
 (cd "$tmp" && node -e 'require("node:assert/strict").equal(require("node:fs").statSync("03a-remaining.md").mtimeMs, 1e12, "an identical re-run leaves the file unwritten")')
-expect_out "remaining-steps writes the file for a key the ledger already holds" "02a-remaining.md items=3" remaining-steps --file index.md --key 02a
-(cd "$tmp" && cmp expected.md 02a-remaining.md)
+expect_out "remaining-steps writes the file for a key the ledger already holds and lists that key's step, though the ledger shows it done" "02a-remaining.md items=4" remaining-steps --file index.md --key 02a
+(cd "$tmp" && cmp expected-02a.md 02a-remaining.md)
 for key in 02 03A 03a1 a; do
   expect_usage "remaining-steps rejects the key $key" "invalid decision turn key: $key" remaining-steps --file index.md --key "$key"
 done
@@ -3597,6 +3439,64 @@ llm-blocked|--auto|02a|plan-change cause=02a|if (kind === null) refuse(|if (fals
 conflict|--auto|02a|unchanged|if (held !== null && !held.equals(Buffer.from(content, "utf8"))) refuse(|if (false) refuse(|without the mark comparison another plan change's mark is taken as this one
 CASES
 
+for settler in human llm; do
+  build settled "$settler" items human
+  expect_out "plan-change after a step a $settler decision settled marks the plan change" "plan-change cause=02a auto=no limit=0 used=0 remaining=" plan-change --file index.md --cause 02a
+  expect_same "the remaining steps leave out the step a $settler decision settled and list the step whose decision changed the plan" expected.md 02a-remaining.md
+  build settled "$settler" joined human
+  expect_out "plan-change after a $settler decision settled one turn of a step marks the plan change" "plan-change cause=02a auto=no limit=0 used=0 remaining=" plan-change --file index.md --cause 02a
+  expect_same "the remaining steps name the deliverable a $settler decision let stand and the record that settled it" expected.md 02a-remaining.md
+done
+build settled llm items pending
+expect_out "remaining-steps for a decision turn not yet run lists its own step" "02a-remaining.md items=2" remaining-steps --file index.md --key 02a
+expect_same "the decision turn's remaining steps leave out the step a decision turn settled" expected.md 02a-remaining.md
+build settled llm items llm keep
+expect_out "plan-change after that decision turn ended ok takes the remaining steps written before it ran" "plan-change cause=02a auto=no limit=0 used=0 remaining=" plan-change --file index.md --cause 02a
+expect_same "the remaining steps are still the ones written before the decision turn ran" expected.md 02a-remaining.md
+
+build settled human items human
+mutate 'if (record.record === "decision") return true;' ''
+script=$mutant_dir/delegation_plan.js
+expect_out "control setup: a plan-change that counts no human decision still marks the plan change" "plan-change cause=02a" plan-change --file index.md --cause 02a
+script=$real_script
+expect_not_same "control: without the decision records the remaining steps list the step a human decision settled again" expected.md 02a-remaining.md
+build settled human items human
+mutate 'const settled = (turn) => turn !== own && done(turn);' 'const settled = (turn) => done(turn);'
+script=$mutant_dir/delegation_plan.js
+expect_out "control setup: a plan-change that does not hold the cause's step open still marks the plan change" "plan-change cause=02a" plan-change --file index.md --cause 02a
+script=$real_script
+expect_not_same "control: without holding the cause's step open the remaining steps leave out the step whose decision changed the plan" expected.md 02a-remaining.md
+clean_remaining
+build remaining-steps main
+script=$mutant_dir/delegation_plan.js
+expect_out "control: without holding the key's step open remaining-steps leaves out the step its decision turn is for" "02a-remaining.md items=3" remaining-steps --file index.md --key 02a
+script=$real_script
+
+build plan-change race-same
+NODE_OPTIONS="--require ./race.js" expect_out "plan-change takes a mark a concurrent call wrote with its own content as unchanged" "remaining.md unchanged" plan-change --file index.md --cause 02a
+expect_same "the mark the concurrent call wrote is left as written" race-mark.json plan-change.json
+build plan-change race-other
+NODE_OPTIONS="--require ./race.js" expect_refused "plan-change refuses a mark a concurrent call wrote for another plan change" "plan-change.json already marks another plan change" plan-change --file index.md --cause 02a
+expect_same "the other plan change's mark is left as written" race-mark.json plan-change.json
+build plan-change race-other
+mutate 'if (!raced.equals(Buffer.from(content, "utf8"))) refuse(' 'if (false) refuse('
+script=$mutant_dir/delegation_plan.js
+NODE_OPTIONS="--require ./race.js" expect_out "control: without comparing a concurrent mark another plan change's mark is taken as this one" "unchanged" plan-change --file index.md --cause 02a
+script=$real_script
+
+build plan-change gone
+expect_refused "auto-budget refuses a continues: line that names no directory" "which is not an existing directory" auto-budget --file index.md
+expect_refused "plan-change refuses a continues: line that names no directory" "which is not an existing directory" plan-change --file index.md --cause 02a
+if [[ -e "$tmp/plan-change.json" || -e "$tmp/02a-remaining.md" ]]; then
+  printf 'FAIL gone: a refused plan-change wrote a file\n' >&2
+  exit 1
+fi
+pass=$((pass + 1))
+mutate 'if (!directory) refuse(' 'if (false) refuse('
+script=$mutant_dir/delegation_plan.js
+expect_out "control: without the directory check a continues: line that names nothing reads as no earlier run" "auto-budget limit=0 used=0" auto-budget --file index.md
+script=$real_script
+
 build replan-dispatch marked
 with_calls expect_refused "dispatch-check refuses a turn of a run whose plan changed" "plan-change.json marks a plan change in this run" 03 "${EV[@]}"
 build replan-dispatch user
@@ -3624,7 +3524,15 @@ mutate 'checker.check(approval === "user-plan",' 'checker.check(true,'
 script=$mutant_dir/delegation_plan.js
 expect_out "control: without the approval check a re-plan run the user has to approve is dispatched under an auto-invocation" "dispatch-check turn=01" dispatch-check --file index.md --turn 01 --call pi.json "${EV[@]}"
 build replan-dispatch user
-expect_out "control: without the approval check it is dispatched without the approval evidence" "dispatch-check turn=01" dispatch-check --file index.md --turn 01 --call pi.json
+expect_lacks "control: without the approval check only the start check rejects it without the approval evidence" "the plan's approval record must be user-plan (got no approval evidence)" "its plan needs the user's approval" dispatch-check --file index.md --turn 01 --call pi.json
+script=$real_script
+
+build replan-dispatch gone
+expect_refused "dispatch-check refuses the first dispatch of a run whose continues: line names no directory: Pi call" "which is not an existing directory" dispatch-check --file index.md --turn 01 --call pi.json "${EV[@]}"
+expect_refused "dispatch-check refuses the first dispatch of a run whose continues: line names no directory: Claude Code call" "which is not an existing directory" dispatch-check --file index.md --turn 01 --call cc.json --deadline 1800 "${EV[@]}"
+mutate 'if (!directory) refuse(' 'if (false) refuse('
+script=$mutant_dir/delegation_plan.js
+expect_out "control: without the directory check the first dispatch of that run passes" "dispatch-check turn=01" dispatch-check --file index.md --turn 01 --call pi.json "${EV[@]}"
 script=$real_script
 
 case $(uname -s) in
@@ -3644,5 +3552,294 @@ case $(uname -s) in
     script=$native_script
     ;;
 esac
+
+expect_file() {
+  local label=$1 name=$2
+  if [[ ! -f "$tmp/$name" ]]; then
+    printf 'FAIL %s: %s is missing\n' "$label" "$name" >&2
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
+expect_no_file() {
+  local label=$1 name=$2
+  if [[ -e "$tmp/$name" ]]; then
+    printf 'FAIL %s: %s exists\n' "$label" "$name" >&2
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
+mutate() {
+  local original=$1 replacement=$2
+  cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+  (cd "$tmp" && node -e '
+    const fs = require("fs");
+    const [file, original, replacement] = process.argv.slice(1);
+    const source = fs.readFileSync(file, "utf8");
+    if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
+    fs.writeFileSync(file, source.replace(original, replacement));
+  ' "$mutant_dir/delegation_plan.js" "$original" "$replacement")
+}
+
+real_script=$script
+
+for variant in split-reasons split-same split-lead steps-common; do
+  build plan-table "$variant"
+  expect_table "plan-table draws the $variant plan with its split reasons, mode sources and common block" plan-table --file index.md
+  expect_table "plan-table draws the $variant plan again with the same bytes" plan-table --file index.md
+done
+build plan-table split-lead
+mutate '      const lead = /^\s*(\d+)/.exec(String(split.text));' '      const lead = /(\d+)(?!.*\d)/.exec(String(split.text));'
+script="$mutant_dir/delegation_plan.js"
+expect_not_table "control: reading the last number of a parallel reason as its partner puts it in the wrong group" plan-table --file index.md
+script=$real_script
+build plan-table document-common
+expect_table "plan-table shows the block common to every step of a source whose steps no model wrote" plan-table --file index.md
+build plan-table document-common
+mutate '  } else if (table.common !== undefined) {' '  } else if (false) {'
+script="$mutant_dir/delegation_plan.js"
+expect_not_table "control: without that branch the table leaves out the block common to every step" plan-table --file index.md
+script=$real_script
+
+build plan-table default
+expect_table "plan-table draws a plan and presents it" plan-table --file index.md
+expect_file "a plan-table without --auto leaves the presented mark" r0-presented
+expect_table "plan-table draws the same plan again once it is presented" plan-table --file index.md
+build plan-table default
+expect_table "plan-table --auto draws the plan" plan-table --file index.md --auto
+expect_no_file "a plan-table --auto leaves no presented mark" r0-presented
+expect_refused "a table drawn with --auto cannot be presented afterwards" "was drawn with --auto and is not presented" plan-table --file index.md
+expect_table "plan-table --auto draws the same table again" plan-table --file index.md --auto
+build plan-table default
+mutate '        fs.writeFileSync(presented, "presented\n", { flag: "wx" });' '        void presented;'
+script="$mutant_dir/delegation_plan.js"
+expect_table "control: a plan-table that writes no presented mark still draws the plan" plan-table --file index.md
+script=$real_script
+expect_no_file "control: without the presented write no mark is left" r0-presented
+build plan-table default
+(cd "$tmp" && node "$script" plan-table --file index.md --auto > /dev/null)
+mutate '    } else if (!fs.existsSync(presented)) {' '    } else if (false) {'
+script="$mutant_dir/delegation_plan.js"
+expect_table "control: without the presented check a table drawn with --auto is presented" plan-table --file index.md
+script=$real_script
+
+for variant in plain steps; do
+  build run-state "$variant"
+  (cd "$tmp" && node "$script" plan-table --file index.md > /dev/null)
+  expect_out "plan-state finds the presented $variant plan" "state=presented" plan-state --file index.md
+done
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null)
+expect_out "plan-state names the run directory" "run=" plan-state --file index.md
+expect_out "plan-state accepts the input that names the plan's source" "state=presented" plan-state --file index.md --input todolist.md
+expect_out "plan-state refuses another input" "state=none reason=other-input" plan-state --file index.md --input elsewhere.md
+(cd "$tmp" && printf '5. one more\n' >> todolist.md)
+expect_out "plan-state sees a document that changed since the plan" "state=none reason=document-changed" plan-state --file index.md
+build run-state steps
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && printf '3. one more\n' >> steps.md)
+expect_out "plan-state sees a steps.md edited since the plan" "state=edited" plan-state --file index.md
+expect_out "plan-state accepts the original document as the input of a steps.md plan" "state=edited" plan-state --file index.md --input document.md
+(cd "$tmp" && printf '5. one more\n' >> document.md)
+expect_out "plan-state sees the document of a steps.md plan change" "state=none reason=document-changed" plan-state --file index.md
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md --auto > /dev/null)
+expect_out "plan-state does not take a plan drawn with --auto for a presented one" "state=none reason=not-presented" plan-state --file index.md
+build run-state approved
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null)
+expect_out "plan-state does not take an approved plan for one waiting" "state=none reason=approved" plan-state --file index.md
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && printf 'user-plan\n' > r0-started)
+expect_out "plan-state does not take a started plan for one waiting" "state=none reason=started" plan-state --file index.md
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null)
+mutate '  if (!fs.existsSync(path.join(run, `${plan.id}${PRESENTED_SUFFIX}`))) return none("not-presented");' '  void 0;'
+script="$mutant_dir/delegation_plan.js"
+build run-state plain
+(cd "$tmp" && node "$real_script" plan-table --file index.md --auto > /dev/null)
+expect_out "control: without the presented check a plan drawn with --auto is found presented" "state=presented" plan-state --file index.md
+script=$real_script
+
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null)
+expect_out "start-run starts a presented plan on the user's approval" "start-run plan=r0 approval=user-plan" start-run --file index.md --approval user-plan
+expect_file "start-run leaves the execution mark" r0-started
+expect_refused "start-run does not start a plan twice" "plan r0 has started already" start-run --file index.md --approval user-plan
+expect_refused "start-run does not start a started plan on another approval" "plan r0 has started already" start-run --file index.md --approval auto-invocation
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null)
+expect_refused "start-run does not start a presented plan under an auto-invocation" "was presented, so it starts on the user's approval" start-run --file index.md --approval auto-invocation
+expect_no_file "a refused start-run leaves no execution mark" r0-started
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md --auto > /dev/null)
+expect_refused "start-run does not start a plan nobody saw under the user's approval" "was never presented" start-run --file index.md --approval user-plan
+expect_out "start-run starts a plan drawn with --auto under an auto-invocation" "start-run plan=r0 approval=auto-invocation" start-run --file index.md --approval auto-invocation
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && printf '5. one more\n' >> todolist.md)
+expect_refused "start-run refuses a plan whose document changed" "the document the plan was drawn from has changed" start-run --file index.md --approval user-plan
+build run-state steps
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && printf '3. one more\n' >> steps.md)
+expect_refused "start-run refuses a plan whose steps.md changed" "steps.md has changed since the plan was drawn" start-run --file index.md --approval user-plan
+expect_no_file "a start-run refused for a changed file leaves no execution mark" r0-started
+expect_usage "start-run needs a known approval" "--approval must be one of" start-run --file index.md --approval guess
+build run-state plain
+(cd "$tmp" && node "$script" plan-table --file index.md --auto > /dev/null)
+mutate '  if (approval === "user-plan" && !presented) refuse(' '  if (false) refuse('
+script="$mutant_dir/delegation_plan.js"
+expect_out "control: without the presented check a plan nobody saw starts under the user's approval" "start-run plan=r0 approval=user-plan" start-run --file index.md --approval user-plan
+script=$real_script
+build run-state steps
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && printf '3. one more\n' >> steps.md)
+mutate '  if (state === "edited") refuse("steps.md has changed since the plan was drawn: draw the plan again from it");' '  void state;'
+script="$mutant_dir/delegation_plan.js"
+expect_out "control: without the steps.md check an edited steps.md starts" "start-run" start-run --file index.md --approval user-plan
+script=$real_script
+
+build plan-table pj
+(cd "$tmp" && node "$script" plan-table --file index.md > /dev/null && mkdir -p other && cp index.md other/index.md)
+expect_out "plan-compare finds two plans that differ only in the text of their steps the same" "plan-compare turns=3" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && sed 's/"deadline":1800/"deadline":900/' index.md > other/index.md)
+expect_violation "plan-compare finds a changed deadline" "deadline 900 -> 1800" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && sed 's/"mode":"execute"/"mode":"review-dev"/' index.md > other/index.md)
+expect_violation "plan-compare finds a changed mode" "mode \"review-dev\" -> \"execute\"" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && sed 's/groups: r0; 01; 02,03/groups: r0; 01; 02; 03/' index.md > other/index.md)
+expect_violation "plan-compare finds a changed groups line" "groups line differs" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && grep -v '"key":"03"' index.md > other/index.md)
+expect_violation "plan-compare finds a changed turn count" "turn count 2 -> 3" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && sed 's/"deadline":1800/"deadline":900/' index.md > other/index.md)
+mutate '    } else if (JSON.stringify(old) !== JSON.stringify(current)) {' '    } else if (false) {'
+script="$mutant_dir/delegation_plan.js"
+expect_out "control: without the field comparison a changed deadline compares equal" "plan-compare turns=3" plan-compare --file index.md --previous other/index.md
+script=$real_script
+while IFS='|' read -r from to expected what; do
+  (cd "$tmp" && sed "s/$from/$to/" index.md > other/index.md)
+  expect_violation "plan-compare finds a changed $what" "$expected" plan-compare --file index.md --previous other/index.md
+done <<'CASES'
+"thinking":{"state":"host-inherited"}|"thinking":{"state":"fixed","value":"high"}|turn 01 selection.thinking.state "fixed" -> "host-inherited"|thinking
+"role":null|"role":"implementer"|turn 01 role "implementer" -> null|role
+"mode":"execute"|"mode":"execute","mode_source":"step"|turn 02 mode_source "step" -> absent|mode source
+"args":{"model":"sonnet"}|"args":{"model":"opus"}|turn 01 dispatch_plan.args.model "opus" -> "sonnet"|dispatch plan
+"args":{"model":"sonnet"}|"args":{"model":"sonnet"},"agent":"reviewer"|turn 01 dispatch_plan.agent "reviewer" -> absent|agent
+CASES
+(cd "$tmp" && sed 's/"step":"survey the module layout"/"step":"look over the module layout"/' index.md > other/index.md)
+expect_out "plan-compare leaves the text of a step out of the comparison" "plan-compare turns=3" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && sed 's/r0/r5/g' index.md > other/index.md)
+expect_out "plan-compare leaves the plan id out of the comparison" "plan-compare turns=3" plan-compare --file index.md --previous other/index.md
+(cd "$tmp" && sed 's/"thinking":{"state":"host-inherited"}/"thinking":{"state":"fixed","value":"high"}/' index.md > other/index.md)
+mutate 'if (key === "plan" || (key === "step"' 'if (key === "plan" || key === "selection" || (key === "step"'
+script="$mutant_dir/delegation_plan.js"
+expect_out "control: without the selection in the comparison a changed thinking compares equal" "plan-compare turns=3" plan-compare --file index.md --previous other/index.md
+script=$real_script
+
+build same-todolist-dispatch shown
+(cd "$tmp" && rm -f r0-started)
+with_calls expect_refused "dispatch-check refuses the first dispatch of a run that was never started" "r0-started is missing from the run directory" 01 "${EV[@]}"
+build same-todolist-dispatch with-delegation
+(cd "$tmp" && rm -f r0-started)
+with_calls expect_out "dispatch-check needs no execution mark once a delegation is recorded" "dispatch-check turn=01" 01 "${EV[@]}"
+build same-todolist-dispatch shown
+(cd "$tmp" && rm -f r0-started)
+mutate 'if (ledger.delegations.length === 0) startMarkCheck(' 'if (false) startMarkCheck('
+script="$mutant_dir/delegation_plan.js"
+with_calls expect_out "control: without the execution mark check a run nobody started is dispatched" "dispatch-check turn=01" 01 "${EV[@]}"
+script=$real_script
+
+while IFS='|' read -r mark kind what; do
+  build start-mark "$mark" "$kind"
+  with_calls expect_out "dispatch-check passes the first dispatch of a plan started on $what" "dispatch-check turn=01" 01 "${EV[@]}"
+done <<'CASES'
+user-plan|user-plan|the user's approval its approval record holds
+auto-invocation|auto-invocation|the auto-invocation its approval record holds
+CASES
+while IFS='|' read -r mark kind reason what; do
+  build start-mark "$mark" "$kind"
+  with_calls expect_violation "dispatch-check rejects the first dispatch of $what" "$reason" 01 "${EV[@]}"
+done <<'CASES'
+auto-invocation|user-plan|r0-started records a start on auto-invocation, so the plan's approval record must be auto-invocation (got user-plan)|a plan started on an auto-invocation whose approval record is the user's
+user-plan|auto-invocation|r0-started records a start on user-plan, so the plan's approval record must be user-plan (got auto-invocation)|a plan started on the user's approval whose approval record is an auto-invocation
+user-plan|missing|r0-started records a start on user-plan, so the plan's approval record must be user-plan (got no approval record)|a plan whose approval record is not among the approvals
+CASES
+build start-mark user-plan user-plan
+with_calls expect_violation "dispatch-check rejects the first dispatch of a started plan without the approval evidence" "the plan's approval record must be user-plan (got no approval evidence)" 01
+while IFS='|' read -r mark reason what; do
+  build start-mark "$mark" user-plan
+  with_calls expect_refused "dispatch-check refuses the first dispatch of a plan whose execution mark is $what" "$reason" 01 "${EV[@]}"
+done <<'CASES'
+approved|r0-started holds "approved", not an approval kind start-run writes|not an approval kind
+derived|r0-started holds "derived", not an approval kind start-run writes|an approval kind start-run never writes
+directory|cannot read r0-started|unreadable
+CASES
+build start-mark auto-invocation user-plan
+mutate '  checker.check(approval === started, where,' '  checker.check(true, where,'
+script="$mutant_dir/delegation_plan.js"
+with_calls expect_out "control: without the start comparison a plan started on an auto-invocation is dispatched under the user's approval record" "dispatch-check turn=01" 01 "${EV[@]}"
+script=$real_script
+
+build mode-source inferred
+expect_ok "a planned turn whose mode the parent inferred validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "a planned turn whose mode the parent inferred audits" audit --file ledger.jsonl "${EV[@]}"
+build mode-source bad
+expect_violation "a mode source outside the three values is rejected" "mode_source not in step|inferred|policy: guess" validate --file ledger.jsonl "${EV[@]}"
+build mode-source policy-planned
+expect_violation "a policy mode source on a planned turn is rejected" "mode_source policy belongs to an inserted turn" validate --file ledger.jsonl "${EV[@]}"
+build mode-source step-named
+expect_ok "a step mode source whose mode request.md names audits" audit --file ledger.jsonl "${EV[@]}"
+build mode-source step-unnamed
+expect_violation "a step mode source whose mode nothing names is rejected by audit" "the mode execute is named neither in the step's text nor in request.md" audit --file ledger.jsonl "${EV[@]}"
+expect_ok "validate does not read request.md for a step mode source" validate --file ledger.jsonl "${EV[@]}"
+with_calls expect_violation "dispatch-check rejects a step mode source nothing names" "the mode execute is named neither" 02 "${EV[@]}"
+mutate '      this.check(found, `line ${line} (turn ${entry.key})`, `mode_source step:' '      this.check(true, `line ${line} (turn ${entry.key})`, `mode_source step:'
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: without the step mode check an unnamed mode audits" audit --file ledger.jsonl "${EV[@]}"
+script=$real_script
+
+for variant in common steps-auto steps-user plain-auto model; do
+  build prompt-sources "$variant"
+  expect_ok "dispatch-check accepts the Pi call assemble_turn.js makes from the same table: $variant" dispatch-check --file ledger.jsonl --turn 02 --call pi-assembled.json "${EV[@]}"
+  expect_ok "dispatch-check accepts the Claude Code call assemble_turn.js makes from the same table: $variant" dispatch-check --file ledger.jsonl --turn 02 --call cc-assembled.json --deadline 1800 "${EV[@]}"
+done
+build prompt-sources common
+expect_ok "dispatch-check accepts a call with the common block and the user-approved sentence" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-approved.json "${EV[@]}"
+expect_violation "dispatch-check rejects a call without the common block its table holds" "does not carry the block common to every step that r0-task-sources.json holds" dispatch-check --file ledger.jsonl --turn 02 --call pi-approved.json "${EV[@]}"
+expect_violation "dispatch-check rejects a Claude Code call without the common block" "does not carry the block common to every step" dispatch-check --file ledger.jsonl --turn 02 --call cc-approved.json --deadline 1800 "${EV[@]}"
+expect_violation "dispatch-check wants the common block on a turn whose mode never asks" "does not carry the block common to every step" dispatch-check --file ledger.jsonl --turn 03 --call pi-none.json "${EV[@]}"
+expect_ok "dispatch-check takes no approval sentence on a turn whose mode never asks" dispatch-check --file ledger.jsonl --turn 03 --call pi-common-none.json "${EV[@]}"
+mutate '    checker.check(holds(`${COMMON_LABEL}\n${table.common}`), where,' '    checker.check(true, where,'
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: without the common block check a call that dropped the block passes" dispatch-check --file ledger.jsonl --turn 02 --call pi-approved.json "${EV[@]}"
+script=$real_script
+build prompt-sources steps-auto
+expect_ok "dispatch-check accepts the auto-steps sentence for steps a model wrote under --auto" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-auto.json "${EV[@]}"
+expect_violation "dispatch-check rejects the user-approved sentence for steps a model wrote under --auto" "exactly one approval sentence, the autoStepsTask one" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-approved.json "${EV[@]}"
+expect_violation "dispatch-check rejects a Claude Code call with the user-approved sentence for those steps" "the autoStepsTask one" dispatch-check --file ledger.jsonl --turn 02 --call cc-common-approved.json --deadline 1800 "${EV[@]}"
+expect_violation "dispatch-check rejects a call carrying a second approval sentence" "exactly one approval sentence, the autoStepsTask one" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-both.json "${EV[@]}"
+expect_violation "dispatch-check rejects a call carrying no approval sentence on an asking turn" "exactly one approval sentence, the autoStepsTask one" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-none.json "${EV[@]}"
+mutate '  checker.check(holds(sentence) && count === 1, where,' '  checker.check(count === 1, where,'
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: without the sentence comparison the user-approved sentence passes for auto steps" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-approved.json "${EV[@]}"
+script=$real_script
+mutate '  checker.check(holds(sentence) && count === 1, where,' '  checker.check(holds(sentence), where,'
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: without the count a call with two approval sentences passes" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-both.json "${EV[@]}"
+script=$real_script
+mutate '    if (approval.kind === "auto-invocation") key = "autoStepsTask";' ''
+script="$mutant_dir/delegation_plan.js"
+expect_ok "control: without the approval kind the user-approved sentence passes for auto steps" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-approved.json "${EV[@]}"
+script=$real_script
+build prompt-sources steps-user
+expect_ok "dispatch-check accepts the user-approved sentence for steps a model wrote and the user approved" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-approved.json "${EV[@]}"
+expect_violation "dispatch-check rejects the auto-steps sentence on a plan the user approved" "the approvedTask one" dispatch-check --file ledger.jsonl --turn 02 --call pi-common-auto.json "${EV[@]}"
+build prompt-sources plain-auto
+expect_ok "dispatch-check accepts the user-approved sentence for the document's own steps under --auto" dispatch-check --file ledger.jsonl --turn 02 --call pi-approved.json "${EV[@]}"
+expect_violation "dispatch-check rejects the auto-steps sentence for the document's own steps" "the approvedTask one" dispatch-check --file ledger.jsonl --turn 02 --call pi-auto.json "${EV[@]}"
+expect_ok "dispatch-check checks no common block when the table holds none" dispatch-check --file ledger.jsonl --turn 03 --call pi-none.json "${EV[@]}"
+build prompt-sources model
+expect_ok "dispatch-check accepts the model sentence for an item a model wrote" dispatch-check --file ledger.jsonl --turn 02 --call pi-model.json "${EV[@]}"
+expect_violation "dispatch-check rejects the user-approved sentence for an item a model wrote" "the modelTask one" dispatch-check --file ledger.jsonl --turn 02 --call pi-approved.json "${EV[@]}"
+build prompt-sources no-record
+expect_violation "dispatch-check cannot tell the sentence for model-written steps without the plan's approval record" "the plan's approval record is not among the approvals" dispatch-check --file ledger.jsonl --turn 02 --call pi-auto.json "${EV[@]}"
+build prompt-sources unlisted
+expect_lacks "dispatch-check leaves a turn no item lists to the step check, not the approval sentence" "step 2 does not match r0-task-sources.json (items listing 02: none)" "approval sentence" dispatch-check --file ledger.jsonl --turn 02 --call pi-model.json "${EV[@]}"
 
 printf 'delegation_plan_test: %s cases passed\n' "$pass"

@@ -203,7 +203,7 @@ For a bigger task, you can hand the whole `## Next Steps` list to the **`orchest
 - Keep design context out of the body: point at the `project-notes/specs/` file instead. The skill passes inputs by path, so a pointer is all it needs.
 - **A step that reviews something does not fix what it finds.** If you want the findings acted on, follow it with a step that does the fixing — and write that step as the *same kind of work as what was reviewed*: a review of a design is followed by a step that revises the design; a review of an implementation is followed by a step that revises the implementation. Write it with the verb and the right kind of turn follows by itself.
 - Leave out steps that need a live conversation (asking you something, deciding together). Those are surfaced as suggestions rather than run, so a later step depending on one would strand the run.
-- Getting the list to this quality is planning, and planning is not automated — orchestration only takes over the execution.
+- Getting the list to this quality is planning. You can write the list yourself, or launch with `--plan`: a read-only step-design child decides the steps from whatever the input is (even a spec with no numbered list), the plan is presented, and the run waits for your execution command. Without `--plan`, the numbered list is taken as written.
 
 A list that satisfies all of the above. Its five investigate → design → review → implement → review lines were run through the skill's gate and produced a five-turn plan; the two revision lines are what the rule above adds:
 

@@ -235,7 +235,7 @@ What the plan table and the approval do with the record:
   a not-found agent, an agent that cannot write the deliverable, a Claude
   Code agent that can start a subagent and a declared-model mismatch make it
   exit 1 with `VIOLATION auto-stop:` lines, and
-  the run stops before any delegation, as `needs-human`.
+  the run stops before any turn is delegated, as `needs-human`.
 - `agent` and `agent_scope` ride the approval: a call naming another agent or
   scope is refused (§8). The record is a copy made at planning; a definition
   that changes before the call is not detected.
@@ -298,18 +298,30 @@ Approval ties a plan to a user event. Three kinds:
   difference (a new `Warnings:`, a new run on the `Same todolist:` line, a
   model or thinking resolution that is not an `exact` match, a row or a cell
   nobody asked for, a table that cannot be approved) is shown and waits. A
-  change to the steps themselves (merging, splitting, rewording, dropping or
-  reordering them) never rides the same message: it is written as the new run
-  directory's `steps.md`, shown in full by the table's `Steps:` block, and the
-  plan waits for the user's next message. A discarded version has no
-  approval record.
-  The helper does not compare the two versions, and it cannot tell that the
-  message was an approval (§8). A plan that rides `--auto` is not covered:
-  nothing is presented.
+  change to the steps asked for in words never rides the same message: the
+  step-design child writes the new run directory's `steps.md`, shown in full
+  by the table's `Steps:` block, and the plan waits for the user's next
+  message. A `steps.md` the user edited is copied into a new run directory;
+  when `plan-compare` (§8) finds its turns differing from the presented ones
+  only in their text, the message that asked to run it is its approval. A
+  discarded version has no approval record.
+  The approving message is an execution command (`SKILL.md`, Turn plan): a
+  reply to the presentation or a re-showing, a later message of the same
+  session asking to run the plan, or a message of another session naming its
+  run directory. A launch with `--auto` for an input whose plan waits
+  presented is also one, with that launch as `event_ref`: the plan runs as
+  `user-plan`, and the `auto-invocation` conditions below are not checked
+  again. `start-run` (§8) refuses a `user-plan` start for a plan that was
+  never presented, or whose document or `steps.md` changed since it was
+  drawn. Apart from `plan-compare`, the helper does not compare two versions,
+  and it cannot tell that the message was an approval (§8). A plan that rides
+  `--auto` is not covered: nothing is presented.
 - `auto-invocation` — the user's actual `--auto[=N]` invocation instruction;
   its `event_ref` quotes that text, `--auto` included. It approves the
   invocation's first plan, and a plan made again for which `plan-change`
-  answered `auto=yes` (§7). Code counts the plans made again unapproved,
+  answered `auto=yes` (§7); steps the step-design child wrote ride it too.
+  `start-run` refuses an `auto-invocation` start for a plan that was
+  presented. Code counts the plans made again unapproved,
   across the runs of the invocation, up to `N` (`--auto` alone is 2,
   `--auto=0` is none); a plan made again because a resolution changed is
   never one of them.
@@ -467,9 +479,7 @@ only link.
   `explain`) is a source-table row with an empty `turns` list and has no turn;
   `remaining-steps` lists it as unexecuted and the plan table shows it as `not
   run`. `dispatch-check` makes the same comparisons for the turn it is about
-  to send, and for that turn only. In a ledger an earlier build wrote, an
-  integer `step` of a replacement turn of a `todolist` amendment must also
-  equal its `amendment_item`. The `step` of a dynamic turn
+  to send, and for that turn only. The `step` of a dynamic turn
   (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`)
   is the `step` of its originating turn (its key without the suffix letters),
   copied, never retyped from the todolist; `audit` compares an integer one with
@@ -634,6 +644,22 @@ still passes the existing deadline, record, citation and end-marker checks;
 the 900-second issue deadline and one-judge-per-attempt apply independently
 of any host-side stale prevention.
 
+**The step-design child.** The delegation that decides a plan's steps, in
+the situations `SKILL.md` Step design names (`--plan` among them; without it
+the input's list is taken as written), is planning, not a turn: no `turn`, `delegation` or
+`attempt` record, no approval in front of it, and `validate`, `audit` and
+`dispatch-check` do not see it. Its record is the `step-design:` line
+`scripts/step_design.js` prints, copied into index prose, and the files it
+writes (`step-design-<n>.json`, `step-design-<n>-reply.md`). Its model is
+effort `ultra` (policy), resolved before the launch as a turn's is; a
+resolution that is not `exact` needs the user's approval first, `--auto`
+included. Its agent is the bundled read-only `orchestrator-step-design`, never
+`general-purpose`. It is launched at most twice per run directory. The helper
+takes a reply only after reading, from the child's own record, that it held
+read tools alone, and launches the child again only after the first reply
+was read and passed that check. That its model and deadline were the ones
+recorded is not checked by code.
+
 ## 7. Making a plan again; ledgers an earlier build wrote
 
 A run holds one plan. When an answer to a decision changes the remaining
@@ -665,13 +691,15 @@ the charging identity of the first-appearance turn found by walking `rebinds`
 back. A run this build writes holds none of these: no `amendment` record,
 `rebinds` and `amendment_ref` null, no `amendment_item`, one plan.
 
-Reading such a ledger, the helper still checks them (§8): `supersedes` names
-every unexecuted turn of the replaced plan and nothing else, each replacement
-turn carries its amendment, no attempt runs a superseded turn, a rebind chain
-is acyclic and unbranched and keeps what it kept, `budget_refs` are counted
-once at the first appearance, a `todolist` amendment's plan approval is fresh
-and its `event_ref` names the amendment's `parent` and `source_sha256`, and
-`dispatch-check` refuses a superseded turn. Amendment lineage and loop
+Reading such a ledger, the helper checks each record's shape (§8) and no longer
+how the amendments and rebinds relate: it does not check that `supersedes`
+names the unexecuted turns of the replaced plan, that a replacement turn
+carries its amendment, that no attempt runs a superseded turn, that a rebind
+chain is acyclic and keeps what it kept, that a `todolist` amendment's plan
+approval is fresh, or that a replacement turn's `step` equals its
+`amendment_item`, and `dispatch-check` does not refuse a superseded turn. It
+still reads `supersedes`: `remaining-steps`, `end-report` and the plan table
+leave a superseded turn out of the steps, and the agent check skips it. Amendment lineage and loop
 lineage stay separate fields there too: `parent` / `inherits` never carry an
 amendment key.
 
@@ -686,7 +714,13 @@ source tables, the index prose's `auto:` and `continues:` lines and
 table from the ledger, the source table, the saved `next-steps.json` and the
 prose lines `taskflow-pj:` and `groups:`, and the other run directories beside
 the run (below); it needs no approval record, writes
-`<plan id>-table.md` and prints the same text. It refuses (exit 1) a turn record missing a field the
+`<plan id>-table.md` and prints the same text. Its eleventh column, `Split
+reason`, shows each item's boundary reason from the source table, and
+`Mode / Role` adds a turn's `mode_source` in brackets. Drawn without
+`--auto`, a table it writes new also gets the presented mark
+`<plan id>-presented`; drawn without `--auto` where a table with the same
+bytes but no mark exists (one drawn with `--auto`), it refuses (exit 1), so a
+table drawn with `--auto` is never marked presented afterwards. It refuses (exit 1) a turn record missing a field the
 table needs, a source item that neither is interactive nor owns a turn, a
 planned turn in no item or in two, a `taskflow-pj:` or `groups:` line that
 names a planned turn 0 or two or more times, and a turn that names an agent
@@ -703,9 +737,11 @@ the agent, effort, model and thinking cells, and `parent / —` under
 native route, and an item with a mode that only route-parent turns carry.
 
 Below the table `plan-table` prints `Source:`, `Same todolist:`,
-`Agents:` and `Ignored metadata:`, and, when the source table records `from`
-(steps the orchestrator wrote as `steps.md`), a last `Steps:` block with every
-step in full. `Source:` then adds the document the steps were written from and
+`Agents:` and `Ignored metadata:`, and last, when the source table records `from`
+(steps the step-design child wrote as `steps.md`), a `Steps:` block with the
+block common to every step, when the table has one, and every step in full,
+or, when it records a block common to every step but no `from` (a document's),
+`Common to every step:` and that block. `Source:` then adds the document the steps were written from and
 its numbered-line count, and `Ignored metadata:` lists the document's
 `(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`, `(workflow-step:)` and auto-*
 marks that no step carries (all of them, when the document is a deliverable of
@@ -748,8 +784,7 @@ originates from it. It reads a `kind: close` turn an earlier build wrote as a
 turn (§5), and the amendments and rebinds of such a ledger as §7 says. `audit`
 adds the delegation/attempt conversion rules of §6, the report-contradiction
 stop, stale-plan handling, budget non-double-count and the `step` checks (a
-planned turn against the source table and, in a ledger an earlier build wrote,
-its `amendment_item`; a dynamic turn
+planned turn against the source table; a dynamic turn
 against its originating turn); `dispatch-check` runs the same `step` checks for the
 turn it is checking. `validate` and `audit` also check every `agent` record's
 values, and that each unsuperseded turn's approved agent has its record, is
@@ -781,12 +816,10 @@ inserted turn that breaks the agent rule of §2.2. For fixed runtime or
 skill thinking, it requires a resolution ref both in the plan and the saved
 call; `audit` also checks the recorded actual arguments. It refuses a turn of
 a run directory that holds `plan-change.json`, a `kind: close` turn, a turn
-sitting on a stale-plan or blocked attempt (and, in a ledger an earlier build
-wrote, a key an amendment has superseded), refuses a turn whose own `step`
+sitting on a stale-plan or blocked attempt, refuses a turn whose own `step`
 fails the `step` checks above, and
 refuses a `decision-turn` whose `<key>-remaining.md` is not in the run
-directory (in a ledger an earlier build wrote, a rebound one's is the file of
-the first turn of its `rebinds` chain). A Pi call's `contextMode` and `handoff` come together or not at all
+directory. A Pi call's `contextMode` and `handoff` come together or not at all
 (otherwise a usage error); a `handoff` is refused on any turn but a
 `decision-rerun`, and when it is not the generator's sentence naming a regular
 file in the run directory (`SKILL.md`, Child records). It refuses a route-parent turn outright: nothing dispatches it.
@@ -794,14 +827,57 @@ While the index holds no `delegation` record and `--file` is an `index.md`
 whose prose `continues:` names a run directory holding `plan-change.json`
 with `granted: false`, the plan's approval must be `user-plan`: any other
 kind, an approval not found, or no `--approvals`, is a `VIOLATION` and exit
-1. It runs immediately before every
-attempt's native call. It also compares the call's deadline with the turn's
-(`deadline` above): the first attempt must carry the approved one, a re-run at
-least the previous attempt's. A Claude Code call has no deadline field, so the
+1. A `continues:` line there that names no existing directory, or a mark
+that is not a `plan-change` record, is a refusal. `dispatch-check` runs
+immediately before every attempt's native call. It also compares the call's
+deadline with the turn's (`deadline` above): the first attempt must carry the
+approved one, a re-run at least the previous attempt's. A Claude Code call has no deadline field, so the
 caller passes the watchdog's deadline as `--deadline`; on Pi the call's `timeout`
 is the deadline, and a `--deadline` that disagrees with it is refused. `validate`
 and `audit` check the field's presence and shape, and the first-attempt and
 re-run comparisons.
+
+`plan-state --file <run>/index.md [--input <file>]` answers whether the run
+holds a plan that waits presented: `OK plan-state state=presented run=<dir>`,
+`state=edited` when only its `steps.md` changed since it was drawn, or
+`OK plan-state state=none reason=<reason>` — not the initial plan alone, no
+presented mark, started (an execution mark or a `delegation` record),
+approved (`approvals.jsonl` holds the plan's `approval_ref`), no source
+table, another input than `--input` (the source table's `file` or
+`from.file`), or a document whose hash changed. It does not read the launch
+settings: comparing them is the caller's. `start-run --file
+<run>/index.md --approval user-plan|auto-invocation` checks the source
+table's hashes against the files (a changed document or `steps.md` is a
+refusal), requires the presented mark for `user-plan` and its absence for
+`auto-invocation`, and creates the execution mark `<plan id>-started`
+exclusively, holding that approval kind, printing `OK start-run plan=<id>
+approval=<kind>`; a second start is a refusal. On the first dispatch (no
+`delegation` record) `dispatch-check` reads that mark: no mark, one it cannot
+read, or one holding no kind `start-run` writes is a refusal; a kind other
+than that of the plan's approval record, no such record, or no
+`--approvals` is a `VIOLATION`. `plan-compare --file <new>/index.md
+--previous <old>/index.md` compares two runs' initial plans apart from the
+text of their steps and their plan ids — the turn count, every field of each
+pair of turn records but `plan` and a `step` held as text (role,
+`mode_source`, `selection` with its thinking and resolution reference,
+`dispatch_plan` with its agent and scope, `deadline` and the rest), and the
+`groups:` line — printing `OK plan-compare turns=<n>`, or one `VIOLATION`
+line per difference, then `FAILED <n> difference(s)`, and exit 1.
+
+`dispatch-check` also reads the saved call's prompt (Pi: `task`; Claude
+Code: `prompt`) against the turn's plan's source table, when that table can
+be read: the table's block common to every step must be a paragraph of it,
+and a turn whose mode is `plan`, `survey` or `execute` (auto-* included)
+must carry exactly one paragraph beginning `Approval in this run:`, the one
+the item listing the turn (or its originating turn) and the plan's approval
+call for (`references/turn-assembly.md`). An item a model wrote calls for the
+model sentence; a table with `source.from` under an `auto-invocation`
+approval calls for the sentence that says nobody read the steps; any other
+for the user-approved one. With `source.from` and no approval record for
+the plan it is a violation; with no item listing the turn the sentence is
+not checked. It refuses a turn whose `mode_source` is `step` when the mode
+is named neither in the item's text nor in `request.md`, which `audit`
+checks too.
 
 `end-report --file <run>/index.md` reports the run's state from its ledger
 (`SKILL.md` Execution 9). A step is a planned turn no amendment superseded;
@@ -829,7 +905,8 @@ used=<u>`: when the index prose's `continues:` names a run directory holding
 `plan-change.json`, that mark's `limit`, and its `used` plus one when it was
 `granted`; otherwise the run's own `auto:` line gives the limit (no line or
 `none` is 0, `--auto` is 2, `--auto=<n>` is n) and `used` is 0. Two `auto:`
-lines, an `auto:` value of another form, or a mark that is not a
+lines, an `auto:` value of another form, a `continues:` line that names no
+existing directory (an empty one included), or a mark that is not a
 `plan-change` record is exit 1.
 
 `plan-change --file <run>/index.md --cause <key>` marks that the run's plan
@@ -838,23 +915,27 @@ changes at the ledger's last record. `<key>` is a human `decision` record
 (`llm-decision`), or a turn whose last attempt is `stale-plan` (`stale-plan`),
 and the ledger's last `turn`, `delegation`, `attempt` or `decision` record is
 that decision record or that turn's last attempt. It writes
-`<key>-remaining.md`, with what `remaining-steps` would write for the plan,
-and `plan-change.json` (§5), whose `granted` is true when the cause is not
+`<key>-remaining.md` — the items `remaining-steps` lists (`SKILL.md`
+Execution 7.1), `<key>`'s own item always among them — and
+`plan-change.json` (§5), whose `granted` is true when the cause is not
 `stale-plan` and the count `auto-budget` reads has room; and prints `OK
 plan-change cause=<key> auto=<yes|no> limit=<N> used=<u> remaining=<path>`.
 The same call again finds the same bytes, writes nothing and adds
 ` unchanged`. It refuses (exit 1, nothing written) a key of another kind,
-work recorded after the key, a mark of another plan change, an `auto:` line
-`auto-budget` refuses, and a plan with no step left; a key that is not a turn
+work recorded after the key, a mark of another plan change, an `auto:` or
+`continues:` line `auto-budget` refuses, and a plan with no step left; a key that is not a turn
 key is exit 64. It does not judge whether the answer changes the remaining
 steps, and it cannot tell that the `auto:` line copies the invocation.
 
 Exit codes of `remaining-steps`, `plan-table`, `dispatch-check`, `end-report`, `auto-budget`, `plan-change`,
-`task_sources.js` and `assemble_turn.js`: `64` means nothing was published — the command line, or a
-file the caller wrote for this call (request, input, call, and for
-`task_sources.js` a missing `steps.md` or one failing its `steps.md` checks), is missing,
-unreadable, not JSON or has wrong fields — and the caller may correct that
-file and run again; `1` means the helper read run state (ledger, evidence,
+`plan-state`, `start-run`, `plan-compare`, `task_sources.js`, `assemble_turn.js` and
+`step_design.js`: `64` means nothing was published — the command line, or a
+file written for this call (request, input, call, and for `task_sources.js` a
+`steps.md` or `split-reasons.md` it refuses), is missing, unreadable, not
+JSON or has wrong fields — and the caller corrects what it wrote and runs
+again, while a refused `steps.md` or `split-reasons.md` goes back to the
+step-design child, or to the user who edited the `steps.md`
+(`references/turn-assembly.md`); `1` means the helper read run state (ledger, evidence,
 source table, source document, a mark) or the approved text it was given and
 refused (`assemble_turn.js` refuses a bare project tag in a task), or a
 publish failed, and the run stops (a `dispatch-check` exit 1 whose every
@@ -863,6 +944,10 @@ naming that run; any other exit 1 of `dispatch-check`, one with another
 `VIOLATION` line included, is `blocked`); `70` is a defect and the run stops.
 `end-report` exits 0 in both states; its exit 1 means the run cannot be read
 as ended.
+`step_design.js` exit 1 on a reply whose message starts `not taken, launch
+again` launches the child once more, and one starting `not taken, stop
+needs-human` stops the run `needs-human`; any other exit 1 of
+`step_design.js` stops it `blocked` (`SKILL.md`, Step design).
 `task_sources.js`, `remaining-steps`, `plan-change` and `plan-table` never overwrite a file they
 wrote: run again with unchanged state they find the same bytes and report OK;
 any other existing file is a refusal. Existing content of a ledger, source

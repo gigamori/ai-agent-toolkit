@@ -99,6 +99,19 @@ Without the link the listing has no `orchestrator-turn` line, its record is
 `not-found`, and the plan cannot be approved: say that the agent is not
 installed and give this command. Never fall back to `general-purpose`.
 
+The step-design child (`SKILL.md`, Step design) runs as the second bundled
+agent, `orchestrator-step-design` (`subagents/orchestrator-step-design.md`,
+`tools: Read, Grep, Glob`). It is installed the same way:
+
+```
+ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.claude/agents/orchestrator-step-design.md"
+```
+
+Check it once per invocation, before its first launch, from the listing, writing no `agent` record (the
+ledger does not hold that child): its line must show `(Tools: Read, Grep,
+Glob)`. No line, or other tools, is `blocked` before plan approval; give this
+command when the line is missing.
+
 Accepted limitations of this facet, not open work, not to be designed around:
 
 1. The types and their tools are read from the system-message listing, not
@@ -168,6 +181,20 @@ such a suffix is a model request only.
 - `<S>`, the attempt's stem, is `<run dir>/<turn key>-<attempt>` (`05-1`,
   `05a-2`). It names the attempt's own files — its denial check, its stop and
   judge records — so no attempt's files are overwritten by another attempt's.
+- **The step-design child** (`SKILL.md`, Step design): send the object
+  `step_design.js launch` printed, unchanged, as one background `Agent` call,
+  with no `dispatch-check` and no ledger record, and start a watchdog for it
+  in the same message (P2) with `--deliv -`, `--desc` the call's
+  description and `--deadline` the `deadline` recorded in
+  `step-design-<n>.json`. When its completion notification arrives, or a
+  `TIMEOUT` or `STALL` verdict after you have stopped its task (the Stop and
+  restart moves are a turn's and do not apply: it only reads, so nothing it
+  did needs a judge), stop the watchdog and run `step_design.js reply --run
+  <run dir>`, which finds the transcript by that description in this session,
+  and read what it prints as `SKILL.md` Step design says.
+  The child's record lists, besides `Read`, `Grep` and `Glob`, the
+  server-side `advisor` this host adds whatever the agent's tools say; the
+  helper accepts that one (`SKILL.md`, Known residual risks).
 - **Child records** (`SKILL.md`, Child records), made here only for a
   `decision-rerun` (Execution 7.3): `<source>` is `--cc-desc "<the description
   given on the raising attempt's call, verbatim>"`. The script finds that

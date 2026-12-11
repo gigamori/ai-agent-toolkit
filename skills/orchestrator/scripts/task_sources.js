@@ -18,7 +18,7 @@ const INTERACTIVE_MODES = new Set(["ask", "discuss", "brainstorm", "organize", "
 const interactive = (mode) => INTERACTIVE_MODES.has(mode);
 
 const REFUSED_FIELDS = ["next", "text", "prior", "remaining"];
-const INPUT_FIELDS = ["plan", "approvalRef", "origin", "source", "items"];
+const INPUT_FIELDS = ["plan", "approvalRef", "origin", "source", "items", "userEdited", "workflowSpec"];
 const ROW_FIELDS = ["mode", "turns"];
 const DOCUMENT_FIELDS = ["kind", "file", "heading_line", "from"];
 const FROM_FIELDS = ["file", "heading_line"];
@@ -34,8 +34,16 @@ const TASK_REGION_RE = /^<!--\s*@(?:log|notes):begin/;
 const ITEM_START_RE = /^\d+[.)][ \t]+\S/;
 const LIST_LINE_RE = /^(?:[-*+]|\d+[.)])[ \t]/;
 const ORDINAL_RE = /^\d+[.)][ \t]+/;
-const DRAFTED_FILE = "drafted-todolist.md";
-const WORKFLOW_STEP_RE = /\(\s*workflow-step\s*:\s*[^)\s][^)]*\)/;
+const REQUEST_FILE = "request.md";
+const SPLIT_REASONS_FILE = "split-reasons.md";
+const COMMON_MARK = "Common to every step:";
+const SPLIT_REASONS = ["deliverable", "context", "parallel", "deadline", "user"];
+const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
+const SPLIT_REASON_RE = /^[ \t]*split-reason:[ \t]*(.*?)[ \t]*$/;
+const EXPLICIT_RE = /\(\s*(model|thinking|agent|effort|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
+const DELIVERABLE_RE = /^new:\s*(.+?)\s*;\s*previous:\s*(.+?)\s*$/i;
+const QUOTE_RE = /"([^"]+)"|\u300c([^\u300d]+)\u300d/g;
+const ORDINAL_CAPTURE_RE = /^(\d+)[.)][ \t]+/;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -129,13 +137,17 @@ function extractDocument(file, headingLine) {
   const to = last < lines.length ? lines[last].start : text.length;
   const found = [];
   const headings = [];
+  let firstItem = -1;
+  let lateCommon = null;
   for (let i = first; i < last; i++) {
     if (!marks[i].fenced && ITEM_START_RE.test(lines[i].text)) {
+      if (firstItem === -1) firstItem = i;
       found.push([lines[i].text.replace(ORDINAL_RE, "")]);
       headings.push([]);
     } else if (found.length > 0) {
       found[found.length - 1].push(lines[i].text);
       if (!marks[i].fenced && marks[i].level > 0) headings[headings.length - 1].push(i + 1);
+      if (lateCommon === null && !marks[i].fenced && lines[i].text.trim() === COMMON_MARK) lateCommon = { step: found.length, line: i + 1 };
     }
   }
   const items = found.map((rows) => {
@@ -161,7 +173,9 @@ function extractDocument(file, headingLine) {
       headings.push(lone);
     }
   }
-  return { items, headings, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
+  const preamble = firstItem === -1 ? [] : lines.slice(headingLine === 0 ? first : first + 1, firstItem)
+    .map(({ text: line }, offset) => ({ text: line, heading: marks[(headingLine === 0 ? first : first + 1) + offset].level > 0 }));
+  return { items, headings, preamble, lateCommon, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
 }
 
 function extractTaskflow(file) {
@@ -262,6 +276,134 @@ function publish(inputFile, table) {
   return reported;
 }
 
+const squeeze = (text) => text.replace(/\s+/g, " ").trim();
+
+function explicitOf(line) {
+  const found = {};
+  for (const match of line.matchAll(EXPLICIT_RE)) found[match[1]] = squeeze(match[2]);
+  return found;
+}
+
+function readWorkflowIds(file) {
+  const text = slurp(file, (name) => fs.readFileSync(name, "utf8")).replace(/\r\n/g, "\n");
+  const ids = new Set();
+  let inTable = false;
+  for (const line of text.split("\n")) {
+    if (/^##[ \t]+Recommended step sequence[ \t]*$/.test(line)) {
+      inTable = true;
+    } else if (inTable && /^##[ \t]/.test(line)) {
+      break;
+    } else if (inTable && line.startsWith("|")) {
+      const cell = (line.split("|")[1] ?? "").trim();
+      if (cell !== "" && cell !== "id" && !/^:?-+:?$/.test(cell)) ids.add(cell);
+    }
+  }
+  if (ids.size === 0) refuse(`workflowSpec ${file} has no recommended step table`);
+  return ids;
+}
+
+function readSplit(rows, label) {
+  const mark = SPLIT_MARK_RE.exec(rows[0]);
+  if (mark === null) {
+    if (rows.some((row) => SPLIT_REASON_RE.test(row))) invalid(`${label} has a split-reason line but no (split: ...) mark`);
+    return null;
+  }
+  const reason = squeeze(mark[1]);
+  if (!SPLIT_REASONS.includes(reason)) invalid(`${label} names the split reason "${reason}": use one of ${SPLIT_REASONS.join(", ")}`);
+  const line = rows.length > 1 ? SPLIT_REASON_RE.exec(rows[1]) : null;
+  if (line === null || line[1] === "") invalid(`${label} has (split: ${reason}) but no split-reason line right after it`);
+  return { reason, text: line[1], body: [rows[0].replace(SPLIT_MARK_RE, ""), ...rows.slice(2)] };
+}
+
+const withoutSplit = (rows) => [rows[0].replace(SPLIT_MARK_RE, ""), ...rows.slice(1).filter((row) => !SPLIT_REASON_RE.test(row))];
+
+function readCommon(preamble, label, strict) {
+  const loose = preamble.filter((line) => line.text.trim() !== "" && !line.heading);
+  if (loose.length === 0) return null;
+  if (loose[0].text.trim() !== COMMON_MARK) {
+    if (!strict) return null;
+    if (loose[0].text.trim().startsWith(COMMON_MARK)) {
+      invalid(`${label} puts text on its "${COMMON_MARK}" line: that line holds the mark alone, and the rules common to every step go on the lines after it`);
+    }
+    invalid(`${label} has text before its first numbered line that does not start with "${COMMON_MARK}"`);
+  }
+  const block = preamble.slice(preamble.indexOf(loose[0]) + 1).map((line) => line.text).join("\n").trim();
+  if (block === "") invalid(`${label} has "${COMMON_MARK}" with nothing after it`);
+  return block;
+}
+
+function readSplitReasons(file) {
+  const text = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+  const lines = splitLines(text);
+  const marks = classify(lines);
+  const entries = new Map();
+  let current = null;
+  lines.forEach(({ text: line }, index) => {
+    const head = marks[index].fenced ? null : ORDINAL_CAPTURE_RE.exec(line);
+    if (head) {
+      const ordinal = Number(head[1]);
+      if (entries.has(ordinal)) invalid(`${SPLIT_REASONS_FILE} has two entries numbered ${ordinal}`);
+      current = [line.slice(head[0].length)];
+      entries.set(ordinal, current);
+    } else if (current) {
+      current.push(line);
+    } else if (line.trim() !== "") {
+      invalid(`${SPLIT_REASONS_FILE} holds text before its first numbered line`);
+    }
+  });
+  return entries;
+}
+
+function judgeSplit({ label, number, count, previous, current, split, carriedEfforts, requestFile }) {
+  const before = explicitOf(previous);
+  const after = explicitOf(current);
+  const workflowDiffers = before["workflow-step"] !== undefined && after["workflow-step"] !== undefined
+    && before["workflow-step"] !== after["workflow-step"];
+  let marksDiffer = ["model", "thinking", "agent"].some((key) => (before[key] ?? null) !== (after[key] ?? null));
+  if (!marksDiffer && before.effort !== undefined && after.effort !== undefined && before.effort !== after.effort
+    && (carriedEfforts === null || (carriedEfforts.has(before.effort) && carriedEfforts.has(after.effort)))) {
+    marksDiffer = true;
+  }
+  if (split === null) {
+    if (workflowDiffers) return { reason: null, exempt: "workflow-step" };
+    if (marksDiffer) return { reason: null, exempt: "marks" };
+    return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);
+  }
+  const { reason, text } = split;
+  if (reason === "deliverable") {
+    const names = DELIVERABLE_RE.exec(text);
+    if (names === null) invalid(`${label} split-reason for deliverable must read "new: <name>; previous: <name>"`);
+    if (squeeze(names[1]).toLowerCase() === squeeze(names[2]).toLowerCase()) {
+      invalid(`${label} gives the same deliverable name on both sides of the boundary: ${squeeze(names[1])}`);
+    }
+  } else if (reason === "parallel") {
+    const lead = /^(\d+)/.exec(text);
+    if (lead === null) invalid(`${label} split-reason for parallel must begin with the number of the step it runs beside, then say what running them side by side gains`);
+    const partner = Number(lead[1]);
+    if (partner < 1 || partner > count || partner === number) {
+      invalid(`${label} split-reason for parallel begins with ${partner}, which is not the number of another existing step`);
+    }
+  } else if (reason === "deadline") {
+    if (!/\d/.test(text)) invalid(`${label} split-reason for deadline must state the estimated seconds as a number`);
+  } else if (reason === "user") {
+    const quotes = [...text.matchAll(QUOTE_RE)].map((match) => squeeze(match[1] ?? match[2]));
+    if (quotes.length === 0) {
+      if (/[\u201c\u201d]/.test(text)) invalid(`${label} split-reason for user quotes in curly quotes (\u201c \u201d): quote the user's words in ASCII double quotes ("...") or \u300c\u300d`);
+      invalid(`${label} split-reason for user must quote the user's words in ASCII double quotes ("...") or \u300c\u300d`);
+    }
+    if (quotes.includes("")) invalid(`${label} split-reason for user quotes nothing but white space: quote the user's words from ${REQUEST_FILE}`);
+    let request;
+    try {
+      request = squeeze(fs.readFileSync(requestFile, "utf8"));
+    } catch {
+      invalid(`${label} cites the user's request but ${REQUEST_FILE} is not beside the input file`);
+    }
+    const missing = quotes.find((quote) => !request.includes(quote));
+    if (missing !== undefined) invalid(`${label} quotes "${missing}", which ${REQUEST_FILE} does not hold`);
+  }
+  return { reason, text };
+}
+
 function initialTable(inputFile) {
   let input;
   try {
@@ -276,11 +418,15 @@ function initialTable(inputFile) {
   }
   if (typeof input.plan !== "string" || !PLAN_RE.test(input.plan)) invalid("plan must be a plain name without path separators");
   if (!nonempty(input.approvalRef)) invalid("approvalRef must be a non-empty string");
+  if (input.userEdited !== undefined && typeof input.userEdited !== "boolean") invalid("userEdited must be true or false");
+  if (input.workflowSpec !== undefined && (typeof input.workflowSpec !== "string" || !path.isAbsolute(input.workflowSpec))) {
+    invalid("workflowSpec must be an absolute path");
+  }
   const source = checkSource(input.source, inputFile);
   const rows = checkRows(input.items);
   const document = source.kind === "document";
   const steps = source.from !== undefined;
-  if (steps && !fs.existsSync(source.file)) invalid(`${STEPS_FILE} does not exist: write it before running this helper`);
+  if (steps && !fs.existsSync(source.file)) invalid(`the run directory holds no ${STEPS_FILE}: a ${STEPS_FILE} source names the file step_design.js reply writes`);
   const found = document ? extractDocument(source.file, source.heading_line) : extractTaskflow(source.file);
   const original = steps ? extractDocument(source.from.file, source.from.heading_line) : null;
   if (found.bulleted) {
@@ -293,30 +439,94 @@ function initialTable(inputFile) {
     if (stray !== -1) {
       invalid(`${STEPS_FILE} step ${stray + 1} holds a heading line (line ${found.headings[stray][0]}): steps.md is one numbered list with no heading between its steps, and heading_line is the heading above the list, or 0`);
     }
+    if (found.lateCommon !== null) {
+      invalid(`${STEPS_FILE} has "${COMMON_MARK}" on line ${found.lateCommon.line}, inside step ${found.lateCommon.step}: the block common to every step goes before the first numbered line`);
+    }
     const carried = new Set(original.items.flatMap((text) => marksOfLine(text.split("\n", 1)[0])));
+    const workflowIds = input.workflowSpec === undefined ? null : readWorkflowIds(input.workflowSpec);
     for (let index = 0; index < found.items.length; index++) {
-      const added = marksOfLine(found.items[index].split("\n", 1)[0]).find((mark) => !carried.has(mark));
+      const added = marksOfLine(found.items[index].split("\n", 1)[0]).find((mark) => {
+        if (carried.has(mark)) return false;
+        const step = /^\(workflow-step: (.*)\)$/.exec(mark);
+        if (step === null || workflowIds === null) return true;
+        if (!workflowIds.has(step[1])) invalid(`${STEPS_FILE} step ${index + 1} carries ${mark}, an ID the workflow spec does not list`);
+        return false;
+      });
       if (added !== undefined) {
         invalid(`${STEPS_FILE} step ${index + 1} carries ${added}, which the document's steps do not: a step takes only the metadata the document gives`);
       }
     }
   }
-  if (document && path.basename(source.file).toLowerCase() === DRAFTED_FILE) {
-    const bare = found.items.findIndex((text) => !WORKFLOW_STEP_RE.test(text.split("\n", 1)[0]));
-    if (bare !== -1) refuse(`${DRAFTED_FILE} item ${bare + 1} has no (workflow-step: ID): a drafted todolist is a workflow skeleton, and a request is saved as input-todolist.md`);
+  if (!steps && (input.userEdited !== undefined || input.workflowSpec !== undefined)) {
+    invalid(`userEdited and workflowSpec are accepted only for ${STEPS_FILE} beside the input file`);
   }
   if (rows.length !== found.items.length) {
     const message = `items has ${rows.length} entries but the source holds ${found.items.length} items (a source with no numbered line is one item)`;
     if (steps) invalid(message);
     refuse(message);
   }
+  const count = found.items.length;
+  const inputDir = path.dirname(path.resolve(inputFile));
+  const requestFile = path.join(inputDir, REQUEST_FILE);
+  const texts = found.items.slice();
+  const splits = new Array(count).fill(null);
+  const common = document ? readCommon(found.preamble, steps ? STEPS_FILE : "the source document", steps) : null;
+  const judge = (index, split, label, carriedEfforts) => judgeSplit({
+    label, number: index + 1, count, previous: found.items[index - 1].split("\n", 1)[0],
+    current: found.items[index].split("\n", 1)[0], split, carriedEfforts, requestFile,
+  });
+  if (steps) {
+    const workflowIds = input.workflowSpec === undefined ? null : readWorkflowIds(input.workflowSpec);
+    const carriedEfforts = new Set(original.items.map((text) => explicitOf(text.split("\n", 1)[0]).effort).filter((value) => value !== undefined));
+    found.items.forEach((text, index) => {
+      const label = `${STEPS_FILE} step ${index + 1}`;
+      const rows = text.split("\n");
+      if (input.userEdited === true) {
+        texts[index] = withoutSplit(rows).join("\n");
+        if (index > 0) splits[index] = { reason: "user-edited" };
+        return;
+      }
+      const split = readSplit(rows, label);
+      if (split !== null) {
+        if (index === 0) invalid(`${label} has (split: ...) but the first step has no boundary before it`);
+        texts[index] = split.body.join("\n");
+      }
+      if (index === 0) return;
+      splits[index] = judge(index, split, label, carriedEfforts);
+    });
+    if (workflowIds !== null) {
+      const seen = new Map();
+      found.items.forEach((text, index) => {
+        const id = explicitOf(text.split("\n", 1)[0])["workflow-step"];
+        if (id === undefined) return;
+        if (seen.has(id) && seen.get(id) !== index - 1) {
+          invalid(`${STEPS_FILE} step ${index + 1} repeats workflow step ${id} without being next to the step that carries it`);
+        }
+        seen.set(id, index);
+      });
+    }
+  } else if (count > 1 && fs.existsSync(path.join(inputDir, SPLIT_REASONS_FILE))) {
+    const entries = readSplitReasons(path.join(inputDir, SPLIT_REASONS_FILE));
+    for (const ordinal of entries.keys()) {
+      if (ordinal < 2 || ordinal > count) invalid(`${SPLIT_REASONS_FILE} has an entry numbered ${ordinal}: the boundaries are before steps 2 to ${count}`);
+    }
+    for (let index = 1; index < count; index++) {
+      const rowsOfEntry = entries.get(index + 1);
+      const label = `${SPLIT_REASONS_FILE} entry ${index + 1}`;
+      const split = rowsOfEntry === undefined ? null : readSplit(rowsOfEntry, label);
+      if (rowsOfEntry !== undefined && split === null) invalid(`${label} has no (split: ...) mark`);
+      splits[index] = judge(index, split, label, null);
+    }
+  }
   const table = {
     plan: input.plan,
     source: { kind: source.kind, file: source.file, heading_line: document ? source.heading_line : null, sha256: found.sha256 },
-    items: found.items.map((text, index) => ({
+    items: texts.map((text, index) => ({
       item: index + 1, text, mode: rows[index].mode, turns: rows[index].turns,
       source: "user", evidence: { approvalRef: input.approvalRef },
+      ...(splits[index] === null ? {} : { split: splits[index] }),
     })),
+    ...(common === null ? {} : { common }),
   };
   if (steps) {
     table.source.from = {
@@ -327,7 +537,16 @@ function initialTable(inputFile) {
   return table;
 }
 
-module.exports = { interactive, marksOfLine };
+function currentSha256(source) {
+  try {
+    if (source.kind === "taskflow-next-steps") return extractTaskflow(source.file).sha256;
+    return extractDocument(source.file, source.heading_line).sha256;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { interactive, marksOfLine, currentSha256, extractDocument, extractTaskflow };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {
