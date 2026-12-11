@@ -493,47 +493,6 @@ function findTurn(ledger, key) {
   return ledger.find((r) => r.record === "turn" && r.key === key);
 }
 
-function closeRequest(key) {
-  return {
-    selection: { source: "skill", request: "(default profile)", scope_ref: "close turn", resolution_ref: `res-${key}`,
-      resolved_model: "sonnet", granularity: "harness-ref", thinking: { state: "undisclosed" } },
-    dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } },
-    deadline: 1800,
-  };
-}
-
-function closeResolution(key) {
-  return { record: "resolution", key: `res-${key}`, turn: key, request: "(default profile)", source: "skill",
-    observed_state: "absent", candidates: [], match: "exact", resolved_model: "sonnet", granularity: "harness-ref",
-    thinking: { state: "undisclosed" }, grounds: "profile pro row" };
-}
-
-// Gives every plan of a fixture ledger the close turn append-close and
-// amend-todolist write; an amendment supersedes the close of the plan it replaces.
-function withCloses(built, first) {
-  const ledger = built.ledger;
-  if (built.noCloses || ledger.some((r) => r.record === "turn" && r.kind === "close")) return built;
-  let number = first ?? Math.max(0, ...ledger.filter((r) => r.record === "turn").map((r) => Number((/^([0-9]+)/.exec(r.key) || [0, 0])[1]))) + 1;
-  for (const plan of ledger.filter((r) => r.record === "plan")) {
-    const own = ledger.filter((r) => r.record === "turn" && r.plan === plan.id && r.kind === "planned");
-    const position = ledger.indexOf(own.length > 0 ? own[own.length - 1] : plan) + 1;
-    const key = String(number).padStart(2, "0");
-    number += 1;
-    const before = ledger.slice(0, position);
-    const superseded = new Set(before.filter((r) => r.record === "amendment").flatMap((r) => r.supersedes || []));
-    const inputs = before.filter((r) => r.record === "turn" && r.kind === "planned").map((r) => r.key).filter((k) => !superseded.has(k));
-    const request = closeRequest(key);
-    ledger.splice(position, 0, { record: "turn", plan: plan.id, key, kind: "close", step: null, parent: null, inherits: null, inputs,
-      mode: "review-process", effort: "pro", effort_source: "policy-effort",
-      budget_refs: { recovery_owner: key, decision_owner: key, restart_owner: key }, rebinds: null, amendment_ref: null, ...request });
-    for (const amendment of ledger.filter((r) => r.record === "amendment" && r.replaces === plan.id)) {
-      if (Array.isArray(amendment.supersedes)) amendment.supersedes.push(key);
-    }
-    built.evidence.resolutions.push(closeResolution(key));
-  }
-  return built;
-}
-
 let stampOff = false;
 
 function stamp(records) {
@@ -574,6 +533,40 @@ function sibling(name, options = {}) {
   return dir.split(path.sep).join("/");
 }
 
+function changeRun(dir, cause, prose) {
+  const built = buildBase();
+  const ledger = built.ledger;
+  const launched = (turn, reported, status, file) => {
+    ledger.push({ record: "delegation", id: `dc${turn.key}`, owner: turn.key, owner_kind: "turn", plan: "r0", approval_ref: "ap1",
+      resolution_ref: turn.selection.resolution_ref, policy_ref: "rp1", route: "native-subagent", actual_selection_args: deepCopy(turn.dispatch_plan.args),
+      call_ref: `task-${turn.key}`, reported_model: null, reported_thinking: null },
+    { record: "attempt", turn: turn.key, attempt: 1, delegation_id: `dc${turn.key}`, reported_status: reported, effective_status: status, file });
+  };
+  const origin = findTurn(ledger, "02");
+  const inserted = (key, kind, fields) => ({ ...deepCopy(origin), key, kind, parent: "02", inherits: null, inputs: ["02"],
+    budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: key }, selection: { ...deepCopy(origin.selection), resolution_ref: `res-${key}` }, ...fields });
+  if (["human", "after", "llm", "llm-blocked"].includes(cause)) {
+    Object.assign(findRecord(built, "attempt", "turn", "02"), { reported_status: "needs-decision", effective_status: "needs-decision" });
+  }
+  if (cause === "human" || cause === "after") ledger.push({ record: "decision", key: "02a", parent: "02", decider: "human", file: "02a-decision.md" });
+  if (cause === "after") ledger.push(inserted("02b", "decision-rerun", { parent: "02a", inherits: "02", inputs: ["02", "02a"] }));
+  if (cause === "llm" || cause === "llm-blocked") {
+    const turn = inserted("02a", "decision-turn", { mode: "review-dev", effort: "ultra", effort_source: "policy-effort" });
+    ledger.push(turn);
+    launched(turn, cause === "llm" ? "ok" : "needs-human", cause === "llm" ? "ok" : "needs-human", "02a-review-dev.md");
+  }
+  if (cause === "stale") launched(findTurn(ledger, "03"), null, "stale-plan", "-");
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (name === "plan-change.json" || name.endsWith("-remaining.md")) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+  const row = (item, text, mode, turns) => ({ item, text, mode, turns, source: "user", evidence: { approvalRef: "ap1" } });
+  fs.writeFileSync(path.join(dir, "r0-task-sources.json"), JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64) },
+    items: [row(1, "survey the module layout", "survey", ["01"]), row(2, "implement the fix", "execute", ["02"]), row(3, "review the change", "review-dev", ["03"])] }));
+  fs.writeFileSync(path.join(dir, "index.md"), ["# Run index", "", ...prose, "", "```jsonl", ...stamp(ledger).map((r) => JSON.stringify(r)), "```", ""].join("\n"));
+  return dir.split(path.sep).join("/");
+}
+
 function piCall(ref) {
   return { agent: "general-purpose", task: "Task: run the step", expectedResolution: ref, nested: false, timeout: 1800 };
 }
@@ -583,9 +576,8 @@ function ccCall(model) {
 }
 
 function emit(built, calls = {}) {
-  withCloses(built);
   for (const name of fs.readdirSync(".")) {
-    if (name.endsWith("-remaining.md")) fs.rmSync(name, { recursive: true, force: true });
+    if (name.endsWith("-remaining.md") || name === "plan-change.json") fs.rmSync(name, { recursive: true, force: true });
   }
   writeJsonl("ledger.jsonl", built.ledger);
   writeJsonl("approvals.jsonl", built.evidence.approvals);
@@ -619,68 +611,6 @@ function notFoundRecord(fields) {
 
 function findRecord(built, record, keyField, keyValue) {
   return built.ledger.find((r) => r.record === record && r[keyField] === keyValue);
-}
-
-function buildCloseRun() {
-  const built = buildBase();
-  const parent = findTurn(built.ledger, "03");
-  delete parent.role;
-  Object.assign(parent, { mode: null, effort: null, effort_source: null, selection: null, dispatch_plan: { route: "parent" }, deadline: null });
-  built.evidence.resolutions = built.evidence.resolutions.filter((r) => r.key !== "res-03");
-  built.ledger.push({ record: "attempt", turn: "03", attempt: 1, delegation_id: null, reported_status: null, effective_status: "ok", file: "03-parent.md" });
-  withCloses(built);
-  built.ledger.push({ record: "delegation", id: "d4", owner: "04", owner_kind: "turn", plan: "r0", approval_ref: "ap1", resolution_ref: "res-04",
-    policy_ref: "rp1", route: "native-subagent", actual_selection_args: { model: "sonnet" }, call_ref: "task-04", reported_model: "sonnet", reported_thinking: null },
-  { record: "attempt", turn: "04", attempt: 1, delegation_id: "d4", reported_status: "ok", effective_status: "ok", file: "04-review-process.md" });
-  return built;
-}
-
-function writeCloseSources() {
-  const row = (item, text, mode, turns) => ({ item, text, mode, turns, source: "user", evidence: { approvalRef: "ap1" } });
-  fs.writeFileSync("r0-task-sources.json", JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64) },
-    items: [row(1, "survey the module layout", "survey", ["01"]), row(2, "implement the fix", "execute", ["02"]), row(3, "commit the change", null, ["03"])] }));
-}
-
-function closeTailRound(report, plan, next, amendKey, key) {
-  const closeKey = report.slice(0, 2);
-  const items = JSON.parse(fs.readFileSync(`${plan}-task-sources.json`, "utf8")).items.map((row) => `- ${row.item}: ${row.item === 1 ? "open" : "done"}`);
-  fs.writeFileSync(report, ["## Items", ...items, "## Open", "- O1 [item 1] the step is not done (evidence: x.md)", ""].join("\n"));
-  const tailFile = report.replace(/\.md$/, "-tail.md");
-  const tail = `1. finish the step left open by close ${closeKey}\n`;
-  fs.writeFileSync(tailFile, tail);
-  const hash = require("node:crypto").createHash("sha256").update(tail).digest("hex");
-  const approvals = fs.readFileSync("approvals.jsonl", "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const parentApproval = { r0: "ap1" }[plan] ?? `ap-${plan}`;
-  approvals.push({ record: "approval", key: `ap-${next}`, kind: "derived", event_ref: `close ${closeKey}: tail sha256 ${hash}`, parent_approval_ref: parentApproval, scope: "the close tail" });
-  fs.writeFileSync("approvals.jsonl", approvals.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const closeNext = String(Number(key) + 1).padStart(2, "0");
-  const resolutions = fs.readFileSync("resolutions.jsonl", "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  resolutions.push({ ...closeResolution(key) }, closeResolution(closeNext));
-  fs.writeFileSync("resolutions.jsonl", resolutions.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const request = closeRequest(key);
-  fs.writeFileSync("close-tail-request.json", JSON.stringify({ plan: next, replaces: plan, key: amendKey, raising: null, parent: closeKey, after_turn: closeKey,
-    disposition: "continue", approval_ref: `ap-${next}`, source_file: tailFile, source_sha256: hash, items: [{ item: 1, mode: "execute" }],
-    turns: [{ key, item: 1, inputs: [closeKey], mode: "execute", effort: "pro", effort_source: "inferred-effort", selection: request.selection,
-      dispatch_plan: request.dispatch_plan, deadline: 1800 }], close: closeRequest(closeNext), close_line: "close: open=1; tail=written" }));
-}
-
-function closeAnswerRound(closeKey, plan, next, amendKey, key) {
-  const source = `${closeKey}a-decision.md`;
-  const tail = "1. do the work the user asked for\n";
-  fs.writeFileSync(source, "## Amended todolist tail\n" + tail);
-  const hash = require("node:crypto").createHash("sha256").update(tail).digest("hex");
-  const approvals = fs.readFileSync("approvals.jsonl", "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  approvals.push({ record: "approval", key: `ap-${next}`, kind: "user-plan", event_ref: `decision ${closeKey}a: tail sha256 ${hash}`, parent_approval_ref: null, scope: "the answer on the close" });
-  fs.writeFileSync("approvals.jsonl", approvals.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const closeNext = String(Number(key) + 1).padStart(2, "0");
-  const resolutions = fs.readFileSync("resolutions.jsonl", "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  resolutions.push(closeResolution(key), closeResolution(closeNext));
-  fs.writeFileSync("resolutions.jsonl", resolutions.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const request = closeRequest(key);
-  fs.writeFileSync("close-answer-request.json", JSON.stringify({ plan: next, replaces: plan, key: amendKey, raising: null, parent: `${closeKey}a`, after_turn: closeKey,
-    disposition: "continue", approval_ref: `ap-${next}`, source_file: source, source_sha256: hash, items: [{ item: 1, mode: "execute" }],
-    turns: [{ key, item: 1, inputs: [`${closeKey}a`], mode: "execute", effort: "pro", effort_source: "inferred-effort", selection: request.selection,
-      dispatch_plan: request.dispatch_plan, deadline: 1800 }], close: closeRequest(closeNext) }));
 }
 
 const scenarios = {
@@ -1019,132 +949,6 @@ const scenarios = {
     });
     emit(built);
   },
-  "amend-command"() {
-    const variant = process.argv[3];
-    const built = withCloses(buildDecisionAmend(variant === "retain"), 8);
-    built.ledger = stamp(built.ledger);
-    const candidate = findRecord(built, "amendment", "key", "amend-1");
-    const turns = ["04", "05"].map((key, i) => {
-      const { inputs, mode, role, effort, effort_source, selection, dispatch_plan, deadline } = findTurn(built.ledger, key);
-      return { key, item: i + 1, inputs, mode, role, effort, effort_source, selection, dispatch_plan, ...(deadline !== undefined && { deadline }) };
-    });
-    if (variant === "deadline-missing") delete turns[1].deadline;
-    let source = "02a-review-dev-tail.md";
-    const texts = ["write the generator 日本語",
-      variant === "literal-escape" ? "make a fresh fixture; run local-review\\n" : "make a fresh fixture"];
-    const fixture = texts[1];
-    const items = [{ item: 1, mode: turns[0].mode }, { item: 2, mode: turns[1].mode }];
-    if (variant.startsWith("interactive")) {
-      texts.splice(1, 0, "discuss the options");
-      items.splice(1, 0, { item: 2, mode: "discuss" });
-      items[2].item = 3;
-      turns[1].item = variant === "interactive-turn" ? 2 : 3;
-    }
-    const prefix = built.ledger.slice(0, built.ledger.indexOf(candidate));
-    let parent = "02a", boundary = candidate.after_turn;
-    const tail = texts.map((text, i) => `${i + 1}. ${text}\r\n`).join("");
-    const hash = require("node:crypto").createHash("sha256").update(tail).digest("hex");
-    const ap = built.evidence.approvals.find(r => r.key === "da2");
-    ap.event_ref = `decision turn 02a: tail sha256 ${hash}`;
-    const human = variant.startsWith("human");
-    const replace = !["retain", "complete", "human-continue", "human-continue-replace"].includes(variant);
-    if (human) {
-      source = "02a-decision.md";
-      prefix.splice(prefix.findIndex(r => r.key === "02a"));
-      prefix.push({ record: "decision", key: parent, parent: "02", decider: "human", file: source });
-      boundary = "02";
-      ap.kind = "user-plan";
-      ap.parent_approval_ref = null;
-      const disposition = variant === "human-continue" ? "" : "## Raising turn disposition\r\n\r\nreplace\r\n\r\n";
-      fs.writeFileSync(source, disposition + "## Amended todolist tail\r\n" + tail + "## Other\r\nOutside the approved list\r\n");
-    } else fs.writeFileSync(source, tail);
-    const oldMode = key => findTurn(built.ledger, key).mode;
-    const oldItems = [
-      { item: 1, text: "survey the module layout", mode: oldMode("01"), turns: ["01"] },
-      { item: 2, text: "implement the fix", mode: oldMode("02"), turns: ["02"] },
-      { item: 3, text: fixture, mode: oldMode("03"), turns: ["03"] },
-    ].map(row => ({ ...row, source: "user", evidence: { approvalRef: "ap1" } }));
-    if (variant === "interactive-prior") {
-      oldItems.push({ item: 4, text: "discuss the options", mode: "discuss", turns: [], source: "user", evidence: { approvalRef: "ap1" } });
-    }
-    const priorTable = { plan: "r0", items: oldItems,
-      source: { kind: "document", file: "todolist.md", heading_line: 0, sha256: "d".repeat(64) } };
-    if (variant === "observed-input") oldItems[1].text = texts[0];
-    if (variant === "split-item") oldItems.splice(1, 2, { ...oldItems[2], item: 2, turns: ["02", "03"] });
-    if (variant === "table-no-turns") delete oldItems[2].turns;
-    if (variant === "table-no-source") delete priorTable.source;
-    if (variant === "turn-in-no-item") oldItems[2].turns = [];
-    if (variant === "turn-in-two-items") oldItems[1].turns = ["02", "03"];
-    if (replace) turns[0].inputs = ["02a"];
-    const request = { plan: "r1", replaces: "r0", key: "amend-1", raising: "02", parent, after_turn: boundary,
-      disposition: replace ? "replace" : "continue", approval_ref: "da2", source_file: source,
-      source_sha256: hash, items, turns, close: closeRequest("09"),
-      raising_gist: ["Replace evidence: effects=none; required-output=none"],
-      ...(human ? { work_state: replace ? "stopped" : "complete", option: "listed", approved_items: [1, 2] } : {
-        adjudication_line: `adjudication: work-state=${variant === "complete" ? "complete" : "stopped"}; option=listed; tail=written${replace ? "; raising=replace" : ""}`,
-      }),
-    };
-    if (variant === "observed-input") request.raising_gist = request.raising_gist[0];
-    if (variant === "old-remaining") request.remaining = [{ item: 3, text: texts[1], turns: ["03"] }];
-    if (variant === "old-item-text") request.items = items.map((row, i) => ({ ...row, text: texts[i] }));
-    if (variant === "extra-field") request.note = "keep this";
-    if (variant === "bad-plan-key") request.plan = "plan-1";
-    if (variant === "bad-disposition") request.disposition = "drop";
-    if (variant === "tail-path-type") request.source_file = 7;
-    if (variant === "item-no-mode") items[0].mode = "";
-    if (variant === "empty-turns") turns.length = 0;
-    if (variant === "turn-inputs-type") turns[1].inputs = "04";
-    if (variant === "request-step") turns[0].step = "write the generator";
-    if (variant === "request-step-item") turns[1].step = 2;
-    if (variant === "auto-mode") turns[0].mode = "auto-execute";
-    if (variant === "approved-unknown-item") request.approved_items = [9];
-    if (variant === "model-approved-items") request.approved_items = [1, 2];
-    if (variant === "tail-outside-run") request.source_file = `sub/${source}`;
-    if (variant === "turn-key-in-ledger") turns[1].key = "03";
-    if (variant === "missing-evidence") request.raising_gist = [];
-    if (variant === "missing-item") turns.pop();
-    if (variant === "duplicate") turns[1].key = turns[0].key;
-    if (variant === "old-input") turns[0].inputs.push("02");
-    if (variant === "changed-tail") fs.appendFileSync(source, "changed\r\n");
-    if (variant === "wrong-parent") request.parent = "01";
-    if (variant === "wrong-boundary") request.after_turn = "02";
-    if (variant === "unapproved") ap.parent_approval_ref = "wrong";
-    if (["original-approval", "reused-approval"].includes(variant)) request.approval_ref = "ap1";
-    if (variant === "reused-approval") built.evidence.approvals.find(r => r.key === "ap1").event_ref = ap.event_ref;
-    if (["unbound-human-approval", "model-human-approval"].includes(variant)) Object.assign(ap, { kind: "user-plan", parent_approval_ref: null });
-    if (variant === "unbound-human-approval") ap.event_ref = "user message: tail approved";
-    if (variant === "human-unbound") ap.event_ref = "user message: answer recorded";
-    if (["original-approval", "reused-approval", "unbound-human-approval", "model-human-approval"].includes(variant)) request.approved_items = [1, 2];
-    if (variant === "started-tail") {
-      const adjudication = prefix.findIndex(r => r.key === "02a");
-      const turn = findTurn(prefix, "03");
-      prefix.splice(adjudication, 0, { record: "delegation", id: "d03", owner: "03", owner_kind: "turn", plan: "r0",
-        approval_ref: "ap1", resolution_ref: turn.selection.resolution_ref, policy_ref: "rp1", route: turn.dispatch_plan.route,
-        actual_selection_args: turn.dispatch_plan.args, call_ref: "task-03", reported_model: null, reported_thinking: null },
-        { record: "attempt", turn: "03", attempt: 1, delegation_id: "d03", reported_status: null, effective_status: "aborted", file: null });
-    }
-    if (variant === "publication-conflict") fs.writeFileSync("r1-task-sources.json", "leave this alone");
-    if (variant === "split") {
-      const split = { ...turns[0], key: "06", inputs: ["04"], selection: { ...turns[0].selection, resolution_ref: "res-06" } };
-      const original = built.evidence.resolutions.find(r => r.key === "res-04");
-      built.evidence.resolutions.push({ ...original, key: "res-06", turn: "06" });
-      turns.splice(1, 0, split);
-    }
-    for (const name of ["approvals", "resolutions", "policy"]) writeJsonl(`${name}.jsonl`, built.evidence[name]);
-    const index = "# Run index\r\n\r\n```jsonl\r\n" + stamp(prefix).map(JSON.stringify).join("\r\n") + "\r\n```\r\n\r\nFooter 日本語\r\n";
-    fs.writeFileSync("index.md", index);
-    fs.writeFileSync("before.md", index);
-    fs.writeFileSync("proposal.json", JSON.stringify(request));
-    if (variant === "request-missing") fs.unlinkSync("proposal.json");
-    if (variant === "request-not-json") fs.writeFileSync("proposal.json", "{not json");
-    if (variant === "request-not-object") fs.writeFileSync("proposal.json", JSON.stringify([request]));
-    if (variant === "input-outside-run") {
-      fs.mkdirSync("sub", { recursive: true });
-      fs.writeFileSync("sub/proposal.json", JSON.stringify(request));
-    }
-    fs.writeFileSync("r0-task-sources.json", JSON.stringify(priorTable));
-    fs.writeFileSync("before-sources.json", JSON.stringify(priorTable));
-  },
   "step-sources"() {
     const variant = process.argv[3];
     const built = buildDecisionAmend(true);
@@ -1237,23 +1041,6 @@ const scenarios = {
     for (const [key, step] of Object.entries(steps)) findTurn(built.ledger, key).step = step;
     emit(built, { model: "opus" });
   },
-  "break-index"() {
-    const variant = process.argv[3];
-    const lines = fs.readFileSync("index.md", "utf8").split("\r\n").map((text) => {
-      if (!text.startsWith("{")) return text;
-      const record = JSON.parse(text);
-      if (record.record === "turn" && record.key === "04") {
-        if (variant === "step") record.step = 2;
-        if (variant === "item") record.amendment_item = "2";
-      } else if (variant === "item" && record.record === "amendment" && record.key === "amend-1") {
-        record.replacements[0].amendment_item = "2";
-      } else {
-        return text;
-      }
-      return JSON.stringify(record);
-    });
-    fs.writeFileSync("index.md", lines.join("\r\n"));
-  },
   "remaining-steps"() {
     const variant = process.argv[3];
     const built = buildDecisionAmend(true);
@@ -1316,7 +1103,6 @@ const scenarios = {
     if (variant !== "no-table") fs.writeFileSync(`${planFile}-task-sources.json`, JSON.stringify(table));
     if (variant === "broken-table") fs.writeFileSync(`${planFile}-task-sources.json`, "{not json");
     fs.writeFileSync("expected.md", expected);
-    withCloses(built);
     for (const name of ["approvals", "resolutions", "policy"]) writeJsonl(`${name}.jsonl`, built.evidence[name]);
     fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(built.ledger).map(JSON.stringify).join("\n") + "\n```\n");
   },
@@ -1486,21 +1272,17 @@ const scenarios = {
     const built = buildRebind();
     emit(built);
   },
-  "insertion-unapproved"() {
-    const built = buildRebind();
-    built.ledger[1].contingency_policy_ref = null;
-    built.evidence.approvals = built.evidence.approvals.filter((a) => a.record !== "contingency" && a.key !== "da1");
-    findRecord(built, "delegation", "id", "d5").approval_ref = "ap1";
-    emit(built);
-  },
-  "insertion-kind"() {
-    const built = buildRebind();
-    built.evidence.approvals.find((a) => a.record === "contingency").allowed_kinds = ["recovery-debug"];
-    emit(built);
-  },
-  "derived-other-policy"() {
-    const built = buildRebind();
-    built.evidence.approvals.find((a) => a.key === "da1").contingency_ref = "cp9";
+  "insertion-plan-approval"() {
+    const built = buildBase();
+    const raising = findTurn(built.ledger, "02");
+    Object.assign(findRecord(built, "attempt", "turn", "02"), { reported_status: "needs-decision", effective_status: "needs-decision" });
+    built.ledger.push({ ...deepCopy(raising), key: "02a", kind: "decision-turn", step: "adjudicate the fork raised by step 2", parent: "02", inputs: ["02"],
+      mode: "review-dev", effort: "ultra", effort_source: "policy-effort", budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: "02a" },
+      selection: { ...deepCopy(raising.selection), resolution_ref: "res-02a" } },
+    { record: "delegation", id: "d5", owner: "02a", owner_kind: "turn", plan: "r0", approval_ref: "ap1", resolution_ref: "res-02a", policy_ref: "rp1",
+      route: "native-subagent", actual_selection_args: { model: "sonnet" }, call_ref: "task-02a", reported_model: "sonnet", reported_thinking: null },
+    { record: "attempt", turn: "02a", attempt: 1, delegation_id: "d5", reported_status: "ok", effective_status: "ok", file: "02a-review-dev.md" });
+    built.evidence.resolutions.push({ ...deepCopy(built.evidence.resolutions.find((r) => r.key === "res-02")), key: "res-02a", turn: "02a" });
     emit(built);
   },
   deadlines() {
@@ -1589,16 +1371,6 @@ const scenarios = {
     const built = buildRebind();
     built.ledger = built.ledger.filter((r) => !(r.record === "delegation" && r.id === "d5") && !(r.record === "attempt" && r.delegation_id === "d5"));
     built.evidence.approvals = built.evidence.approvals.filter((a) => a.key !== "da1");
-    emit(built);
-  },
-  "insertion-delegation"() {
-    const built = buildRebind();
-    findRecord(built, "delegation", "id", "d5").approval_ref = "ap1";
-    emit(built);
-  },
-  "derived-cycle"() {
-    const built = buildRebind();
-    built.evidence.approvals.find((a) => a.key === "da1").parent_approval_ref = "da1";
     emit(built);
   },
   "md-v1-index"() {
@@ -1811,7 +1583,7 @@ const scenarios = {
     clearSiblings();
     for (const name of ["r0-table.md", "next-steps.json", "expected.md", "policy.jsonl"]) fs.rmSync(name, { force: true });
     fs.rmSync("prior", { recursive: true, force: true });
-    const built = withCloses(buildBase());
+    const built = buildBase();
     const turn = (key) => findTurn(built.ledger, key);
     built.ledger[1].contingency_policy_ref = null;
     const row = (item, text, mode, turns) => ({ item, text, mode, turns, source: "user", evidence: { approvalRef: "ap1" } });
@@ -1841,10 +1613,8 @@ const scenarios = {
       cellsOf("02", "3: implement the fix \\| with a pipe"), cellsOf("03", "4: review the change")];
     const prose = ["# Run index", "", "- run dir: example"];
     let origin = `document ${sourceFile} (heading line 0)`;
-    let contingency = "none";
     let ignored = "none";
     let eol = "\n";
-    let approvals = [];
     const pj = () => {
       prose.push("taskflow-pj: proj; plan: r0; index: /p/index.md; rules: absent; turns: 01=session,02=invocation",
         "taskflow-pj: none; plan: r0; turns: 03=default", "groups: r0; 01; 02,03");
@@ -2021,14 +1791,6 @@ const scenarios = {
       }
       stepsBlock = items.map((item) => `${item.item}. ${item.text}`);
     }
-    if (variant === "contingency") {
-      built.ledger[1].contingency_policy_ref = "cp1";
-      approvals = [{ record: "contingency", key: "cp1", allowed_kinds: ["recovery-debug", "decision-turn"], origin_turn: "01",
-        mode_policy: "m", effort_policy: "e", model_binding: "b", scope: "s", tool_constraints: "t", caps: "2 recovery cycles per turn" }];
-      contingency = "allows recovery-debug, decision-turn; caps: 2 recovery cycles per turn";
-    }
-    if (variant === "contingency-missing") built.ledger[1].contingency_policy_ref = "cp9";
-    if (variant === "contingency-no-file") built.ledger[1].contingency_policy_ref = "cp1";
     if (variant === "two-plans") {
       built.ledger.splice(2, 0, { record: "plan", id: "r1", replaces: "r0", after_turn: "01", approval_ref: "ap2", contingency_policy_ref: null });
     }
@@ -2064,18 +1826,14 @@ const scenarios = {
     fs.writeFileSync("index.md", index.replace(/\n/g, eol));
     if (variant !== "no-table") fs.writeFileSync("r0-task-sources.json", JSON.stringify(table));
     else fs.rmSync("r0-task-sources.json", { force: true });
-    if (variant === "contingency-no-file") fs.rmSync("approvals.jsonl", { force: true });
-    else writeJsonl("approvals.jsonl", approvals);
+    writeJsonl("approvals.jsonl", []);
     if (variant === "table-exists") fs.writeFileSync("r0-table.md", "other content\n");
     for (const cells of rows) if (cells[3] === "general-purpose (skill)") cells[3] = defaultCell + defaultSuffix;
-    rows.push(["04", "close: final report, each item done or open", `review-process / ${dash}`, defaultCell + defaultSuffix, "pro (policy-effort)",
-      `sonnet [harness-ref] ${arrow} "(default profile)" (skill, close turn)`, "undisclosed", "native-subagent / 1800s", rows[rows.length - 1][8],
-      String(Number(rows[rows.length - 1][9]) + 1)]);
     const lines = [
       "| # | Step | Mode / Role | Agent | Effort | Model | Thinking | Route / Deadline | Project | Group |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
       ...rows.map((cells) => `| ${cells.join(" | ")} |`), "",
-      `Source: ${origin}`, "Same todolist: none", `Contingency: ${contingency}`, `Agents: ${agents}`, `Ignored metadata: ${ignored}`,
+      `Source: ${origin}`, "Same todolist: none", `Agents: ${agents}`, `Ignored metadata: ${ignored}`,
     ];
     if (stepsBlock !== null) lines.push("Steps:", ...stepsBlock);
     if (policyRecords !== null) writeJsonl("policy.jsonl", policyRecords);
@@ -2174,10 +1932,10 @@ const scenarios = {
       "shown-among": `${runsDir().split(path.sep).join("/")}/aaa, ${sib}`, "with-delegation": "none", "no-source-table": "none", "no-sibling": "none",
     }[variant];
     if (variant !== "no-table") {
-      fs.writeFileSync("r0-table.md", `| # |\n| --- |\n\nSource: document /x/todolist.md (heading line 0)\nSame todolist: ${shown}\nContingency: none\n`);
+      fs.writeFileSync("r0-table.md", `| # |\n| --- |\n\nSource: document /x/todolist.md (heading line 0)\nSame todolist: ${shown}\n`);
     }
   },
-  "close-parent"() {
+  "route-parent"() {
     const variant = process.argv[3] || "ok";
     const built = buildBase();
     const parent = findTurn(built.ledger, "03");
@@ -2185,7 +1943,6 @@ const scenarios = {
     Object.assign(parent, { mode: null, effort: null, effort_source: null, selection: null, dispatch_plan: { route: "parent" }, deadline: null });
     built.evidence.resolutions = built.evidence.resolutions.filter((r) => r.key !== "res-03");
     const fresh = variant === "fresh" || variant === "fresh-null-mode-native";
-    built.noCloses = fresh;
     if (fresh) built.ledger = built.ledger.filter((r) => ["contract", "plan", "turn"].includes(r.record));
     else built.ledger.push({ record: "attempt", turn: "03", attempt: 1, delegation_id: null, reported_status: null, effective_status: "ok", file: "03-parent.md" });
     if (variant === "parent-mode") parent.mode = "execute";
@@ -2197,21 +1954,6 @@ const scenarios = {
         call_ref: "task-03", reported_model: null, reported_thinking: null });
     }
     if (variant === "parent-reported") built.ledger[built.ledger.length - 1].reported_status = "ok";
-    if (variant === "dispatch-early") built.ledger = built.ledger.filter((r) => !(r.record === "attempt" && r.turn !== "01") && !(r.record === "delegation" && r.owner !== "01"));
-    if (variant === "dispatch-stopped") Object.assign(findRecord(built, "attempt", "turn", "02"), { reported_status: "blocked", effective_status: "blocked" });
-    if (variant === "dispatch-parent-failed") Object.assign(findRecord(built, "attempt", "turn", "03"), { effective_status: "failed" });
-    if (!fresh) withCloses(built);
-    const close = built.ledger.find((r) => r.record === "turn" && r.kind === "close");
-    if (variant === "no-close") {
-      built.ledger = built.ledger.filter((r) => r !== close);
-      built.noCloses = true;
-    }
-    if (variant === "close-middle") {
-      built.ledger = built.ledger.filter((r) => r !== close);
-      built.ledger.splice(built.ledger.indexOf(parent), 0, close);
-    }
-    if (variant === "close-mode") close.mode = "execute";
-    if (variant === "close-inputs") close.inputs = ["01"];
     emit(built);
     const row = (item, text, mode, turns) => ({ item, text, mode, turns, source: "user", evidence: { approvalRef: "ap1" } });
     fs.writeFileSync("r0-task-sources.json", JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64) },
@@ -2219,121 +1961,156 @@ const scenarios = {
         row(3, "commit the change", variant === "fresh-null-mode-native" ? "execute" : null, ["03"])] }));
     fs.rmSync("r0-table.md", { force: true });
     clearSiblings();
-    if (fresh) {
-      built.evidence.resolutions.push(closeResolution("04"));
-      writeJsonl("resolutions.jsonl", built.evidence.resolutions);
-      fs.writeFileSync("close-request.json", JSON.stringify(closeRequest("04")));
-      fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(built.ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
-    }
+    if (fresh) fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(built.ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
   },
-  "close-end"() {
-    const variant = process.argv[3] || "ok";
-    const built = buildCloseRun();
-    if (variant === "not-run") built.ledger = built.ledger.filter((r) => !(r.record === "delegation" && r.id === "d4") && !(r.record === "attempt" && r.turn === "04"));
-    if (variant === "stopped") Object.assign(findRecord(built, "attempt", "turn", "04"), { reported_status: "needs-human", effective_status: "needs-human" });
-    built.ledger.push({ record: "decision", key: "04a", parent: "04", decider: "human", file: "04a-decision.md" });
-    built.ledger.push({ record: "decision", key: "02a", parent: "02", decider: "human", file: "02a-decision.md" });
-    if (variant === "after-amend" || variant.startsWith("amended")) {
-      const planned = { ...deepCopy(findTurn(built.ledger, "02")), plan: "r1", key: "05", step: 1, inputs: ["04"],
-        budget_refs: { recovery_owner: "05", decision_owner: "05", restart_owner: "05" }, amendment_ref: "amend-1", amendment_item: "1" };
-      const close = { ...deepCopy(findTurn(built.ledger, "04")), plan: "r1", key: "06", inputs: ["01", "02", "03", "05"],
-        budget_refs: { recovery_owner: "06", decision_owner: "06", restart_owner: "06" } };
-      built.ledger.push({ record: "amendment", key: "amend-1", plan: "r1", replaces: "r0", after_turn: "04", parent: "04", cause: "todolist",
-        source_file: "04-review-process-tail.md", source_sha256: "f".repeat(64), supersedes: variant.includes("superseded") ? ["02"] : [], replacements: [{ key: "05", amendment_item: "1" }] },
-      { record: "plan", id: "r1", replaces: "r0", after_turn: "04", approval_ref: "ap-tail", contingency_policy_ref: null }, planned, close);
-      if (variant.startsWith("amended")) {
-        built.ledger.push({ record: "attempt", turn: "05", attempt: 1, delegation_id: null, reported_status: "ok", effective_status: "ok", file: "05-execute.md" },
-          { record: "attempt", turn: "06", attempt: 1, delegation_id: null, reported_status: "ok", effective_status: "ok", file: "06-review-process.md" });
-      }
-    }
+  "past-close"() {
+    const built = buildBase();
+    const ledger = built.ledger;
+    const third = findTurn(ledger, "03");
+    const template = findTurn(ledger, "02");
+    const close = { ...deepCopy(template), key: "04", kind: "close", step: null, inputs: ["01", "02", "03"], mode: "review-process",
+      effort: "pro", effort_source: "policy-effort", budget_refs: { recovery_owner: "04", decision_owner: "04", restart_owner: "04" },
+      selection: { ...deepCopy(template.selection), scope_ref: "close turn", resolution_ref: "res-04" } };
+    ledger.splice(ledger.indexOf(third) + 1, 0, close);
+    ledger.push({ record: "delegation", id: "d3", owner: "03", owner_kind: "turn", plan: "r0", approval_ref: "ap1", resolution_ref: "res-03",
+      policy_ref: "rp1", route: "native-subagent", actual_selection_args: { effort: "pro" }, call_ref: "task-03", reported_model: null, reported_thinking: null },
+    { record: "attempt", turn: "03", attempt: 1, delegation_id: "d3", reported_status: "ok", effective_status: "ok", file: "03-review-dev.md" },
+    { record: "delegation", id: "d4", owner: "04", owner_kind: "turn", plan: "r0", approval_ref: "ap1", resolution_ref: "res-04",
+      policy_ref: "rp1", route: "native-subagent", actual_selection_args: { model: "sonnet" }, call_ref: "task-04", reported_model: "sonnet", reported_thinking: null },
+    { record: "attempt", turn: "04", attempt: 1, delegation_id: "d4", reported_status: "needs-human", effective_status: "needs-human", file: "04-review-process.md" },
+    { record: "decision", key: "04a", parent: "04", decider: "human", file: "04a-decision.md" });
+    built.evidence.resolutions.push({ ...deepCopy(built.evidence.resolutions.find((r) => r.key === "res-02")), key: "res-04", turn: "04" });
     emit(built);
-    fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(built.ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
-    writeCloseSources();
-    const report = { items: ["- 1: done", "- 2: open", "- 3: done"], open: ["- O1 [item 2] the fix lacks its test (evidence: 02-execute.md)",
-      "- O2 [handed 02] the design note still says the change is unimplemented (evidence: 02-execute.md)", "- O3 [undecided] which reading the check takes"] };
-    if (variant === "none") Object.assign(report, { items: ["- 1: done", "- 2: done", "- 3: done"], open: ["- none"] });
-    if (variant === "none-mixed") report.open.push("- none");
-    if (variant === "item-missing") report.items.pop();
-    if (variant === "item-twice") report.items.push("- 1: done");
-    if (variant === "item-word") report.items[0] = "- 1: finished";
-    if (variant === "open-no-point") report.open.shift();
-    if (variant === "duplicate-id") report.open[2] = report.open[2].replace("O3", "O1");
-    if (variant === "unknown-item") report.open[0] = report.open[0].replace("[item 2]", "[item 9]") + "\n- O4 [item 2] the fix lacks its test";
-    if (variant === "unknown-turn") report.open[1] = report.open[1].replace("handed 02", "handed 07");
-    if (variant === "empty-open") report.open = [];
-    const fenced = variant === "fenced" ? ["```", "## Items", "- 1: done", "```"] : [];
-    fs.writeFileSync("04-review-process.md", ["# Final report of the run", "", ...fenced, "## Items", ...report.items, "## Open", ...report.open, "",
-      "## Settled results", "- items 1 and 3 are done (evidence: 01-survey.md, 03-parent.md)", ""].join("\r\n"));
-    if (variant.startsWith("amended")) {
-      const ids = { amended: ["1", "2", "3", "r1.1"], "amended-old-only": ["r1.1"], "amended-superseded": ["1", "3", "r1.1"],
-        "amended-superseded-listed": ["1", "2", "3", "r1.1"], "amended-bare-tail-id": ["1", "2", "3", "1"] }[variant];
-      fs.writeFileSync("06-review-process.md", ["## Items", ...ids.map((id) => `- ${id}: done`), "## Open", "- none", ""].join("\n"));
-    }
-    if (variant === "after-amend" || variant.startsWith("amended")) {
-      const tail = { item: 1, text: "finish the fix", mode: "execute", turns: ["05"], source: "model", evidence: { approvalRef: "ap-tail" } };
-      fs.writeFileSync("r1-task-sources.json", JSON.stringify({ plan: "r1", source: { kind: "tail", file: "/x/04-review-process-tail.md", heading_line: null, sha256: "f".repeat(64) }, items: [tail] }));
-    } else fs.rmSync("r1-task-sources.json", { force: true });
-    fs.rmSync("04-review-process-tail.md", { force: true });
-    if (variant === "tail") fs.writeFileSync("04-review-process-tail.md", "1. write the missing test\n");
-    const action = { record: "direct-action", began: "2026-12-06T19:00:00+09:00", ended: "2026-12-06T19:01:00+09:00", designation: "context",
-      words: null, repo: "C:/work/repo", head_before: "a".repeat(40), head_after: "b".repeat(40),
-      files: [{ path: "notes/design.md", before: "c".repeat(40), after: "d".repeat(40) }], declared: [] };
-    const unmarked = { ...action, designation: "explicit-mode", words: "do the change yourself, no subagent" };
-    fs.writeFileSync("direct-actions.jsonl", [action, unmarked].map((r) => JSON.stringify(r)).join("\n") + "\n");
-    const disposition = (open, by, ref) => JSON.stringify({ record: "disposition", close: "04", open, by, ref });
-    const dispositions = {
-      disposed: [disposition("O1", "parent", 1), disposition("O2", "parent", 1), disposition("O3", "user", "04a")],
-      "after-amend": [disposition("O1", "parent", 1), disposition("O2", "parent", 1), disposition("O3", "user", "04a")],
-      undisposed: [disposition("O1", "parent", 1), disposition("O2", "parent", 1)],
-      "bad-ref": [disposition("O1", "parent", 5), disposition("O2", "parent", 1), disposition("O3", "user", "04a")],
-      "bad-line-ref": [disposition("O1", "parent", 2), disposition("O2", "parent", 1), disposition("O3", "user", "04a")],
-      "other-decision": [disposition("O1", "parent", 1), disposition("O2", "parent", 1), disposition("O3", "user", "02a")],
-      double: [disposition("O1", "parent", 1), disposition("O1", "user", "04a"), disposition("O2", "parent", 1), disposition("O3", "user", "04a")],
-      "unknown-point": [disposition("O1", "parent", 1), disposition("O2", "parent", 1), disposition("O3", "user", "04a"), disposition("O9", "parent", 1)],
-      "other-close": [JSON.stringify({ record: "disposition", close: "99", open: "O1", by: "parent", ref: 1 })],
-    }[variant];
-    fs.rmSync("close-dispositions.jsonl", { force: true });
-    if (dispositions) fs.writeFileSync("close-dispositions.jsonl", dispositions.join("\n") + "\n");
-  },
-  "close-tail"() {
-    const variant = process.argv[3] || "first";
-    if (variant === "first" || variant === "answer") {
-      const built = buildCloseRun();
-      if (variant === "answer") built.ledger.push({ record: "decision", key: "04a", parent: "04", decider: "human", file: "04a-decision.md" });
-      for (const name of ["approvals", "resolutions", "policy"]) writeJsonl(`${name}.jsonl`, built.evidence[name]);
-      fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(built.ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
-      writeCloseSources();
-      for (const name of fs.readdirSync(".")) if (/^r[1-9]-task-sources\.json$/.test(name)) fs.rmSync(name);
-      if (variant === "answer") closeAnswerRound("04", "r0", "r1", "amend-1", "05");
-      else closeTailRound("04-review-process.md", "r0", "r1", "amend-1", "05");
-      return;
-    }
-    const text = fs.readFileSync("index.md", "utf8");
-    const records = text.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
-    const plans = records.filter((r) => r.record === "plan");
-    const plan = plans[plans.length - 1].id;
-    const turns = records.filter((r) => r.record === "turn" && r.plan === plan);
-    const appended = [];
-    for (const turn of turns) {
-      const file = `${turn.key}-${turn.kind === "close" ? "review-process" : "execute"}.md`;
-      appended.push({ record: "delegation", id: `d${turn.key}`, owner: turn.key, owner_kind: "turn", plan, approval_ref: plans[plans.length - 1].approval_ref,
-        resolution_ref: turn.selection.resolution_ref, policy_ref: "rp1", route: "native-subagent", actual_selection_args: { model: "sonnet" },
-        call_ref: `task-${turn.key}`, reported_model: "sonnet", reported_thinking: null, deadline: 1800 },
-      { record: "attempt", turn: turn.key, attempt: 1, delegation_id: `d${turn.key}`, reported_status: "ok", effective_status: "ok", file });
-    }
-    const close = turns.find((t) => t.kind === "close");
-    if (variant === "answer-next") appended.push({ record: "decision", key: `${close.key}a`, parent: close.key, decider: "human", file: `${close.key}a-decision.md` });
-    const fence = text.lastIndexOf("```");
-    fs.writeFileSync("index.md", text.slice(0, fence) + appended.map((r) => JSON.stringify(r)).join("\n") + "\n" + text.slice(fence));
-    const next = Number(plan.slice(1)) + 1;
-    const key = String(Number(close.key) + 1).padStart(2, "0");
-    if (variant === "answer-next") closeAnswerRound(close.key, plan, `r${next}`, `amend-${next}`, key);
-    else closeTailRound(`${close.key}-review-process.md`, plan, `r${next}`, `amend-${next}`, key);
   },
   "md-v2-index"() {
     const built = buildBase();
     emit(built);
     fs.writeFileSync("index.md", "# Run index\n\nprose above the block; the fenced block below is the ledger\n\n```json\n" + stamp(built.ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
+  },
+  "plan-change"() {
+    const variant = process.argv[3] || "human";
+    const auto = process.argv[4];
+    clearSiblings();
+    const autoLines = auto === undefined || auto === "absent" ? [] : auto === "two" ? ["auto: --auto", "auto: --auto=3"] : [`auto: ${auto}`];
+    const sib = (name) => path.join(runsDir(), name);
+    if (variant === "chain") {
+      const first = changeRun(sib("c1"), "human", ["auto: --auto"]);
+      const second = changeRun(sib("c2"), "human", [`- continues: ${first}`]);
+      const third = changeRun(process.cwd(), "human", [`- continues: ${second}`]);
+      changeRun(sib("c4"), "human", [`- continues: ${third}`]);
+      return;
+    }
+    if (variant === "stale-chain") {
+      const first = changeRun(sib("c1"), "stale", ["auto: --auto"]);
+      changeRun(process.cwd(), "human", [`- continues: ${first}`]);
+      return;
+    }
+    changeRun(process.cwd(), variant === "conflict" ? "human" : variant, autoLines);
+    if (variant === "conflict") {
+      fs.writeFileSync("plan-change.json", JSON.stringify({ record: "plan-change", cause: "01", cause_kind: "stale-plan", limit: 0, used: 0, granted: false, remaining: "01-remaining.md" }) + "\n");
+      fs.copyFileSync("plan-change.json", "mark-before.json");
+    }
+  },
+  "replan-dispatch"() {
+    const variant = process.argv[3] || "user";
+    clearSiblings();
+    const built = buildBase();
+    if (variant !== "later") built.ledger = built.ledger.filter((r) => r.record !== "delegation" && r.record !== "attempt");
+    if (["auto", "granted", "follow-up", "later"].includes(variant)) {
+      Object.assign(built.evidence.approvals[0], { kind: "auto-invocation", event_ref: "user invocation: /orchestrator --auto plan.md" });
+    }
+    emit(built);
+    fs.rmSync("r0-task-sources.json", { force: true });
+    const mark = (granted) => JSON.stringify({ record: "plan-change", cause: "02a", cause_kind: "human-decision", limit: 2, used: 2, granted,
+      remaining: "02a-remaining.md" }) + "\n";
+    if (variant === "marked") {
+      fs.writeFileSync("plan-change.json", mark(false));
+      return;
+    }
+    const prior = path.join(runsDir(), "prior");
+    fs.mkdirSync(prior);
+    if (variant !== "follow-up") fs.writeFileSync(path.join(prior, "plan-change.json"), mark(variant === "granted"));
+    fs.writeFileSync("index.md", ["# Run index", "", `- continues: ${prior.split(path.sep).join("/")}`, "", "```jsonl",
+      ...stamp(built.ledger).map((r) => JSON.stringify(r)), "```", ""].join("\n"));
+  },
+  "auto-number"() {
+    const built = buildBase();
+    built.evidence.approvals[0].kind = "auto-invocation";
+    built.evidence.approvals[0].event_ref = "user invocation: /orchestrator --auto=3 plan.md";
+    emit(built);
+  },
+  "end-report"() {
+    const variant = process.argv[3] || "ended";
+    const built = variant === "amended" ? buildDecisionAmend(true) : buildBase();
+    const ledger = built.ledger;
+    const ran = (key, status, file) => {
+      const turn = findTurn(ledger, key);
+      if (turn.dispatch_plan.route === "parent") {
+        ledger.push({ record: "attempt", turn: key, attempt: 1, delegation_id: null, reported_status: null, effective_status: status, file });
+        return;
+      }
+      ledger.push({ record: "delegation", id: `dr${key}`, owner: key, owner_kind: "turn", plan: turn.plan, approval_ref: "ap1",
+        resolution_ref: turn.selection.resolution_ref, policy_ref: "rp1", route: turn.dispatch_plan.route,
+        actual_selection_args: deepCopy(turn.dispatch_plan.args), call_ref: `task-${key}`, reported_model: null, reported_thinking: null },
+      { record: "attempt", turn: key, attempt: 1, delegation_id: `dr${key}`, reported_status: status, effective_status: status, file });
+    };
+    const inserted = (key, kind, fields = {}) => {
+      const origin = findTurn(ledger, "02");
+      ledger.push({ ...deepCopy(origin), key, kind, step: `${kind} of step 2`, parent: "02", inherits: null, inputs: ["02"],
+        budget_refs: { recovery_owner: "02", decision_owner: "02", restart_owner: key },
+        selection: { ...deepCopy(origin.selection), resolution_ref: `res-${key}` }, ...fields });
+    };
+    const second = () => findRecord(built, "attempt", "turn", "02");
+    if (variant.startsWith("parent")) {
+      const parent = findTurn(ledger, "03");
+      delete parent.role;
+      Object.assign(parent, { mode: null, effort: null, effort_source: null, selection: null, dispatch_plan: { route: "parent" }, deadline: null });
+    }
+    if (variant === "recovered") {
+      Object.assign(second(), { reported_status: "failed", effective_status: "failed" });
+      inserted("02a", "recovery-debug", { mode: "debug" });
+      ran("02a", "ok", "02a-debug.md");
+      inserted("02b", "recovery-reexecute", { parent: "02a", inherits: "02" });
+      ran("02b", "ok", "02b-execute.md");
+    }
+    if (variant === "rerun-pending") {
+      Object.assign(second(), { reported_status: "needs-decision", effective_status: "needs-decision" });
+      inserted("02a", "decision-turn", { mode: "review-dev" });
+      ran("02a", "ok", "02a-review-dev.md");
+      inserted("02b", "decision-rerun", { parent: "02a", inherits: "02" });
+    }
+    if (variant === "human") {
+      Object.assign(second(), { reported_status: "needs-decision", effective_status: "needs-decision" });
+      ledger.push({ record: "decision", key: "02a", parent: "02", decider: "human", file: "02a-decision.md" });
+    }
+    const third = { failed: "failed", "parent-failed": "failed", "not-run": null, amended: null }[variant];
+    if (third !== null) ran("03", third ?? "ok", variant.startsWith("parent") ? "03-parent.md" : "03-review-dev.md");
+    if (variant === "close") {
+      ledger.push({ ...deepCopy(findTurn(ledger, "03")), key: "04", kind: "close", step: null, inputs: ["01", "02", "03"], mode: "review-process",
+        effort: "pro", effort_source: "policy-effort", budget_refs: { recovery_owner: "04", decision_owner: "04", restart_owner: "04" },
+        selection: { ...deepCopy(findTurn(ledger, "02").selection), resolution_ref: "res-04" }, dispatch_plan: { route: "native-subagent", args: { model: "sonnet" } } });
+    }
+    for (const name of ["plan-change.json", "r0-task-sources.json", "r1-task-sources.json"]) fs.rmSync(name, { force: true });
+    if (variant === "marked") {
+      fs.writeFileSync("plan-change.json", JSON.stringify({ record: "plan-change", cause: "03", cause_kind: "stale-plan", limit: 0, used: 0, granted: false, remaining: "03-remaining.md" }) + "\n");
+    }
+    const row = (item, text, mode, turns, approvalRef = "ap1") => ({ item, text, mode, turns, source: "user", evidence: { approvalRef } });
+    fs.writeFileSync("r0-task-sources.json", JSON.stringify({ plan: "r0", source: { kind: "document", file: "/x/todolist.md", heading_line: 0, sha256: "d".repeat(64) },
+      items: [row(1, "survey the module layout\n  with a second line", "survey", ["01"]), row(2, "implement the fix | with a pipe", "execute", ["02"]),
+        row(3, "review the change", variant.startsWith("parent") ? null : "review-dev", ["03"]), row(4, "discuss the options", "discuss", [])] }));
+    if (variant === "amended") {
+      fs.writeFileSync("r1-task-sources.json", JSON.stringify({ plan: "r1", source: { kind: "tail", file: "/x/02a-review-dev-tail.md", heading_line: null, sha256: "c".repeat(64) },
+        items: [row(1, "run the check the adjudication added", "execute", ["04"], "da2"), row(2, "review the change", "review-dev", ["05"], "da2")] }));
+    }
+    fs.writeFileSync("index.md", "# Run index\n\n```jsonl\n" + stamp(ledger).map((r) => JSON.stringify(r)).join("\n") + "\n```\n");
+    const dash = "\u2014";
+    const rowOf = { recovered: "| 2 | implement the fix \\| with a pipe | 02 | 02b | ok | 02b-execute.md |",
+      "rerun-pending": `| 2 | implement the fix \\| with a pipe | 02 | 02b | no attempt | ${dash} |`,
+      human: "| 2 | implement the fix \\| with a pipe | 02 | 02a | human decision | 02a-decision.md |" }[variant]
+      ?? "| 2 | implement the fix \\| with a pipe | 02 | 02 | ok | 02-execute.md |";
+    fs.writeFileSync("expected.md", ["| Item | Step | Turn | Record | Status | Deliverable |", "| --- | --- | --- | --- | --- | --- |",
+      "| 1 | survey the module layout | 01 | 01 | ok | 01-survey.md |", rowOf, "| 3 | review the change | 03 | 03 | ok | 03-review-dev.md |",
+      `| 4 | discuss the options | ${dash} | ${dash} | not run | ${dash} |`, ""].join("\n"));
   },
 };
 
@@ -2751,7 +2528,7 @@ expect_usage "dispatch-check rejects a contextMode other than handoff" "pi call 
 
 mutant_dir="$tmp/mutant"
 mkdir -p "$mutant_dir"
-for name in delegation_plan gate_util amend_todolist task_sources taskflow_pj parent_step; do
+for name in delegation_plan gate_util task_sources taskflow_pj; do
   cp "$root/scripts/$name.js" "$mutant_dir/$name.js"
 done
 real_script=$script
@@ -2969,161 +2746,6 @@ expect_violation "incomplete tail supersedes is rejected" "is not superseded" au
 build "todolist-parent"
 expect_violation "amendment-derived planned turn with a parent is rejected" "planned turn has null parent" audit --file ledger.jsonl "${EV[@]}"
 
-for variant in model human complete retain split observed-input human-continue model-human-approval split-item literal-escape; do
-  build amend-command "$variant"
-  expect_ok "$variant writes audited replacement records" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-  expect_ok "$variant published ledger audits" audit --file index.md "${EV[@]}"
-  (cd "$tmp" && node -e '
-    const fs = require("node:fs"), assert = require("node:assert/strict");
-    const before = fs.readFileSync("before.md", "utf8"), after = fs.readFileSync("index.md", "utf8");
-    const close = before.indexOf("\r\n```\r\n") + 2;
-    assert.ok(after.startsWith(before.slice(0, close)) && after.endsWith(before.slice(close)));
-    const rows = after.slice(close, after.indexOf("```\r\n", close)).trim().split("\r\n").map(JSON.parse);
-    const [amend, plan, ...turns] = rows;
-    const closeTurn = turns.pop();
-    assert.deepEqual([closeTurn.kind, closeTurn.key, closeTurn.plan], ["close", "09", "r1"], "amend-todolist appends the new plan its close turn last");
-    assert.deepEqual(closeTurn.inputs, ["01", "02", ...turns.map(t => t.key)]);
-    assert.deepEqual(amend.supersedes, ["03", "08"]);
-    assert.equal(plan.contingency_policy_ref, "cp1");
-    assert.deepEqual(amend.replacements, turns.map(t => ({ key: t.key, amendment_item: t.amendment_item })));
-    assert.deepEqual(turns.map(t => t.amendment_item), process.argv[1] === "split" ? ["1", "1", "2"] : ["1", "2"]);
-    assert.deepEqual(turns.map(t => t.step), process.argv[1] === "split" ? [1, 1, 2] : [1, 2], "each replacement turn carries its item number as step");
-    const variant = process.argv[1];
-    const table = JSON.parse(fs.readFileSync("r1-task-sources.json"));
-    const request = JSON.parse(fs.readFileSync("proposal.json"));
-    assert.deepEqual(Object.keys(table), ["plan", "source", "items"]);
-    assert.equal(table.plan, "r1");
-    assert.deepEqual(table.source, { kind: "tail", file: require("node:path").resolve(request.source_file),
-      heading_line: null, sha256: request.source_sha256 });
-    const sourceRows = table.items;
-    assert.deepEqual(sourceRows.map(row => row.text), ["write the generator 日本語",
-      variant === "literal-escape" ? "make a fresh fixture; run local-review" + String.fromCharCode(92) + "n" : "make a fresh fixture"]);
-    assert.deepEqual(sourceRows.map(row => row.turns), variant === "split" ? [["04", "06"], ["05"]] : [["04"], ["05"]]);
-    const approved = ["human", "human-continue", "model-human-approval"].includes(variant);
-    assert.equal(sourceRows[0].source, approved ? "user" : "model");
-    assert.equal(sourceRows[1].source, "user");
-    assert.deepEqual(sourceRows[1].evidence, approved ? { approvalRef: "da2" }
-      : { plan: "r0", item: variant === "split-item" ? 2 : 3 });
-  ' "$variant")
-  expect_refused "$variant cannot be applied twice" "stale or duplicate amendment" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-  (cd "$tmp" && node -e 'require("node:fs").unlinkSync("r1-task-sources.json")')
-done
-
-for variant in interactive interactive-prior; do
-  rm -f "$tmp/r1-task-sources.json"
-  build amend-command "$variant"
-  expect_ok "$variant writes audited replacement records" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-  expect_ok "$variant published ledger audits" audit --file index.md "${EV[@]}"
-  (cd "$tmp" && node -e '
-    const fs = require("node:fs"), assert = require("node:assert/strict");
-    const variant = process.argv[1];
-    const table = JSON.parse(fs.readFileSync("r1-task-sources.json", "utf8"));
-    assert.deepEqual(table.items.map(row => [row.item, row.text, row.turns]),
-      [[1, "write the generator 日本語", ["04"]], [2, "discuss the options", []], [3, "make a fresh fixture", ["05"]]]);
-    assert.equal(table.items[1].mode, "discuss");
-    assert.deepEqual([table.items[1].source, table.items[1].evidence],
-      variant === "interactive-prior" ? ["user", { plan: "r0", item: 4 }] : ["model", { approvalRef: "da2" }]);
-    assert.deepEqual([table.items[2].source, table.items[2].evidence], ["user", { plan: "r0", item: 3 }]);
-    const published = fs.readFileSync("index.md", "utf8");
-    const turns = published.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line))
-      .filter(record => record.record === "turn" && record.plan === "r1" && record.kind === "planned");
-    assert.deepEqual(turns.map(turn => [turn.step, turn.amendment_item]), [[1, "1"], [3, "3"]]);
-  ' "$variant")
-  expect_refused "$variant cannot be applied twice" "stale or duplicate amendment" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-done
-
-rm -f "$tmp/r1-task-sources.json"
-build amend-command deadline-missing
-expect_usage "an amendment request whose replacement turn lacks a deadline is a usage error" "replacement turn" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-
-rm -f "$tmp/r1-task-sources.json"
-build amend-command model
-expect_ok "an amendment publishes turns and a source table that audit together" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-(cd "$tmp" && node -e '
-  const fs = require("node:fs");
-  const table = JSON.parse(fs.readFileSync("r1-task-sources.json", "utf8"));
-  const [first, second] = table.items.map(row => row.turns);
-  table.items[0].turns = second;
-  table.items[1].turns = first;
-  fs.writeFileSync("r1-task-sources.json", JSON.stringify(table));
-')
-expect_violation "audit rejects an amended plan whose source table lists its turns under other items" "step 1 does not match r1-task-sources.json (items listing 04: 2)" audit --file index.md "${EV[@]}"
-rm -f "$tmp/r1-task-sources.json"
-
-while IFS='|' read -r variant reason; do
-  rm -f "$tmp/r1-task-sources.json"
-  build amend-command "$variant"
-  expect_refused "$variant refuses without publication" "$reason" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-  (cd "$tmp" && cmp before.md index.md)
-  if [[ $variant != publication-conflict && -e "$tmp/r1-task-sources.json" ]]; then
-    printf 'FAIL %s: a refused amendment left a source table\n' "$variant" >&2
-    exit 1
-  fi
-done <<'CASES'
-missing-evidence|unique evidence
-missing-item|omit a tail item
-old-input|unavailable old work
-changed-tail|changed since approval
-wrong-parent|not the successful adjudication
-wrong-boundary|not the last recorded attempt
-unapproved|lacks the bound derived approval
-original-approval|already approves plan r0
-reused-approval|already approves plan r0
-unbound-human-approval|lacks the bound derived approval
-human-unbound|human approval naming this decision
-human-continue-replace|replaces the raising turn
-started-tail|started or unresolved attempt
-turn-key-in-ledger|replacement turn key already in the ledger: 03
-model-approved-items|explicitly approved items need the human approval of this tail
-table-no-turns|previous source table lacks turns
-table-no-source|previous source table lacks turns
-turn-in-no-item|superseded turn 03 belongs to no item
-turn-in-two-items|superseded turn 03 belongs to more than one item
-publication-conflict|cannot publish plan
-CASES
-
-while IFS='|' read -r variant reason; do
-  rm -f "$tmp/r1-task-sources.json"
-  build amend-command "$variant"
-  expect_usage "$variant is a usage error without publication" "$reason" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-  (cd "$tmp" && cmp before.md index.md)
-  (cd "$tmp" && cmp before-sources.json r0-task-sources.json)
-  if [[ -e "$tmp/r1-task-sources.json" ]]; then
-    printf 'FAIL %s: a rejected request left a source table\n' "$variant" >&2
-    exit 1
-  fi
-done <<'CASES'
-request-missing|cannot read proposal.json
-request-not-json|malformed JSON: proposal.json
-request-not-object|the request is not a JSON object
-old-remaining|remaining and items[].text are derived by the helper
-old-item-text|remaining and items[].text are derived by the helper
-extra-field|invalid request fields
-bad-plan-key|invalid plan or amendment key
-bad-disposition|invalid disposition
-tail-path-type|invalid tail path
-item-no-mode|invalid planned items
-empty-turns|missing replacement turns
-duplicate|duplicate or out-of-order
-turn-inputs-type|replacement turn inputs must be an array
-auto-mode|auto mode differs from its source item
-approved-unknown-item|invalid explicitly approved items
-tail-outside-run|tail source must be in the run directory
-request-step|turns[].step is derived by the helper (the item number); remove it from the request
-request-step-item|turns[].step is derived by the helper (the item number); remove it from the request
-interactive-turn|item 2 is interactive and runs no turn
-CASES
-
-rm -f "$tmp/r1-task-sources.json"
-build amend-command input-outside-run
-expect_usage "a request outside the run directory is a usage error" "input must be in the run directory" amend-todolist --file index.md --input sub/proposal.json "${EV[@]}"
-expect_usage "a ledger file other than the run index is a usage error" "expected the run's index.md" amend-todolist --file before.md --input proposal.json "${EV[@]}"
-(cd "$tmp" && cmp before.md index.md)
-if [[ -e "$tmp/r1-task-sources.json" ]]; then
-  printf 'FAIL %s: a rejected request left a source table\n' input-outside-run >&2
-  exit 1
-fi
-
 build "decision-amend-actual-shape"
 expect_violation "string replacement and numeric item records are rejected" "FAILED 4 violation(s)" audit --file ledger.jsonl "${EV[@]}"
 
@@ -3265,14 +2887,9 @@ build deadlines partial-delegation
 expect_violation "dispatch-check refuses a re-run when the previous attempt's delegation records no deadline" "records no deadline to compare a re-run with" dispatch-check --file ledger.jsonl --turn 02 --call cc.json --deadline 1800 "${EV[@]}"
 
 
-build "insertion-unapproved"
-expect_violation "unapproved dynamic insertion is rejected" "dynamic insertion requires the plan's approved contingency policy" validate --file ledger.jsonl "${EV[@]}"
-
-build "insertion-kind"
-expect_violation "insertion kind outside the contingency policy is rejected" "insertion kind not allowed" validate --file ledger.jsonl "${EV[@]}"
-
-build "derived-other-policy"
-expect_violation "derived approval bound to another policy is rejected" "carries the covering derived approval" audit --file ledger.jsonl "${EV[@]}"
+build "insertion-plan-approval"
+expect_ok "an inserted decision turn delegated under the plan's own approval, with no contingency policy, validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "an inserted decision turn delegated under the plan's own approval, with no contingency policy, audits" audit --file ledger.jsonl "${EV[@]}"
 
 build "host-ref-ok"
 expect_ok "a host reference that differs from the resolutions key passes audit" audit --file ledger.jsonl "${EV[@]}"
@@ -3322,12 +2939,6 @@ expect_ok "a reference is not compared when the plan carried none: dispatch-chec
 build "insertion-no-delegation"
 expect_ok "an insertion that was never launched needs no derived approval" validate --file ledger.jsonl "${EV[@]}"
 
-build "insertion-delegation"
-expect_violation "insertion delegation without the covering approval is rejected" "carries the covering derived approval" audit --file ledger.jsonl "${EV[@]}"
-
-build "derived-cycle"
-expect_violation "cyclic derived approval chain is rejected" "derived approval chain is cyclic" validate --file ledger.jsonl "${EV[@]}"
-
 build "md-v1-index"
 expect_refused "v1 contract inside an .md index is refused" "not a mo-delegation-v2 ledger" validate --file index.md "${EV[@]}"
 
@@ -3342,7 +2953,7 @@ expect_ok "audit accepts integer steps that name the source item of each planned
 with_calls expect_out "dispatch-check accepts a turn whose step matches its source table and amendment item" "dispatch-check turn=04" 04 "${EV[@]}"
 
 build step-sources other-item
-expect_violation "audit rejects a step that names another item" "line 20 (turn 05): step 1 does not match r1-task-sources.json (items listing 05: 2)" audit --file ledger.jsonl "${EV[@]}"
+expect_violation "audit rejects a step that names another item" "line 19 (turn 05): step 1 does not match r1-task-sources.json (items listing 05: 2)" audit --file ledger.jsonl "${EV[@]}"
 expect_ok "validate does not read the source tables" validate --file ledger.jsonl "${EV[@]}"
 
 build step-sources no-item
@@ -3454,19 +3065,6 @@ CASES
 build step-agree repl-no-amendment
 expect_lacks "audit reports a missing amendment through the reference check only" "amendment_ref unresolved: amend-9" "does not match amendment_item" audit --file ledger.jsonl "${EV[@]}"
 
-for variant in step item; do
-  rm -f "$tmp/r1-task-sources.json"
-  build amend-command model
-  expect_ok "an amendment publishes replacement turns before their $variant is retyped" amend-todolist --file index.md --input proposal.json "${EV[@]}"
-  build break-index "$variant"
-  if [[ $variant == step ]]; then
-    expect_violation "audit rejects a published replacement turn whose step was retyped" "(turn 04): step 2 does not match amendment_item \"1\"" audit --file index.md "${EV[@]}"
-  else
-    expect_violation "audit rejects a published replacement turn whose amendment_item was retyped" "(turn 04): step 1 does not match amendment_item \"2\"" audit --file index.md "${EV[@]}"
-  fi
-done
-rm -f "$tmp/r1-task-sources.json"
-
 clean_remaining() {
   rm -f "$tmp"/*-remaining.md "$tmp"/*-task-sources.json
 }
@@ -3544,7 +3142,7 @@ stale-table|does not name plan r1
 all-done|no remaining step
 CASES
 
-for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins cc-default cc-default-delegates cc-named-delegates thinking crlf next-steps next-steps-prior ignored ignored-other-file steps steps-one steps-delivered steps-carried contingency; do
+for variant in default pj split agents agents-model agents-model-level agents-not-found agents-cannot-write agents-tools-empty agents-tools-unknown agents-default-record agents-last-wins cc-default cc-default-delegates cc-named-delegates thinking crlf next-steps next-steps-prior ignored ignored-other-file steps steps-one steps-delivered steps-carried; do
   build plan-table "$variant"
   expect_table "plan-table draws the $variant plan before any approval record exists" plan-table --file index.md
   expect_table "plan-table draws the $variant plan again with the same bytes" plan-table --file index.md
@@ -3571,7 +3169,7 @@ expect_auto_stop "plan-table --auto stops on an agent without a write tool" "tur
 build plan-table agents-tools-empty
 expect_auto_stop "plan-table --auto stops on an agent with no tools" "turn 02 Agent: reviewer (runtime) [user] — cannot write deliverable" 1 plan-table --file index.md --auto
 build plan-table cc-default-delegates
-expect_auto_stop "plan-table --auto stops on a Claude Code default agent that can start a subagent" "turn 01 Agent: orchestrator-turn (skill) — can delegate" 4 plan-table --file index.md --auto
+expect_auto_stop "plan-table --auto stops on a Claude Code default agent that can start a subagent" "turn 01 Agent: orchestrator-turn (skill) — can delegate" 3 plan-table --file index.md --auto
 build plan-table cc-named-delegates
 expect_auto_stop "plan-table --auto stops on a named agent that can start a subagent on Claude Code" "turn 02 Agent: reviewer (runtime) [user] — can delegate" 1 plan-table --file index.md --auto
 build plan-table cc-default-no-record
@@ -3626,8 +3224,6 @@ agent-no-policy|turn 02 names agent reviewer (scope user) but policy.jsonl has n
 agent-no-record|turn 02 names agent reviewer (scope user) but policy.jsonl has no agent record for it
 agent-bad-record|state not in found|not-found|tools-unknown
 agent-incomplete-record|agent misses grounds
-contingency-missing|contingency policy cp9 is not a contingency record
-contingency-no-file|cannot read approvals.jsonl
 next-steps-missing|next-steps.json is missing or unreadable
 next-steps-other-sha|next-steps.json does not describe
 steps-malformed|has a source.from that lacks file, heading_line, sha256, items and marks
@@ -3779,353 +3375,257 @@ expect_same_todolist "control: a check that ignores the first-delegation conditi
 script=$real_script
 build plan-table default
 
-build close-parent fresh
-expect_violation "validate rejects a plan without its close turn" "plan r0 has 0 close turns; it ends with exactly one" validate --file index.md "${EV[@]}"
-expect_refused "plan-table refuses a plan without its close turn" "plan r0 has no close turn: run append-close before plan-table" plan-table --file index.md
-expect_out "append-close appends the close after the planned turns, the route-parent step included" "append-close plan=r0 turn=04" append-close --file index.md --input close-request.json
-expect_ok "the appended ledger validates, route-parent step and close included" validate --file index.md "${EV[@]}"
-expect_out "append-close run again with the same state changes nothing" "append-close plan=r0 turn=04 unchanged" append-close --file index.md --input close-request.json
-(cd "$tmp" && node -e '
-  const fs = require("node:fs"), assert = require("node:assert/strict");
-  const turns = fs.readFileSync("index.md", "utf8").split("\n").filter((l) => l.startsWith("{")).map(JSON.parse).filter((r) => r.record === "turn");
-  const close = turns[turns.length - 1];
-  assert.deepEqual([close.key, close.kind, close.step, close.mode, close.effort, close.effort_source, close.inputs],
-    ["04", "close", null, "review-process", "pro", "policy-effort", ["01", "02", "03"]]);
-  assert.equal(turns.filter((t) => t.kind === "close").length, 1);
-')
+build route-parent fresh
+expect_ok "a plan without a close turn validates, its route-parent step included" validate --file index.md "${EV[@]}"
+(cd "$tmp" && node "$script" plan-table --file index.md > out.txt 2> err.txt) || { printf 'FAIL plan-table of a plan without a close turn: %s\n' "$(cat "$tmp/err.txt")" >&2; exit 1; }
+row='| 03 | 3: commit the change | — / — | — | — | — | — | parent / — | none (default) | 3 |'
+if ! grep -qF -- "$row" "$tmp/out.txt"; then printf 'FAIL plan-table row missing: %s\n%s\n' "$row" "$(cat "$tmp/out.txt")" >&2; exit 1; fi
 pass=$((pass + 1))
-(cd "$tmp" && node "$script" plan-table --file index.md > out.txt 2> err.txt) || { printf 'FAIL plan-table after append-close: %s\n' "$(cat "$tmp/err.txt")" >&2; exit 1; }
-for row in '| 03 | 3: commit the change | — / — | — | — | — | — | parent / — | none (default) | 3 |' \
-  '| 04 | close: final report, each item done or open | review-process / — | general-purpose (skill) | pro (policy-effort) |'; do
-  if ! grep -qF -- "$row" "$tmp/out.txt"; then printf 'FAIL plan-table row missing: %s\n%s\n' "$row" "$(cat "$tmp/out.txt")" >&2; exit 1; fi
-  pass=$((pass + 1))
-done
-if [[ "$(grep -c '^| ' "$tmp/out.txt")" != 6 ]] || ! tail -n +3 "$tmp/out.txt" | grep '^| ' | tail -1 | grep -q '^| 04 | close:'; then
-  printf 'FAIL plan-table draws the close as the last row\n' >&2; exit 1
+if [[ "$(grep -c '^| ' "$tmp/out.txt")" != 5 ]] || ! tail -n +3 "$tmp/out.txt" | grep '^| ' | tail -1 | grep -qF -- "$row"; then
+  printf 'FAIL plan-table draws the route-parent step as the last row of a plan without a close turn\n' >&2; exit 1
 fi
 pass=$((pass + 1))
-(cd "$tmp" && node -e 'const fs=require("node:fs"); const r=JSON.parse(fs.readFileSync("close-request.json","utf8")); r.deadline=2400; fs.writeFileSync("close-request.json", JSON.stringify(r));')
-expect_refused "append-close refuses a second, different close" "plan r0 holds a close turn already" append-close --file index.md --input close-request.json
-build close-parent fresh
-(cd "$tmp" && node -e 'const fs=require("node:fs"); const r=JSON.parse(fs.readFileSync("close-request.json","utf8")); r.dispatch_plan.agent="reviewer"; fs.writeFileSync("close-request.json", JSON.stringify(r));')
-expect_usage "append-close refuses a close request that names an agent" "a close names no agent and no agent scope" append-close --file index.md --input close-request.json
-build close-parent fresh-null-mode-native
-expect_out "append-close appends the close whatever the item modes" "append-close plan=r0 turn=04" append-close --file index.md --input close-request.json
+with_calls expect_out "dispatch-check passes the first turn of a plan without a close turn" "dispatch-check turn=01" 01 "${EV[@]}"
+build route-parent fresh-null-mode-native
 expect_refused "plan-table refuses an item carried by route-parent steps alone that names a mode" "item 3 is carried by route-parent steps alone, so its mode is null (got execute)" plan-table --file index.md
 
-build close-parent fresh
-mutate 'const candidate = text.slice(0, fence) + JSON.stringify(record) + eol + text.slice(fence);' 'const candidate = text;'
-script=$mutant_dir/delegation_plan.js
-expect_out "control: a helper without the close append still reports OK" "append-close plan=r0 turn=04" append-close --file index.md --input close-request.json
-script=$real_script
-expect_violation "control: without the append the ledger fails validate" "plan r0 has 0 close turns" validate --file index.md "${EV[@]}"
-
-build close-parent ok
-expect_ok "a route-parent step with null mode, its parent attempt and the close pass audit" audit --file ledger.jsonl "${EV[@]}"
+build route-parent ok
+expect_ok "a route-parent step with null mode and its parent attempt pass audit" audit --file ledger.jsonl "${EV[@]}"
 while IFS='|' read -r variant reason; do
-  build close-parent "$variant"
-  expect_violation "close-parent $variant is rejected" "$reason" audit --file ledger.jsonl "${EV[@]}"
+  build route-parent "$variant"
+  expect_violation "route-parent $variant is rejected" "$reason" audit --file ledger.jsonl "${EV[@]}"
 done <<'CASES'
 parent-mode|a route-parent turn has null mode (got "execute")
 shell|a v2 dispatch_plan goes only through a native route (got shell)
 native-null-mode|a turn on a native route has a mode
 parent-delegated|turn 03 is a route-parent step: the parent does it itself and never delegates it
 parent-reported|a route-parent attempt has no child report
-no-close|plan r0 has 0 close turns
-close-middle|the close turn of plan r0 is not its last turn
-close-mode|a close turn has mode "review-process" (got "execute")
-close-inputs|a close turn's inputs are the planned turns before it that no amendment superseded
 CASES
-
-build close-parent ok
-with_calls expect_out "dispatch-check passes the close once every planned turn has run" "dispatch-check turn=04" 04 "${EV[@]}"
+build route-parent ok
 with_calls expect_refused "dispatch-check never dispatches a route-parent step" "03 is a route-parent step: the parent does it itself and it is never dispatched" 03 "${EV[@]}"
-build close-parent dispatch-early
-with_calls expect_violation "dispatch-check holds the close while a planned turn has not run" "close 04 cannot run yet: turn 02 of plan r0 has not run" 04 "${EV[@]}"
-build close-parent dispatch-stopped
-with_calls expect_violation "dispatch-check does not run the close of a stopped run" "close 04 cannot run yet: the run stopped at turn 02 (blocked)" 04 "${EV[@]}"
-build close-parent dispatch-parent-failed
-with_calls expect_violation "dispatch-check does not run the close after a route-parent step that did not end ok" "close 04 cannot run yet: the run stopped at turn 03 (failed)" 04 "${EV[@]}"
-mutate '|| (isParentTurn(turn) && entry.effective_status !== "ok");' '|| false;'
+build route-parent parent-mode
+mutate 'this.check(entry[field] === null, where,' 'this.check(true, where,'
 script=$mutant_dir/delegation_plan.js
-with_calls expect_out "control: without the route-parent clause the close of that run is dispatched" "dispatch-check turn=04" 04 "${EV[@]}"
+expect_ok "control: without the null-field check a route-parent step with a mode passes audit" audit --file ledger.jsonl "${EV[@]}"
 script=$real_script
 
-rm -f "$tmp/r1-task-sources.json"
-build amend-command model
-cp "$root/scripts/amend_todolist.js" "$mutant_dir/amend_todolist.js"
-cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
-(cd "$tmp" && node -e '
-  const fs = require("fs"), file = process.argv[1], original = "  appended.push(closeTurn);";
-  const source = fs.readFileSync(file, "utf8");
-  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
-  fs.writeFileSync(file, source.replace(original, ""));
-' "$mutant_dir/amend_todolist.js")
+build past-close
+expect_ok "a ledger an earlier build wrote with a close turn validates" validate --file ledger.jsonl "${EV[@]}"
+expect_ok "a ledger an earlier build wrote with a close turn audits" audit --file ledger.jsonl "${EV[@]}"
+with_calls expect_refused "dispatch-check refuses a close turn" "04 is a close turn, a kind an earlier build wrote: it is never dispatched" 04 "${EV[@]}"
+mutate '&& !KINDS.includes(entry.kind) && !PAST_KINDS.includes(entry.kind)' '&& !KINDS.includes(entry.kind)'
 script=$mutant_dir/delegation_plan.js
-expect_lacks "control: amend-todolist without the close re-append fails its own audit" "plan r1 has 0 close turns" "OK amend-todolist" amend-todolist --file index.md --input proposal.json "${EV[@]}"
+expect_violation "control: without the past kinds a ledger with a close turn fails validate" "kind not in planned|recovery-debug|recovery-reexecute|decision-turn|decision-rerun: close" validate --file ledger.jsonl "${EV[@]}"
 script=$real_script
-cp "$root/scripts/amend_todolist.js" "$mutant_dir/amend_todolist.js"
-rm -f "$tmp/r1-task-sources.json"
+mutate 'if (PAST_KINDS.includes(turn.kind)) throw' 'if (false) throw'
+script=$mutant_dir/delegation_plan.js
+expect_out "control: without the refusal a close turn is dispatched" "dispatch-check turn=04" dispatch-check --file ledger.jsonl --turn 04 --call pi.json "${EV[@]}"
+script=$real_script
 
-build close-end ok
-expect_out "close-check passes a report that covers every item and a close: line that agrees with it" "close-check turn=04 attempt=1 items=3 open=3 tail=none" close-check --file index.md --line "close: open=3; tail=none"
-expect_ok "audit does not read direct-actions.jsonl or close-dispositions.jsonl" audit --file index.md "${EV[@]}"
-build close-end none
-expect_out "close-check passes a report with no open point" "items=3 open=0 tail=none" close-check --file index.md --line "close: open=0; tail=none"
-build close-end tail
-expect_out "close-check passes tail=written when the tail file exists" "open=3 tail=written" close-check --file index.md --line "close: open=3; tail=written"
-build close-end fenced
-expect_out "close-check reads no heading inside a code fence" "items=3 open=3" close-check --file index.md --line "close: open=3; tail=none"
-build close-end amended
-expect_out "close-check passes a report that lists the items of every plan of an amended run" "close-check turn=06 attempt=1 items=4 open=0 tail=none" close-check --file index.md --line "close: open=0; tail=none"
-expect_out "end-check passes the last close of an amended run" "end-check close=06 open=0 disposed=0" end-check --file index.md
-build close-end amended-superseded
-expect_out "close-check leaves out an item whose turn an amendment superseded" "close-check turn=06 attempt=1 items=3 open=0 tail=none" close-check --file index.md --line "close: open=0; tail=none"
-while IFS='|' read -r variant line reason; do
-  build close-end "$variant"
-  expect_violation "close-check rejects $variant" "$reason" close-check --file index.md --line "$line"
+expect_end() {
+  local label=$1 expected=$2 table=$3; shift 3
+  local status
+  set +e
+    (cd "$tmp" && node "$script" "$@" > out.txt 2> err.txt)
+    status=$?
+  set -e
+  if [[ $status -ne 0 || -s "$tmp/err.txt" || "$(tail -n 1 "$tmp/out.txt")" != "$expected" ]]; then
+    printf 'FAIL %s: expected exit 0 and the last line %s (exit %s): %s\n' "$label" "$expected" "$status" "$(cat "$tmp/out.txt" "$tmp/err.txt")" >&2
+    exit 1
+  fi
+  if [[ $table == table ]] && ! head -n -1 "$tmp/out.txt" | cmp -s - "$tmp/expected.md"; then
+    printf 'FAIL %s: the report table differs from the expected one\n' "$label" >&2
+    head -n -1 "$tmp/out.txt" | diff "$tmp/expected.md" - >&2 || true
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
+while IFS='|' read -r variant table last what; do
+  build end-report "$variant"
+  expect_end "end-report: $what" "$last" "$table" end-report --file index.md
 done <<'CASES'
-item-missing|close: open=3; tail=none|item 3 is listed 0 times under ## Items
-item-twice|close: open=3; tail=none|item 1 is listed 2 times under ## Items
-item-word|close: open=3; tail=none|report line 4 under ## Items is not
-open-no-point|close: open=2; tail=none|item 2 is open but no point under ## Open is [item 2]
-duplicate-id|close: open=3; tail=none|point id O1 is used twice under ## Open
-unknown-item|close: open=4; tail=none|point O1 names item 9, which the todolist does not have
-amended-old-only|close: open=0; tail=none|item 1 is listed 0 times under ## Items
-amended-superseded-listed|close: open=0; tail=none|## Items lists item 2, which is not an item to list
-amended-bare-tail-id|close: open=0; tail=none|item r1.1 is listed 0 times under ## Items
-unknown-turn|close: open=3; tail=none|point O2 names turn 07, which the ledger does not have
-none-mixed|close: open=3; tail=none|`- none` is the only line of `## Open`
-empty-open|close: open=0; tail=none|`## Open` is empty
-ok|close: open=2; tail=none|the close: line says open=2 but ## Open has 3 points
-ok|close: open=3; tail=written|the close: line says tail=written but 04-review-process-tail.md does not exist
-tail|close: open=3; tail=none|the close: line says tail=none but 04-review-process-tail.md exists
-ok||the close: line is not `close: open=<n>; tail=<written|none>`
+ended|table|OK end-report state=ended items=3 done=3|every step ended ok and the interactive item is not counted
+not-run|line|OK end-report state=stopped items=3 done=2|a planned turn that has not run stops the run
+failed|line|OK end-report state=stopped items=3 done=2|a step whose last attempt failed stops the run
+marked|line|OK end-report state=stopped items=3 done=3|a marked plan change stops a run whose steps all ended ok
+parent-failed|line|OK end-report state=stopped items=3 done=2|a route-parent step that did not end ok stops the run
+parent-ok|line|OK end-report state=ended items=3 done=3|a route-parent step that ended ok counts as done
+recovered|table|OK end-report state=ended items=3 done=3|a step whose re-execution ended ok after a debug turn is done
+rerun-pending|table|OK end-report state=stopped items=3 done=2|a decision-rerun left without an attempt keeps its step open
+human|table|OK end-report state=ended items=3 done=3|a human decision as the last record of a step counts as done
+close|line|OK end-report state=ended items=3 done=3|a close turn is not a step
+amended|line|OK end-report state=ended items=4 done=4|a superseded turn is not a step and the items of the later plan are listed
 CASES
-build close-end not-run
-expect_refused "close-check refuses a close that has not run" "close 04 has not ended ok (no attempt)" close-check --file index.md --line "close: open=3; tail=none"
-build close-end stopped
-expect_refused "close-check refuses a close that did not end ok" "close 04 has not ended ok (needs-human)" close-check --file index.md --line "close: open=3; tail=none"
-expect_usage "close-check needs the close: line" "--line is required" close-check --file index.md
+expect_usage "end-report needs the run's index.md" "--file must be the run's index.md" end-report --file ledger.jsonl
+build end-report ended
+rm -f "$tmp/r0-task-sources.json"
+expect_refused "end-report refuses a run without its source table" "r0-task-sources.json is missing" end-report --file index.md
 
-while IFS='|' read -r variant line original replacement; do
-  build close-end "$variant"
+while IFS='|' read -r variant last original replacement what; do
+  build end-report "$variant"
   mutate "$original" "$replacement"
   script=$mutant_dir/delegation_plan.js
-  expect_out "control: close-check without the check passes $variant" "close-check turn=0" close-check --file index.md --line "$line"
+  expect_end "control: $what" "$last" line end-report --file index.md
   script=$real_script
 done <<'CASES'
-item-missing|close: open=3; tail=none|if (states.length !== 1) problems.push(|if (false) problems.push(
-open-no-point|close: open=2; tail=none|if (states.includes("open") && !report.points.some((point) => point.item === item)) {|if (false) {
-duplicate-id|close: open=3; tail=none|if (seen.has(point.id)) problems.push(|if (false) problems.push(
-tail|close: open=3; tail=none|else checker.check((tail === "written") === exists, where,|else checker.check(true, where,
-amended-old-only|close: open=0; tail=none|for (const { entry: plan } of ledger.plans) {|for (const { entry: plan } of ledger.plans.slice(-1)) {
-amended-superseded-listed|close: open=0; tail=none|if (Array.isArray(row.turns) && row.turns.some((key) => superseded.has(key))) continue;|
+not-run|OK end-report state=ended items=3 done=2|const state = finished && !marked ? "ended" : "stopped";|const state = "ended";|a state that is always ended passes a run with a step not run
+recovered|OK end-report state=stopped items=3 done=2|if (numbers.has(number)) deciding.set(number, entry);|if (numbers.has(number) && !deciding.has(number)) deciding.set(number, entry);|reading the first record of a step stops a run whose step recovered
+human|OK end-report state=stopped items=3 done=2|if (record.record === "decision") return true;||a human decision that is not counted stops the run it settled
+parent-failed|OK end-report state=ended items=3 done=2|entry.kind === "planned" && !superseded.has(entry.key)|entry.kind === "planned" && !superseded.has(entry.key) && !isParentTurn(entry)|steps that leave out route-parent turns end a run whose route-parent step failed
 CASES
 
-build close-end ok
-expect_out "dispose records the parent's disposition of a point" "dispose close=04 open=O1 by=parent ref=1" dispose --file index.md --open O1 --by parent --ref 1
-expect_out "dispose run again with the same disposition changes nothing" "dispose close=04 open=O1 by=parent ref=1 unchanged" dispose --file index.md --open O1 --by parent --ref 1
-expect_refused "dispose refuses a second, different disposition of a point" "point O1 of close 04 is disposed of already" dispose --file index.md --open O1 --by user --ref 04a
-expect_refused "dispose refuses a point the report does not have" "close 04 has no open point O9" dispose --file index.md --open O9 --by parent --ref 1
-expect_refused "dispose refuses a direct-actions line that does not exist" "direct-actions.jsonl has no line 7" dispose --file index.md --open O2 --by parent --ref 7
-expect_refused "dispose refuses an explicit-mode line whose words hold no mode" "the words of an explicit-mode action hold mode: and an autonomous mode's name" dispose --file index.md --open O2 --by parent --ref 2
-expect_refused "dispose refuses a decision key the ledger lacks" "the ledger has no decision record \"04b\"" dispose --file index.md --open O3 --by user --ref 04b
-expect_usage "dispose takes parent or user only" "--by must be parent or user" dispose --file index.md --open O3 --by session --ref 1
-expect_usage "dispose takes a point id" "--open must be a point id" dispose --file index.md --open 3 --by parent --ref 1
-expect_usage "a parent disposition takes a line number" "takes the direct-actions.jsonl line number" dispose --file index.md --open O2 --by parent --ref 04a
-expect_violation "end-check holds the end while points are undisposed" "open point O2 has no disposition" end-check --file index.md
-expect_out "dispose records the user's disposition of a point" "dispose close=04 open=O3 by=user ref=04a" dispose --file index.md --open O3 --by user --ref 04a
-expect_out "dispose records the second parent disposition" "dispose close=04 open=O2 by=parent ref=1" dispose --file index.md --open O2 --by parent --ref 1
-expect_out "end-check passes once every point has one disposition" "end-check close=04 open=3 disposed=3" end-check --file index.md
+build plan-change human --auto
+expect_out "auto-budget reads the --auto line of the run" "auto-budget limit=2 used=0" auto-budget --file index.md
+expect_out "plan-change after a human decision goes ahead unapproved while the count lasts" "plan-change cause=02a auto=yes limit=2 used=0 remaining=" plan-change --file index.md --cause 02a
 (cd "$tmp" && node -e '
   const fs = require("node:fs"), assert = require("node:assert/strict");
-  const rows = fs.readFileSync("close-dispositions.jsonl", "utf8").trim().split("\n").map(JSON.parse);
-  assert.deepEqual(rows, [{ record: "disposition", close: "04", open: "O1", by: "parent", ref: 1 },
-    { record: "disposition", close: "04", open: "O3", by: "user", ref: "04a" },
-    { record: "disposition", close: "04", open: "O2", by: "parent", ref: 1 }]);
+  assert.equal(fs.readFileSync("plan-change.json", "utf8"), JSON.stringify({ record: "plan-change", cause: "02a", cause_kind: "human-decision",
+    limit: 2, used: 0, granted: true, remaining: "02a-remaining.md" }) + "\n");
+  assert.equal(fs.readFileSync("02a-remaining.md", "utf8"), "1. implement the fix\n2. review the change\n");
+  for (const name of ["plan-change.json", "02a-remaining.md"]) fs.utimesSync(name, 1e9, 1e9);
 ')
 pass=$((pass + 1))
-build close-end ok
-expect_out "dispose takes a human decision record of the run that answers another turn" "dispose close=04 open=O3 by=user ref=02a" dispose --file index.md --open O3 --by user --ref 02a
-mutate 'return decision.decider === "human" ? null : `decision ${ref} was not made by a human`;' 'return decision.parent === close.key ? null : `decision ${ref} answers turn ${decision.parent}, not the close ${close.key}`;'
-script=$mutant_dir/delegation_plan.js
-expect_refused "control: a reference limited to the close's own decision records refuses it" "decision 02a answers turn 02, not the close 04" dispose --file index.md --open O2 --by user --ref 02a
-script=$real_script
-build close-end item-missing
-expect_refused "dispose refuses a report that fails close-check" "the report of close 04 fails close-check" dispose --file index.md --open O1 --by parent --ref 1
+expect_out "plan-change run again with the same state changes nothing" "remaining.md unchanged" plan-change --file index.md --cause 02a
+(cd "$tmp" && node -e '
+  const fs = require("node:fs"), assert = require("node:assert/strict");
+  for (const name of ["plan-change.json", "02a-remaining.md"]) assert.equal(fs.statSync(name).mtimeMs, 1e12, `${name} was written again`);
+')
+pass=$((pass + 1))
 
-build close-end disposed
-expect_out "end-check passes when each open point has one disposition" "end-check close=04 open=3 disposed=3" end-check --file index.md
-build close-end other-decision
-expect_out "end-check passes a point disposed of with a human decision record that answers another turn" "end-check close=04 open=3 disposed=3" end-check --file index.md
-build close-end none
-expect_out "end-check passes a close with no open point and no disposition" "end-check close=04 open=0 disposed=0" end-check --file index.md
-while IFS='|' read -r variant reason; do
-  build close-end "$variant"
-  expect_violation "end-check rejects $variant" "$reason" end-check --file index.md
+while IFS='|' read -r variant auto cause expected what; do
+  build plan-change "$variant" "$auto"
+  expect_out "plan-change: $what" "$expected" plan-change --file index.md --cause "$cause"
 done <<'CASES'
-undisposed|open point O3 has no disposition
-bad-ref|direct-actions.jsonl has no line 5
-bad-line-ref|direct-actions.jsonl line 2 is not a direct-action record
-double|open point O1 has 2 dispositions
-unknown-point|close 04 has no open point O9
-other-close|open point O1 has no disposition
-not-run|close 04 of plan r0 has not run: the run has not reached its end
-stopped|close 04 ended needs-human, not ok
-after-amend|close 06 of plan r1 has not run: the run has not reached its end
-item-missing|item 3 is listed 0 times under ## Items
+llm|absent|02a|plan-change cause=02a auto=no limit=0 used=0 remaining=|a run started without --auto hands its first re-plan to the user
+human|none|02a|plan-change cause=02a auto=no limit=0 used=0 remaining=|an auto: none line allows no unapproved re-plan
+human|--auto=5|02a|plan-change cause=02a auto=yes limit=5 used=0 remaining=|--auto=5 allows five unapproved re-plans
+human|--auto=0|02a|plan-change cause=02a auto=no limit=0 used=0 remaining=|--auto=0 allows none
+stale|--auto|03|plan-change cause=03 auto=no limit=2 used=0 remaining=|a stale-plan turn always goes back to the user
+CASES
+build plan-change llm absent
+expect_out "auto-budget reads a run without an auto: line as no unapproved re-plan" "auto-budget limit=0 used=0" auto-budget --file index.md
+expect_out "plan-change after a decision turn that ended ok marks it" "plan-change cause=02a auto=no" plan-change --file index.md --cause 02a
+build plan-change stale --auto
+expect_out "plan-change after a stale-plan turn marks it" "plan-change cause=03 auto=no" plan-change --file index.md --cause 03
+(cd "$tmp" && node -e '
+  const fs = require("node:fs"), assert = require("node:assert/strict");
+  assert.deepEqual(JSON.parse(fs.readFileSync("plan-change.json", "utf8")), { record: "plan-change", cause: "03", cause_kind: "stale-plan",
+    limit: 2, used: 0, granted: false, remaining: "03-remaining.md" });
+  assert.equal(fs.readFileSync("03-remaining.md", "utf8"), "1. review the change\n");
+')
+pass=$((pass + 1))
+
+while IFS='|' read -r auto reason; do
+  build plan-change human "$auto"
+  expect_refused "auto-budget refuses the auto: value $auto" "$reason" auto-budget --file index.md
+  expect_refused "plan-change refuses the auto: value $auto" "$reason" plan-change --file index.md --cause 02a
+  if [[ -e "$tmp/plan-change.json" || -e "$tmp/02a-remaining.md" ]]; then
+    printf 'FAIL %s: a refused plan-change wrote a file\n' "$auto" >&2
+    exit 1
+  fi
+done <<'CASES'
+--auto=x|the auto: line holds "--auto=x", not none, --auto or --auto=<number>
+--auto=|the auto: line holds "--auto=", not none, --auto or --auto=<number>
+yes|the auto: line holds "yes", not none, --auto or --auto=<number>
+two|has 2 auto: lines; it has at most one
 CASES
 
-while IFS='|' read -r variant original replacement; do
-  build close-end "$variant"
+while IFS='|' read -r variant cause reason; do
+  build plan-change "$variant" --auto
+  expect_refused "plan-change refuses the cause $cause of the $variant run" "$reason" plan-change --file index.md --cause "$cause"
+  if [[ -e "$tmp/plan-change.json" ]] || compgen -G "$tmp/*-remaining.md" > /dev/null; then
+    printf 'FAIL %s %s: a refused plan-change wrote a file\n' "$variant" "$cause" >&2
+    exit 1
+  fi
+done <<'CASES'
+human|01|01 is not a human decision record, a decision turn whose last attempt ended ok or a turn whose last attempt is stale-plan
+human|09|09 is not a human decision record
+llm-blocked|02a|02a is not a human decision record
+after|02a|work is recorded after 02a
+stale|01|01 is not a human decision record
+CASES
+build plan-change human --auto
+expect_usage "plan-change takes a turn key as its cause" "invalid cause key: 2a" plan-change --file index.md --cause 2a
+expect_usage "plan-change needs a cause" "--cause is required" plan-change --file index.md
+expect_usage "plan-change needs the run's index.md" "--file must be the run's index.md" plan-change --file ledger.jsonl --cause 02a
+expect_usage "auto-budget needs the run's index.md" "--file must be the run's index.md" auto-budget --file ledger.jsonl
+build plan-change conflict --auto
+expect_refused "plan-change refuses a run whose mark names another plan change" "plan-change.json already marks another plan change" plan-change --file index.md --cause 02a
+if ! cmp -s "$tmp/plan-change.json" "$tmp/mark-before.json" || [[ -e "$tmp/02a-remaining.md" ]]; then
+  printf 'FAIL conflict: a refused plan-change changed the run directory\n' >&2
+  exit 1
+fi
+pass=$((pass + 1))
+
+build plan-change chain
+expect_out "the first re-plan of an --auto invocation goes ahead" "plan-change cause=02a auto=yes limit=2 used=0 remaining=" plan-change --file ../c1/index.md --cause 02a
+expect_out "the run that continues it carries its count" "auto-budget limit=2 used=1" auto-budget --file ../c2/index.md
+expect_out "the second re-plan goes ahead" "plan-change cause=02a auto=yes limit=2 used=1 remaining=" plan-change --file ../c2/index.md --cause 02a
+expect_out "the third re-plan goes back to the user" "plan-change cause=02a auto=no limit=2 used=2 remaining=" plan-change --file index.md --cause 02a
+expect_out "a run the user approved after the count ran out keeps the count" "auto-budget limit=2 used=2" auto-budget --file ../c4/index.md
+expect_out "its re-plan goes back to the user" "plan-change cause=02a auto=no limit=2 used=2 remaining=" plan-change --file ../c4/index.md --cause 02a
+build plan-change stale-chain
+expect_out "a stale-plan re-plan is marked without counting" "plan-change cause=03 auto=no limit=2 used=0 remaining=" plan-change --file ../c1/index.md --cause 03
+expect_out "the run after a stale-plan re-plan has used none of the count" "plan-change cause=02a auto=yes limit=2 used=0 remaining=" plan-change --file index.md --cause 02a
+build auto-number
+expect_ok "an auto-invocation whose event_ref names --auto=3 passes" validate --file ledger.jsonl "${EV[@]}"
+
+build plan-change chain
+expect_out "control setup: the first re-plan" "auto=yes" plan-change --file ../c1/index.md --cause 02a
+expect_out "control setup: the second re-plan" "auto=yes" plan-change --file ../c2/index.md --cause 02a
+mutate 'const granted = kind !== "stale-plan" && budget.used < budget.limit;' 'const granted = true;'
+script=$mutant_dir/delegation_plan.js
+expect_out "control: a plan-change that always goes ahead lets the third re-plan through" "auto=yes limit=2 used=2" plan-change --file index.md --cause 02a
+script=$real_script
+build plan-change chain
+expect_out "control setup: the first re-plan" "auto=yes" plan-change --file ../c1/index.md --cause 02a
+mutate 'if (mark !== null) return { limit: mark.limit' 'if (false) return { limit: mark.limit'
+script=$mutant_dir/delegation_plan.js
+expect_out "control: a budget that does not read the earlier run's mark miscounts the chain" "auto=no limit=0 used=0" plan-change --file ../c2/index.md --cause 02a
+script=$real_script
+while IFS='|' read -r variant auto cause expected original replacement what; do
+  build plan-change "$variant" "$auto"
   mutate "$original" "$replacement"
   script=$mutant_dir/delegation_plan.js
-  expect_out "control: end-check without the check passes $variant" "end-check close=04" end-check --file index.md
+  expect_out "control: $what" "$expected" plan-change --file index.md --cause "$cause"
   script=$real_script
 done <<'CASES'
-undisposed|checker.check(count === 1, where,|checker.check(true, where,
-bad-ref|    if (refProblem !== null) checker.violation(at, refProblem);|
-after-amend|const plan = ledger.plans.length > 0 ? ledger.plans[ledger.plans.length - 1].entry : undefined;|const plan = ledger.plans.length > 0 ? ledger.plans[0].entry : undefined;
+human|--auto=5|02a|auto=yes limit=2 used=0|limit = match[1] === undefined ? DEFAULT_AUTO : Number(match[1]);|limit = DEFAULT_AUTO;|a budget that does not read the number takes --auto=5 for the default
+after|--auto|02a|plan-change cause=02a|if (!atBoundary) refuse(|if (false) refuse(|without the boundary check a decision with later work is marked
+llm-blocked|--auto|02a|plan-change cause=02a|if (kind === null) refuse(|if (false) refuse(|without the cause check a decision turn that did not end ok is marked
+conflict|--auto|02a|unchanged|if (held !== null && !held.equals(Buffer.from(content, "utf8"))) refuse(|if (false) refuse(|without the mark comparison another plan change's mark is taken as this one
 CASES
 
-build close-tail first
-expect_out "amend-todolist turns a close's tail into a plan under a derived approval" "amend-todolist plan=r1 first=05 close=06" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-expect_ok "the plan amended from a close tail audits" audit --file index.md "${EV[@]}"
-(cd "$tmp" && node -e '
-  const fs = require("node:fs"), assert = require("node:assert/strict");
-  const rows = fs.readFileSync("index.md", "utf8").split("\n").filter((l) => l.startsWith("{")).map(JSON.parse);
-  const amendment = rows.find((r) => r.record === "amendment");
-  assert.deepEqual([amendment.parent, amendment.after_turn, amendment.supersedes, amendment.source_file.split(/[\\/]/).pop()],
-    ["04", "04", [], "04-review-process-tail.md"]);
-  const close = rows.filter((r) => r.record === "turn").pop();
-  assert.deepEqual([close.key, close.kind, close.plan, close.inputs], ["06", "close", "r1", ["01", "02", "03", "05"]]);
-  const table = JSON.parse(fs.readFileSync("r1-task-sources.json", "utf8"));
-  assert.deepEqual(table.items.map((row) => [row.item, row.source, row.turns]), [[1, "model", ["05"]]]);
-')
-pass=$((pass + 1))
-expect_violation "end-check after a close-tail amendment waits for the new close" "close 06 of plan r1 has not run" end-check --file index.md
-build close-tail next
-expect_out "a second close tail is amended" "amend-todolist plan=r2 first=07 close=08" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-build close-tail next
-expect_refused "a third model tail is past the per-run cap close tails share with decision-turn tails" "amendment cap reached" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-cp "$root/scripts/amend_todolist.js" "$mutant_dir/amend_todolist.js"
-(cd "$tmp" && node -e '
-  const fs = require("fs"), file = process.argv[1];
-  const original = "[\"decision-turn\", \"close\"].includes(old.get(entry.parent)?.kind)";
-  const source = fs.readFileSync(file, "utf8");
-  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
-  fs.writeFileSync(file, source.replace(original, "old.get(entry.parent)?.kind === \"decision-turn\""));
-' "$mutant_dir/amend_todolist.js")
-cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
-script=$mutant_dir/delegation_plan.js
-expect_out "control: a cap that counts decision-turn tails alone lets the third close tail through" "amend-todolist plan=r3 first=09 close=10" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-script=$real_script
-cp "$root/scripts/amend_todolist.js" "$mutant_dir/amend_todolist.js"
-rm -f "$tmp"/r[1-9]-task-sources.json
-
-while IFS='|' read -r variant reason; do
-  build close-tail first
-  (cd "$tmp" && node -e '
-    const fs = require("node:fs"), variant = process.argv[1];
-    const request = JSON.parse(fs.readFileSync("close-tail-request.json", "utf8"));
-    if (variant === "raising") request.raising = "02";
-    if (variant === "replace") request.disposition = "replace";
-    if (variant === "adjudication") request.adjudication_line = "adjudication: work-state=complete; option=listed; tail=written";
-    if (variant === "line-none") request.close_line = "close: open=1; tail=none";
-    if (variant === "line-missing") delete request.close_line;
-    if (variant === "tail-other") request.source_file = "02-execute-tail.md";
-    fs.writeFileSync("close-tail-request.json", JSON.stringify(request));
-    if (variant === "tail-other") fs.writeFileSync("02-execute-tail.md", fs.readFileSync("04-review-process-tail.md"));
-  ' "$variant")
-  if [[ $variant == raising || $variant == replace || $variant == adjudication ]]; then
-    expect_usage "a close-tail request with $variant is a usage error" "$reason" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-  else
-    expect_refused "a close-tail request with $variant is refused" "$reason" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-  fi
-  if [[ -e "$tmp/r1-task-sources.json" ]]; then printf 'FAIL %s: a rejected close tail left a source table\n' "$variant" >&2; exit 1; fi
+build replan-dispatch marked
+with_calls expect_refused "dispatch-check refuses a turn of a run whose plan changed" "plan-change.json marks a plan change in this run" 03 "${EV[@]}"
+build replan-dispatch user
+expect_ok "the first dispatch of a re-plan run the user has to approve passes under a user-plan approval" dispatch-check --file index.md --turn 01 --call pi.json "${EV[@]}"
+expect_violation "the first dispatch of a re-plan run the user has to approve is rejected without the approval evidence" "its plan needs the user's approval (got no approval evidence)" dispatch-check --file index.md --turn 01 --call pi.json
+build replan-dispatch auto
+expect_violation "the first dispatch of a re-plan run the user has to approve is rejected under an auto-invocation: Pi call" "its plan needs the user's approval (got auto-invocation)" dispatch-check --file index.md --turn 01 --call pi.json "${EV[@]}"
+expect_violation "the first dispatch of a re-plan run the user has to approve is rejected under an auto-invocation: Claude Code call" "its plan needs the user's approval (got auto-invocation)" dispatch-check --file index.md --turn 01 --call cc.json --deadline 1800 "${EV[@]}"
+while IFS='|' read -r variant turn what; do
+  build replan-dispatch "$variant"
+  expect_ok "dispatch-check passes an auto-invocation approval of $what" dispatch-check --file index.md --turn "$turn" --call pi.json "${EV[@]}"
 done <<'CASES'
-raising|a close tail has no raising turn
-replace|a close tail has no raising turn
-adjudication|a close tail has no raising turn
-line-none|invalid close: line for this tail
-line-missing|invalid close: line for this tail
-tail-other|tail source does not belong to the adjudication
+granted|01|a re-plan run whose plan change went ahead unapproved
+follow-up|01|a run that continues a run with no plan change
+later|03|a re-plan run past its first dispatch
 CASES
-build close-tail first
-(cd "$tmp" && node -e '
-  const fs = require("node:fs");
-  const request = JSON.parse(fs.readFileSync("close-tail-request.json", "utf8"));
-  request.parent = "02"; request.raising = "02"; request.after_turn = "04";
-  fs.writeFileSync("close-tail-request.json", JSON.stringify(request));
-')
-expect_usage "close_line on a request whose parent is not a close is a usage error" "close_line belongs to a close tail only" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-rm -f "$tmp"/r[1-9]-task-sources.json
 
-build close-tail answer
-expect_out "amend-todolist turns a human answer on a close into a plan under the user's approval" "amend-todolist plan=r1 first=05 close=06" amend-todolist --file index.md --input close-answer-request.json "${EV[@]}"
-expect_ok "the plan amended from a human answer on a close audits" audit --file index.md "${EV[@]}"
-(cd "$tmp" && node -e '
-  const fs = require("node:fs"), assert = require("node:assert/strict");
-  const rows = fs.readFileSync("index.md", "utf8").split("\n").filter((l) => l.startsWith("{")).map(JSON.parse);
-  const amendment = rows.find((r) => r.record === "amendment");
-  assert.deepEqual([amendment.parent, amendment.after_turn, amendment.supersedes, amendment.source_file.split(/[\\/]/).pop()],
-    ["04a", "04", [], "04a-decision.md"]);
-  const close = rows.filter((r) => r.record === "turn").pop();
-  assert.deepEqual([close.key, close.kind, close.plan], ["06", "close", "r1"]);
-')
-pass=$((pass + 1))
-rm -f "$tmp"/r[1-9]-task-sources.json
-build close-tail answer
-cp "$root/scripts/amend_todolist.js" "$mutant_dir/amend_todolist.js"
-(cd "$tmp" && node -e '
-  const fs = require("fs"), file = process.argv[1];
-  const original = "const closeAnswer = asked?.record === \"turn\" && asked.kind === \"close\";";
-  const source = fs.readFileSync(file, "utf8");
-  if (!source.includes(original)) { process.stderr.write("mutation target absent\n"); process.exit(2); }
-  fs.writeFileSync(file, source.replace(original, "const closeAnswer = false;"));
-' "$mutant_dir/amend_todolist.js")
-cp "$root/scripts/delegation_plan.js" "$mutant_dir/delegation_plan.js"
+build replan-dispatch marked
+mutate 'if (fs.existsSync(path.join(run, PLAN_CHANGE))) throw' 'if (false) throw'
 script=$mutant_dir/delegation_plan.js
-expect_refused "control: without the close-answer path the same request is refused" "raising turn has no effective decision request" amend-todolist --file index.md --input close-answer-request.json "${EV[@]}"
+expect_out "control: without the mark check a turn of a run whose plan changed is dispatched" "dispatch-check turn=03" dispatch-check --file ledger.jsonl --turn 03 --call pi.json "${EV[@]}"
 script=$real_script
-cp "$root/scripts/amend_todolist.js" "$mutant_dir/amend_todolist.js"
-rm -f "$tmp"/r[1-9]-task-sources.json
-while IFS='|' read -r variant reason; do
-  build close-tail answer
-  (cd "$tmp" && node -e '
-    const fs = require("node:fs"), variant = process.argv[1];
-    const request = JSON.parse(fs.readFileSync("close-answer-request.json", "utf8"));
-    if (variant === "raising") request.raising = "02";
-    if (variant === "close-line") request.close_line = "close: open=1; tail=written";
-    if (variant === "work-state") request.work_state = "complete";
-    if (variant === "derived") {
-      const rows = fs.readFileSync("approvals.jsonl", "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-      Object.assign(rows[rows.length - 1], { kind: "derived", parent_approval_ref: "ap1" });
-      fs.writeFileSync("approvals.jsonl", rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-    }
-    fs.writeFileSync("close-answer-request.json", JSON.stringify(request));
-  ' "$variant")
-  if [[ $variant == raising || $variant == close-line || $variant == work-state ]]; then
-    expect_usage "a close-answer request with $variant is a usage error" "$reason" amend-todolist --file index.md --input close-answer-request.json "${EV[@]}"
-  else
-    expect_refused "a close-answer request with $variant is refused" "$reason" amend-todolist --file index.md --input close-answer-request.json "${EV[@]}"
-  fi
-  if [[ -e "$tmp/r1-task-sources.json" ]]; then printf 'FAIL %s: a rejected close answer left a source table\n' "$variant" >&2; exit 1; fi
-done <<'CASES'
-raising|an answer on a close has no raising turn
-close-line|an answer on a close has no raising turn
-work-state|an answer on a close has no raising turn
-derived|tail requires a human approval naming this decision and the tail sha256
-CASES
-build close-tail first
-expect_out "cap setup: the first model close tail" "amend-todolist plan=r1 first=05 close=06" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-build close-tail next
-expect_out "cap setup: the second model close tail" "amend-todolist plan=r2 first=07 close=08" amend-todolist --file index.md --input close-tail-request.json "${EV[@]}"
-build close-tail answer-next
-expect_out "a human answer on a close is applied past the cap that model tails share" "amend-todolist plan=r3 first=09 close=10" amend-todolist --file index.md --input close-answer-request.json "${EV[@]}"
-expect_ok "the run holding two model close tails and a human answer audits" audit --file index.md "${EV[@]}"
-rm -f "$tmp"/r[1-9]-task-sources.json
+build replan-dispatch auto
+mutate 'checker.check(approval === "user-plan",' 'checker.check(true,'
+script=$mutant_dir/delegation_plan.js
+expect_out "control: without the approval check a re-plan run the user has to approve is dispatched under an auto-invocation" "dispatch-check turn=01" dispatch-check --file index.md --turn 01 --call pi.json "${EV[@]}"
+build replan-dispatch user
+expect_out "control: without the approval check it is dispatched without the approval evidence" "dispatch-check turn=01" dispatch-check --file index.md --turn 01 --call pi.json
+script=$real_script
 
 case $(uname -s) in
   MINGW*|MSYS*)

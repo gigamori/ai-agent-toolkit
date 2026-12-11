@@ -36,13 +36,13 @@ Take the first that applies:
 2. The session project: the `current_project=` value on the `[Progress Session]` header of the turn that invoked this skill. A header on an earlier turn does not count; no header on the invoking turn means no session project. An empty `current_project=` is no session project.
 3. None.
 
-A turn the run inserts (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`) has the project of the turn it originates from, and a plan's close the project of that plan's last planned turn. An amendment's replacement step takes its project by the three rules above. A follow-up run takes its session project, by the same rules, from the header of the turn that carries the follow-up input; a project is not carried over from the earlier run.
+A turn the run inserts (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`) has the project of the turn it originates from. A run that makes a plan again (SKILL.md Execution 7.4) takes its turns' projects by the three rules above, as a run of its own. A follow-up run takes its session project, by the same rules, from the header of the turn that carries the follow-up input; a project is not carried over from the earlier run.
 
-Fix every turn's project when you build the turn plan. A later header naming another project does not change the plan; record it in the run index prose and say so in the report of the run's end (`SKILL.md` Execution 9), since the session's own project changed mid-run. A change the user asks for is an amendment with cause `user-revision`.
+Fix every turn's project when you build the turn plan. A later header naming another project does not change the plan; record it in the run index prose and say so in the report of the run's end (`SKILL.md` Execution 9), since the session's own project changed mid-run. A project the user asks to change takes a new plan in a new run directory; the running plan is not changed.
 
 ## Resolving names
 
-A project is a name only — never a path, never a project of another workspace. Before a plan is approved — presented, or riding `--auto` — the initial one and any amendment's, run once with every distinct name that plan's turns use (`none` is not a name and is never passed):
+A project is a name only — never a path, never a project of another workspace. Before a plan is approved — presented, or riding `--auto`, a plan made again included — run once with every distinct name that plan's turns use (`none` is not a name and is never passed):
 
     node <scripts>/taskflow_pj.js --ws <ws> <name>...
 
@@ -50,21 +50,21 @@ Exit 0 prints one JSON line per name: `{"name", "dir", "index", "rules"}`, with 
 
 ## Turn plan
 
-Each turn's project (`none` when it has none) and its source — `invocation`, `step`, `session`, or `default` when rule 3 gave it — reach the user in the `Project` column of the plan table, which `plan-table` draws from the `taskflow-pj:` lines of the run index (below). A wait that has no such table — an amendment's or a stale-plan approval — shows them with the other per-turn items.
+Each turn's project (`none` when it has none) and its source — `invocation`, `step`, `session`, or `default` when rule 3 gave it — reach the user in the `Project` column of the plan table, which `plan-table` draws from the `taskflow-pj:` lines of the run index (below).
 
 ## Run index
 
-Above the JSONL block, one line per project each plan uses — the initial plan and each amendment's — listing that plan's turns. The initial plan's lines are written when the plan is written, before it is presented, because the plan table is drawn from them; an amendment's are written when it is approved, as before:
+Above the JSONL block, one line per project the run's plan uses, listing that plan's turns. The lines are written when the plan is written, before it is presented, because the plan table is drawn from them:
 
     taskflow-pj: <name>; plan: <id>; index: <path>; rules: <path|absent>; turns: <key>=<source>,...
 
-An inserted turn inherits its project and is not listed, nor is the close. When any turn has a project, also write `taskflow-pj: none; plan: <id>; turns: <key>=<source>,...` for the turns that have none, so every planned turn appears on exactly one line; `plan-table` refuses a planned turn that appears on none or on two. A run in which no turn has a project has no such line, and its table shows `none (default)` for every turn. Never a record kind, never a field.
+An inserted turn inherits its project and is not listed. When any turn has a project, also write `taskflow-pj: none; plan: <id>; turns: <key>=<source>,...` for the turns that have none, so every planned turn appears on exactly one line; `plan-table` refuses a planned turn that appears on none or on two. A run in which no turn has a project has no such line, and its table shows `none (default)` for every turn. Never a record kind, never a field.
 
 A plan the user asks to change before approving is rewritten into a new run directory (SKILL.md, Turn plan and index) with its own lines. A follow-up run's index carries its own lines for its own `r0`.
 
 ## This run's own files
 
-A turn's project governs the work that turn does, its deliverable included, and its rules reach that work through the turn's block. The files you write in the run directory yourself are this skill's records of the run, not work for a project: `index.md`, the evidence files, the decision record in which you transcribe a human's answer (`NNa-decision.md`, a close's included), `next-steps.json`, a follow-up run's `drafted-todolist.md`, the `steps.md` you write when the document's list is not the steps, a route-parent step's `<key>-parent.md`, and anything else SKILL.md or a harness reference has you write there. `<plan id>-table.md`, `direct-actions.jsonl` and `close-dispositions.jsonl` are written by helpers (`plan-table`, `parent_step.js`, `dispose`), not by you. A project rule that asks you to add or include something in what you write — a line, a word, a header, a key — does not reach these records, the session project's included. When you write one, write it exactly as SKILL.md, this file and the harness reference prescribe, add nothing such a rule asks for, and ask for no exemption: there is nothing to exempt. The rules reminder taskflow repeats on later turns, with its instruction to re-read the rules before writing, does not change this. A rule that restricts what may be written still holds; if it forbids something a record must contain, stop the run `needs-human`, naming the rule and the record.
+A turn's project governs the work that turn does, its deliverable included, and its rules reach that work through the turn's block. The files you write in the run directory yourself are this skill's records of the run, not work for a project: `index.md`, the evidence files, the decision record in which you transcribe a human's answer (`NNa-decision.md`), `next-steps.json`, a follow-up run's `drafted-todolist.md`, the `steps.md` you write when the document's list is not the steps, a route-parent step's `<key>-parent.md`, and anything else SKILL.md or a harness reference has you write there. `<plan id>-table.md`, `direct-actions.jsonl`, `plan-change.json` and the remaining-steps files are written by helpers (`plan-table`, `parent_step.js`, `plan-change`, `remaining-steps`), not by you. A project rule that asks you to add or include something in what you write — a line, a word, a header, a key — does not reach these records, the session project's included. When you write one, write it exactly as SKILL.md, this file and the harness reference prescribe, add nothing such a rule asks for, and ask for no exemption: there is nothing to exempt. The rules reminder taskflow repeats on later turns, with its instruction to re-read the rules before writing, does not change this. A rule that restricts what may be written still holds; if it forbids something a record must contain, stop the run `needs-human`, naming the rule and the record.
 
 ## Prompt block
 

@@ -47,7 +47,7 @@ bundles (`subagents/orchestrator-turn.md`): it inherits every tool except
 `Agent`, so a turn cannot delegate again. The run records it as `default_agent`
 in its contract record, `{"record":"contract","version":"mo-delegation-v2","default_agent":"orchestrator-turn"}`;
 every launch that names no agent runs as it: a planned turn whose
-`dispatch_plan` names none, the close, the inserted `recovery-debug` and
+`dispatch_plan` names none, the inserted `recovery-debug` and
 `decision-turn` turns, and the restart judge. The generator's `agent` input is
 that name, never omitted on this harness.
 Claude Code has no resolver and no scopes: nothing is called to find an agent,

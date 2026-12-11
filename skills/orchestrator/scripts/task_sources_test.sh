@@ -9,7 +9,6 @@ fi
 export MO_SOURCES_JS="$(native "$here/task_sources.js")"
 export MO_TASKFLOW_JS="$(native "$here/taskflow_pj.js")"
 node - <<'NODE'
-const { derive } = require(process.env.MO_SOURCES_JS);
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -306,8 +305,7 @@ const shapeCases = [
   ['a next field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, next: [{ item: 1, text: 'a' }] }) }, /input field "next" is not accepted/],
   ['a prior field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, prior: {} }) }, /input field "prior" is not accepted/],
   ['a remaining field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, remaining: [] }) }, /input field "remaining" is not accepted/],
-  ['an approvedItems field', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, approvedItems: [1] }) }, /input field "approvedItems" is not accepted/],
-  ['the origin human', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, origin: 'human' }) }, /origin must be "initial": amendments go through delegation_plan.js amend-todolist/],
+  ['the origin human', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, origin: 'human' }) }, /origin must be "initial"\n/],
   ['the origin model', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, origin: 'model' }) }, /origin must be "initial"/],
   ['a missing origin', lf('# Plan', '1. a'), { heading: 1, input: ({ origin, ...rest }) => rest }, /origin must be "initial"/],
   ['an unknown source kind', lf('# Plan', '1. a'), { heading: 1, input: (base) => ({ ...base, source: { ...base.source, kind: 'url' } }) }, /unknown source kind "url"/],
@@ -598,56 +596,6 @@ test('taskflow-next-steps refuses a task file that does not exist', () => {
 test('taskflow-next-steps rejects a heading_line', () => {
   const { report } = flowRoot(stepsTask);
   reject(flowRun(report.task, 4, { heading_line: 0 }), /source has an unknown field "heading_line"/);
-});
-
-const y = { item: 1, text: 'Fixture after generator' };
-const x = { item: 2, text: 'New local fixture' };
-const start = { plan: 'r0', items: [{ ...y, source: 'user', evidence: { approvalRef: 'ap1' } }] };
-const first = derive({ plan: 'r1', approvalRef: 'ap2', origin: 'model', prior: start, remaining: [y], next: [y, x] });
-const modelTail = { plan: 'r2', approvalRef: 'ap3', origin: 'model', prior: first, remaining: [y, x] };
-
-test('two model amendments keep copied original user scope and copied new model scope distinct', () => {
-  const second = derive({ ...modelTail, next: [{ ...x, item: 1 }, { ...y, item: 2 }] });
-  assert.deepEqual(second.items.map(row => [row.source, row.evidence]), [
-    ['model', { plan: 'r1', item: 2 }], ['user', { plan: 'r1', item: 1 }],
-  ]);
-});
-
-test('duplicate text cannot multiply approval', () => {
-  const second = derive({ ...modelTail, next: [y, { ...y, item: 2 }] });
-  assert.deepEqual(second.items.map(row => row.source), ['model', 'model']);
-});
-
-test('missing or mismatched prior provenance stops before assembly', () => {
-  assert.throws(() => derive({ ...modelTail, next: [x], prior: undefined }), /missing or invalid prior plan/);
-  assert.throws(() => derive({ ...modelTail, next: [x], remaining: [{ ...y, text: 'mismatch' }] }), /does not match/);
-});
-
-test('a model cannot add an auto grant, model binding or project on a changed item', () => {
-  for (const row of [{ ...x, mode: 'auto-plan' }, { ...x, text: 'New (model: pinned)' }, { ...x, text: 'New (pj: work)' }, { ...x, text: 'New (agent: reviewer)' }]) {
-    assert.throws(() => derive({ ...modelTail, next: [row], remaining: [y] }), /unchanged, unique/);
-  }
-  const explicit = { ...x, mode: 'auto-plan', text: 'Use auto-plan for the local fixture' };
-  const human = derive({ ...modelTail, origin: 'human', next: [explicit], approvedItems: [2] });
-  assert.equal(human.items[0].source, 'user');
-});
-
-test('a model tail can carry thinking only from a unique unchanged item', () => {
-  const item = { ...y, text: 'Check the local fixture (thinking: high)' };
-  const input = { ...modelTail, prior: { ...start, items: [{ ...start.items[0], text: item.text }] }, remaining: [item] };
-  assert.equal(derive({ ...input, next: [{ ...item, item: 3 }] }).items[0].source, 'user');
-  assert.throws(() => derive({ ...input, next: [{ ...item, text: item.text.replace('high', 'low') }] }), /unchanged, unique/);
-  assert.throws(() => derive({ ...modelTail, next: [item] }), /unchanged, unique/);
-  assert.throws(() => derive({ ...input, next: [item, { ...item, item: 3 }] }), /unchanged, unique/);
-});
-
-test('a model tail can carry an agent only from a unique unchanged item', () => {
-  const item = { ...y, text: 'Check the local fixture (agent: reviewer)' };
-  const input = { ...modelTail, prior: { ...start, items: [{ ...start.items[0], text: item.text }] }, remaining: [item] };
-  assert.equal(derive({ ...input, next: [{ ...item, item: 3 }] }).items[0].source, 'user');
-  assert.throws(() => derive({ ...input, next: [{ ...item, text: item.text.replace('reviewer', 'writer') }] }), /unchanged, unique/);
-  assert.throws(() => derive({ ...modelTail, next: [item] }), /unchanged, unique/);
-  assert.throws(() => derive({ ...input, next: [item, { ...item, item: 3 }] }), /unchanged, unique/);
 });
 
 const interactiveModes = ['ask', 'discuss', 'brainstorm', 'organize', 'explain'];

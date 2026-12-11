@@ -194,7 +194,7 @@ For a bigger task, you can hand the whole `## Next Steps` list to the **`orchest
 
    > Run the `## Next Steps` in `_projects/<project>/tasks/1_in_progress/<task>.md` with `orchestrator`, using `--workflow=dev`.
 
-   `--workflow=dev` is the default for implementation work: it is where the choice of turn kinds and models comes from, which is why the task file itself carries none. Pick a different workflow spec if one fits the task better. Two more flags are worth knowing: `--auto` skips the turn-plan approval, and `--decider` (default: you) decides who answers when a step hits a fork it cannot resolve alone.
+   `--workflow=dev` is the default for implementation work: it is where the choice of turn kinds and models comes from, which is why the task file itself carries none. Pick a different workflow spec if one fits the task better. Two more flags are worth knowing: `--auto` skips the turn-plan approval (and, up to a count, the approval of a plan made again when an answer changes the remaining steps), and `--decider` (default: you) decides who answers when a step hits a fork it cannot resolve alone.
 
 **Writing Next Steps so they can be orchestrated:**
 

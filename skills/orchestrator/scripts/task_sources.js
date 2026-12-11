@@ -11,69 +11,13 @@ const EXIT_USAGE = 64;
 const EXIT_INTERNAL = 70;
 const USAGE_LINE = "usage: node task_sources.js <plan-sources-input.json>";
 
-const fail = (message) => { throw new Error(message); };
 const invalid = (message) => { throw new UsageError(message); };
 const refuse = (message) => { throw new Refusal(message); };
 const nonempty = (value) => typeof value === "string" && value.trim() !== "";
-const modes = new Set(["auto-plan", "auto-survey", "auto-execute"]);
 const INTERACTIVE_MODES = new Set(["ask", "discuss", "brainstorm", "organize", "explain"]);
 const interactive = (mode) => INTERACTIVE_MODES.has(mode);
 
-function items(rows, withSource) {
-  if (!Array.isArray(rows)) fail("expected item rows");
-  const ids = new Set();
-  for (const row of rows) {
-    if (!row || !Number.isSafeInteger(row.item) || row.item < 1 || ids.has(row.item) || !nonempty(row.text)) {
-      fail("missing, invalid or duplicate source item");
-    }
-    if (withSource && (!['user', 'model'].includes(row.source) || !row.evidence ||
-        !(nonempty(row.evidence.approvalRef) || (nonempty(row.evidence.plan) &&
-            Number.isSafeInteger(row.evidence.item) && row.evidence.item > 0)))) {
-      fail("previous item has no valid provenance");
-    }
-    ids.add(row.item);
-  }
-  return rows;
-}
-
-function byText(rows) {
-  const groups = new Map();
-  for (const row of rows) groups.set(row.text, [...(groups.get(row.text) ?? []), row]);
-  return groups;
-}
-
-function derive(input) {
-  const { plan, approvalRef, origin, next, prior, remaining, approvedItems } = input;
-  if (!nonempty(plan) || !nonempty(approvalRef) || !['human', 'model'].includes(origin)) {
-    fail("invalid plan origin or approval reference");
-  }
-  const rows = items(next, false);
-  if (!prior || !nonempty(prior.plan) || prior.plan === plan) fail("missing or invalid prior plan");
-  const old = new Map(items(prior.items, true).map((row) => [row.item, row]));
-  const available = items(remaining, false).map(({ item, text }) => {
-    const row = old.get(item);
-    if (!row || row.text !== text) fail(`remaining item ${item} does not match its prior provenance`);
-    return row;
-  });
-  if (origin === 'model' && approvedItems != null) fail("model cannot approve items as user work");
-  const explicit = new Set(approvedItems ?? []);
-  if ([...explicit].some((id) => !rows.some(({ item }) => item === id))) fail("unknown explicitly approved item");
-  const previousGroup = byText(available);
-  const newGroup = byText(rows);
-  return { plan, items: rows.map(({ item, text, mode }) => {
-    const matches = previousGroup.get(text);
-    const from = matches?.length === 1 && newGroup.get(text).length === 1 ? matches[0] : null;
-    const restricted = /\(\s*(model|pj|thinking|agent):/.test(text.split('\n', 1)[0]);
-    if (origin === 'model' && ((modes.has(mode) && from?.mode !== mode) || (restricted && !from))) {
-      fail(`model tail item ${item} requires an unchanged, unique prior item for its authority`);
-    }
-    if (explicit.has(item)) return { item, text, mode, source: 'user', evidence: { approvalRef } };
-    if (from) return { item, text, mode, source: from.source, evidence: { plan: prior.plan, item: from.item } };
-    return { item, text, mode, source: 'model', evidence: { approvalRef } };
-  }) };
-}
-
-const REFUSED_FIELDS = ["next", "text", "prior", "remaining", "approvedItems"];
+const REFUSED_FIELDS = ["next", "text", "prior", "remaining"];
 const INPUT_FIELDS = ["plan", "approvalRef", "origin", "source", "items"];
 const ROW_FIELDS = ["mode", "turns"];
 const DOCUMENT_FIELDS = ["kind", "file", "heading_line", "from"];
@@ -328,7 +272,7 @@ function initialTable(inputFile) {
   if (!isObject(input)) invalid("input must be a JSON object");
   checkFields(input, INPUT_FIELDS, "input");
   if (input.origin !== "initial") {
-    invalid('origin must be "initial": amendments go through delegation_plan.js amend-todolist');
+    invalid('origin must be "initial"');
   }
   if (typeof input.plan !== "string" || !PLAN_RE.test(input.plan)) invalid("plan must be a plain name without path separators");
   if (!nonempty(input.approvalRef)) invalid("approvalRef must be a non-empty string");
@@ -383,7 +327,7 @@ function initialTable(inputFile) {
   return table;
 }
 
-module.exports = { derive, interactive, marksOfLine };
+module.exports = { interactive, marksOfLine };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {

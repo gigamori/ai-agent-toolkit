@@ -171,8 +171,9 @@ model source: the host's selected environment candidate carries its own
 thinking; the skill's Pi model pairs with that row's `Pi thinking` cell; a
 runtime model does not take thinking from either lower source. See the harness
 reference for realization, including when a request must stop the plan.
-Thinking follows the same binding through recovery, decision, retry and
-rebind as its model; any resolution made anew applies these same rules.
+Thinking follows the same binding through recovery, decision and retry as its
+model; any resolution made anew, a plan made again included, applies these
+same rules.
 
 ### 2.2 Agent request sources
 
@@ -248,9 +249,10 @@ agent.
 `recovery-reexecute` and `decision-rerun` carry the agent and scope of the turn
 they re-run, never a new choice. The restart judge keeps its dedicated launch
 and takes no agent. `(agent:)` is restricted metadata like `(model:)`,
-`(thinking:)`, `(pj:)` and auto-*: a model tail carries one only from an
-unchanged one-to-one item, and a document an earlier run produced does not
-request one (`SKILL.md`, Follow-up runs).
+`(thinking:)`, `(pj:)` and auto-*: a plan made again takes one only from the
+step of the remaining-steps file that carries it (`SKILL.md` Execution 7.4),
+and a document an earlier run produced does not request one (`SKILL.md`,
+Follow-up runs).
 
 ## 3. Resolution
 
@@ -302,10 +304,15 @@ Approval ties a plan to a user event. Three kinds:
   plan waits for the user's next message. A discarded version has no
   approval record.
   The helper does not compare the two versions, and it cannot tell that the
-  message was an approval (§8). `--auto` and the waits of an amendment, a
-  stale plan and the amendment cap are not covered.
-- `auto-invocation` — the user's actual `--auto` invocation instruction; its
-  `event_ref` quotes that text, `--auto` included.
+  message was an approval (§8). A plan that rides `--auto` is not covered:
+  nothing is presented.
+- `auto-invocation` — the user's actual `--auto[=N]` invocation instruction;
+  its `event_ref` quotes that text, `--auto` included. It approves the
+  invocation's first plan, and a plan made again for which `plan-change`
+  answered `auto=yes` (§7). Code counts the plans made again unapproved,
+  across the runs of the invocation, up to `N` (`--auto` alone is 2,
+  `--auto=0` is none); a plan made again because a resolution changed is
+  never one of them.
   Legal only when every resolution the plan uses is `exact`: the
   model resolution qualifies as exact and any runtime thinking is an exact
   level token, with no semantic interpretation. A non-exact match on either
@@ -315,20 +322,17 @@ Approval ties a plan to a user event. Three kinds:
   alias, a prefix, or a series still requires an explicit approval of scope
   and target; a non-interactive run stops before starting, as `needs-human`,
   showing the resolution and the concrete approval request.
-- `derived` — an insertion, a re-execution, or the amendment a decision turn's
-  or a close's tail makes (§7), derived from an already-approved plan or
-  contingency policy. Carries the parent approval reference — for such an
-  amendment, the approval of the plan it replaces. For a dynamic
-  insertion — a dynamic turn whose `amendment_ref` is null — the record
-  carries `contingency_ref` naming the plan's approved contingency policy, the insertion's kind must be in that
-  policy's `allowed_kinds`, the parent chain must reach a plan approval
-  without a cycle, and the insertion's delegations carry this derived
-  approval as their `approval_ref`. A plan with a null
-  `contingency_policy_ref` allows no insertion at all.
+- `derived` — a kind an earlier build wrote, for an insertion or an
+  amendment under the plan's contingency policy. A run this build writes
+  records none, and no `contingency` record either: every plan's
+  `contingency_policy_ref` is null. Reading a ledger an earlier build wrote,
+  `validate` still checks that a plan approved by a `derived` approval names
+  a parent approval that resolves, and that a non-null
+  `contingency_policy_ref` names a `contingency` record.
 
-A plan's approval covers its close turn and its route-parent steps (§5) as it
-covers its other turns; the close an amendment appends rides that amendment's
-plan approval.
+A plan's approval covers its route-parent steps (§5) and every turn the
+recovery and decision loops insert into it, as it covers its other turns: an
+inserted turn's delegation carries the plan's own `approval_ref`.
 
 Match kinds recorded in resolution evidence: `exact`, `alias`, `prefix`,
 `series`, `nl-interpret`. Only `exact` may ride `auto-invocation`. When the
@@ -352,7 +356,8 @@ directory, referenced by `*_ref` fields — never inlined into the index:
   optional `contingency_ref` on a `derived` approval)
   and `contingency` records (`key`, `allowed_kinds`, `origin_turn`,
   `mode_policy`, `effort_policy`, `model_binding`, `scope`, `tool_constraints`,
-  `caps`).
+  `caps`). A run this build writes holds `user-plan` and `auto-invocation`
+  approvals only (§4); the rest are read in a ledger an earlier build wrote.
 - `resolutions.jsonl` — `resolution` records: `key`, `turn`, `request`,
   `source`, `observed_state`, `candidates`, `match`, `resolved_model`,
   `granularity`, `thinking` (`{state, value?}`), `grounds` (include thinking
@@ -378,9 +383,9 @@ directory, referenced by `*_ref` fields — never inlined into the index:
   and not inspected. So are `plan.digest`, `target_digest` and
   `snapshot_keys` in a recorded run; a new run writes none of them.
 
-Two more append-only JSONL files beside `index.md` are the parent's own
-record, written only by a helper and never by hand. `validate` and `audit`
-never read them, and no `*_ref` field names them:
+Two more files beside `index.md` are written only by a helper and never by
+hand. `validate` and `audit` never read them, and no `*_ref` field names
+them:
 
 - `direct-actions.jsonl` — one `direct-action` line per piece of work the
   parent did on the target itself, appended by `scripts/parent_step.js end`:
@@ -408,13 +413,15 @@ never read them, and no `*_ref` field names them:
   missing or unwanted words, an `explicit-mode` without the mode token, a
   relative or directory path) and nothing was saved; exit 1: refused (no git
   work tree, no commit, a step already open or none open); exit 70: a defect.
-- `close-dispositions.jsonl` — one `disposition` line per open point of a
-  close's report the parent disposed of, appended by `delegation_plan.js
-  dispose` (§8): `record`, `close` (the close's key), `open` (the point's id),
-  `by` (`parent` or `user`) and `ref` (for `parent`, the line number of the
-  `direct-actions.jsonl` line that did it; for `user`, the key of a human
-  `decision` record of the run, the close's answer or an earlier ruling that
-  already settles the point).
+- `plan-change.json` — the mark that the run's plan changed (`SKILL.md`
+  Execution 7.4), written once by `delegation_plan.js plan-change` (§8): one
+  JSON line `{"record":"plan-change","cause":<key>,"cause_kind":<"human-decision"|"llm-decision"|"stale-plan">,"limit":<N>,"used":<u>,"granted":<true|false>,"remaining":"<key>-remaining.md"}`.
+  `limit` and `used` are the invocation's count of plans made again
+  unapproved when the mark was written, and `granted` whether the next plan
+  may go ahead unapproved. `dispatch-check` refuses every turn of a run that
+  holds it and reads the mark of the run a run's `continues:` names before
+  that run's first dispatch; `auto-budget` and `plan-change` read it to carry
+  the count; `end-report` reports a run that holds it as `stopped`.
 - Route names: a new run writes `native-subagent` for the native route in
   `dispatch_plan.route`, `delegation.route`, the route `dispatch-check` derives
   and its `route-policy`. Recorded runs also used `native` and `subagent`; those three
@@ -436,77 +443,41 @@ The initial plan's records are written before the user approves it, so that
 the plan table can be drawn from them: the plan's `approval_ref` and its
 source table's `approvalRef` name an approval record that is appended only
 when the plan is approved, and `validate` and `audit` are run once it exists.
-A follow-up run (`SKILL.md`, Follow-up runs) has a ledger of its own with
-its own `r0` and approval; nothing is appended to an earlier run's ledger,
-and the prose line `continues: <earlier run directory>` is the only link.
+A run holds one plan. A follow-up run (`SKILL.md`, Follow-up runs) and a run
+that makes a plan again (`SKILL.md` Execution 7.4) each have a ledger of
+their own with their own `r0` and approval; nothing is appended to an earlier
+run's ledger, and the prose line `continues: <earlier run directory>` is the
+only link.
 
 | record | fields besides `record` |
 |---|---|
 | `contract` | `version` = `mo-delegation-v2`; must be the block's first line; `default_agent` optional: the agent a turn runs as when its `dispatch_plan` names none (absent: `general-purpose`) |
-| `plan` | `id`, `replaces`, `after_turn`, `approval_ref`, `contingency_policy_ref` |
-| `turn` | `key`, `plan`, `kind`, `step`, `parent`, `inherits`, `inputs`, `mode`, `effort`, `effort_source`, `budget_refs`, `rebinds`, `amendment_ref`, `selection`, `dispatch_plan`, `deadline`; `role` optional; `amendment_item` required when `amendment_ref` is non-null |
+| `plan` | `id`, `replaces`, `after_turn`, `approval_ref`, `contingency_policy_ref` — a run this build writes sets `replaces`, `after_turn` and `contingency_policy_ref` null |
+| `turn` | `key`, `plan`, `kind`, `step`, `parent`, `inherits`, `inputs`, `mode`, `effort`, `effort_source`, `budget_refs`, `rebinds`, `amendment_ref`, `selection`, `dispatch_plan`, `deadline`; `role` optional; `amendment_item` required when `amendment_ref` is non-null — a run this build writes sets `rebinds` and `amendment_ref` null |
 | `delegation` | `id`, `owner`, `owner_kind`, `plan`, `approval_ref`, `resolution_ref`, `policy_ref`, `route`, `actual_selection_args`, `call_ref`, `reported_model`, `reported_thinking`, `deadline`; `agent` optional |
 | `attempt` | `turn`, `attempt`, `delegation_id` (null for a route-parent turn), `reported_status`, `effective_status`, `file` |
-| `decision` | `key`, `parent`, `decider`, `file` — human adjudication only, as before |
-| `amendment` | `key`, `plan`, `replaces`, `after_turn`, `parent`, `cause`, `source_file`, `source_sha256`, `supersedes`, `replacements` |
+| `decision` | `key`, `parent`, `decider`, `file` — a human's answer only, as before |
+| `amendment` | `key`, `plan`, `replaces`, `after_turn`, `parent`, `cause`, `source_file`, `source_sha256`, `supersedes`, `replacements` — written by an earlier build only (§7) |
 
 - `step`: for a planned turn, the number of its source item (an integer),
   never the item's text, which stays in the plan's `<plan>-task-sources.json`.
-  `amend-todolist` writes it. `audit` compares it with that table when the
+  `audit` compares it with that table when the
   table sits beside the ledger: the turn must be listed under exactly that
   item. An interactive item (mode `ask`, `discuss`, `brainstorm`, `organize` or
   `explain`) is a source-table row with an empty `turns` list and has no turn;
   `remaining-steps` lists it as unexecuted and the plan table shows it as `not
   run`. `dispatch-check` makes the same comparisons for the turn it is about
-  to send, and for that turn only. For a replacement turn of a `todolist` amendment, an integer `step`
-  must also equal its `amendment_item`. The `step` of a dynamic turn
+  to send, and for that turn only. In a ledger an earlier build wrote, an
+  integer `step` of a replacement turn of a `todolist` amendment must also
+  equal its `amendment_item`. The `step` of a dynamic turn
   (`recovery-debug`, `recovery-reexecute`, `decision-turn`, `decision-rerun`)
   is the `step` of its originating turn (its key without the suffix letters),
   copied, never retyped from the todolist; `audit` compares an integer one with
   it. A string `step` is not checked, nor is a rebind turn's.
-- Close turn (`kind: close`). Every plan ends with exactly one: no planned
-  turn of the plan comes after it in the ledger (dynamic turns inserted while
-  the run goes on may). A helper writes it, never the parent: `append-close`
-  (§8) appends the initial plan's close after `task_sources.js` and before
-  `plan-table`, and `amend-todolist` appends the new plan's close after its
-  replacement turns. The parent supplies only the binding — `selection`,
-  `dispatch_plan` on `native-subagent` with no `agent`, and `deadline` —
-  resolved for effort `pro` like any turn's; its `resolution_ref` names a
-  resolution record whose `turn` is the close's key, appended before the close
-  is validated or dispatched. The helper sets the rest: `key` the number after
-  the highest numbered turn key in the ledger (replacement turns included),
-  `step`, `parent`, `inherits`, `rebinds` and `amendment_ref` null, no `role`
-  and no `amendment_item`, `mode` `review-process`, `effort` `pro`,
-  `effort_source` `policy-effort`, its own key in all three `budget_refs`, and
-  `inputs` the keys of the planned turns recorded before it that no amendment
-  superseded, route-parent steps included. It is no row of the source table,
-  is named on no `taskflow-pj:` or `groups:` line, and runs as the run's
-  default agent. An amendment supersedes the close of the plan it replaces
-  while that close is unexecuted, and the new plan gets a close of its own; a
-  close is never rebound. Its Task line is the fixed one `assemble_turn.js`
-  writes, and its deliverable is the run's final report: it begins with a
-  `## Items` and a `## Open` section in the form `close-check` reads (§8),
-  each item of the run's plans `done`, `open` or `not-run` (an item of the
-  first plan by its number, an item of an amended plan as `<plan>.<number>`,
-  an item an amendment superseded left out because its tail restates it), and
-  each open point with its id and its kind (`[item <item id>]`, `[handed <turn
-  key>]`, `[undecided]`). Its `inputs` are the planned turns, fixed when it is
-  appended; the paths in its prompt are those `SKILL.md` Execution step 9
-  lists, a wider set. It writes one more file only where an `[item <item id>]` point is
-  work a turn can do in an autonomous mode: its tail, at its deliverable's
-  path with the final `.md` replaced by `-tail.md`, in a decision turn's tail
-  form, which an amendment applies (§7). Its gist ends with `close:
-  open=<n>; tail=<written|none>`. It runs only after
-  every planned turn of its plan has run: a run that stopped (`blocked`,
-  `needs-human`) does not go on to its close, and the close is never a way to
-  continue a stopped run. Once the close has ended `ok`, that one report is
-  what the parent reads, not the turns' deliverables; the evidence paths in
-  it are citations, not files to open. The user's answer on its `[undecided]`
-  points is a human `decision` record whose `parent` is the close; an answer
-  that asks for an autonomous mode's work carries it as that record's
-  `## Amended todolist tail` (§7). The run
-  has ended only when `end-check` (§8) passes: every open point of the report
-  of the last plan's close has exactly one disposition.
+- Close turn (`kind: close`): a kind an earlier build wrote as each plan's
+  last turn. A run this build writes has none, and no helper writes one. A
+  ledger that holds one is read: `validate` and `audit` take its record as a
+  turn's, `dispatch-check` refuses it, and `end-report` does not count it.
 - Route-parent turn (`dispatch_plan` exactly `{"route": "parent"}`): a
   planned step of a source item that the parent session does itself, not a
   delegation. Its `mode`, `effort`, `effort_source`, `selection` and
@@ -578,14 +549,14 @@ and the prose line `continues: <earlier run directory>` is the only link.
 - `budget_refs`: `recovery_owner`, `decision_owner`, `restart_owner`. An
   initial turn owns all three itself. A dynamic turn's first two are its
   existing originating turn; its `restart_owner` is the dynamic turn itself.
-  A rebind keeps all three from the origin turn. Insertions and cycles are
-  counted by this identity at the first appearance along `rebinds`, never by
-  replacement-record count; a restart aggregates under the original
-  `restart_owner`. Judges create none of these caps.
-- `rebinds`: the immediately previous turn key of a one-to-one rebind; null
-  otherwise. `amendment_ref` is the amendment key that approved the
-  replacement; null on a first appearance. The loop relations `parent` /
-  `inherits` never carry amendment lineage.
+  A restart aggregates under the original `restart_owner`; in a ledger an
+  earlier build wrote, a rebind keeps all three from the origin turn and
+  insertions and cycles are counted at the first appearance along `rebinds`
+  (§7). Judges create none of these caps.
+- `rebinds` and `amendment_ref` are null in a run this build writes; in a
+  ledger an earlier build wrote they carry a rebind's previous turn key and
+  the amendment that approved a replacement (§7). The loop relations
+  `parent` / `inherits` never carry amendment lineage.
 - `reported_model` / `reported_thinking` are the child's report; undisclosed
   or missing reads `null` (`unknown`). `audit` compares a supported thinking
   level string or a `fixed` report object with the approved fixed level. A
@@ -629,7 +600,7 @@ restart-judge has its own rules below — it owns no turn or attempt.
 |---|---|---|
 | native `unavailable`, invalidity or an absent observation route before any call | no delegation, no attempt; the host's reason in prose. Run `blocked`; a question is presented only when a concrete human choice is required | none consumed. No detour, no retry |
 | called, then refused at the host call boundary, never started | delegation + attempt, `effective_status: blocked`. The refusal and not-started evidence saved; run stops | none. Not fed to the existing not-started direct re-run |
-| called, resolution changed, never started | delegation + attempt, `reported_status: null`, `effective_status: stale-plan`. Back to replanning / the required approval; the unexecuted tail is replaced | call number recorded; restart / recovery / decision budgets not consumed. Re-sending the same plan without approval is forbidden |
+| called, resolution changed, never started | delegation + attempt, `reported_status: null`, `effective_status: stale-plan`. The run stops; its plan is made again in a new run that waits for the required approval (§7) | call number recorded; restart / recovery / decision budgets not consumed. Re-sending the same plan without approval is forbidden |
 | transient launch failure, not-started confirmed | delegation + attempt, `effective_status: aborted`. Existing not-started direct re-run rules only | the existing once-per-turn-key restart budget. No plan or model change |
 | start state unknown, or timeout / drop after start | delegation + attempt, `effective_status: aborted`. Existing stop observation and judge | existing budgets, only where the existing gate allows |
 | started; reported model/thinking contradicts the approved result | actual report and child `reported_status` kept, `effective_status: blocked`. Run stops; existing stop means handle the remainder. Side effects are not undone | no automatic re-run, no recovery. Reported as a contract violation for investigation |
@@ -637,10 +608,11 @@ restart-judge has its own rules below — it owns no turn or attempt.
 | started, consistent with the resolution, or only undisclosed-from-the-start range unobserved | the child's ordinary status classification | existing rules |
 
 `stale-plan` is run-control vocabulary only — never offered to a child, never
-counted as a task failure. The run stops at an approval wait that shows the
-user the difference; `--auto` never approves a new resolution on its own. A
-run that cannot continue unattended ends `needs-human` showing what needs
-approval. Evidence of a value declared pinned before launch that comes back
+counted as a task failure. The run stops and its plan is made again (§7):
+the new run's table shows the user the resolution that changed and waits for
+approval; `--auto` never approves a new resolution on its own, and the plan
+made again is not one of the plans `--auto` counts. A run that cannot
+continue unattended ends `needs-human` showing what needs approval. Evidence of a value declared pinned before launch that comes back
 missing is not re-read as "undisclosed from the start" — the contract cannot
 be confirmed, so the run stops. When the host cannot prove not-started, the
 run does not re-inject on a zero-effect guess.
@@ -662,128 +634,55 @@ still passes the existing deadline, record, citation and end-marker checks;
 the 900-second issue deadline and one-judge-per-attempt apply independently
 of any host-side stale prevention.
 
-## 7. Rebinding and amendment
+## 7. Making a plan again; ledgers an earlier build wrote
 
-An amendment replaces the complete unexecuted tail under a new plan:
-`replaces` naming the old plan, `after_turn` the last
-executed boundary. `cause` is `todolist` / `model-resolution` / `policy` /
-`user-revision`. A `todolist` amendment's source is a human `decision`
-record's `## Amended todolist tail` section, a decision turn's tail file, or
-a close's tail file (§5);
-`source_file` names that record or file, and `source_sha256` hashes that
-section or the whole file. Only unstarted turns rebind; when a turn has any call at
-all, rebinding requires evidence that every call of the turn was unstarted.
-Started or start-unknown work is never re-read as unstarted. A successor plan
-that is not approved launches nothing. Re-planning never lifts a refusal at the
-call boundary — that stops the run.
+A run holds one plan. When an answer to a decision changes the remaining
+steps, or a turn is left `stale-plan` (§6), the plan is neither amended nor
+rebound inside the run: `plan-change` (§8) marks the run, which then
+delegates nothing more, and the next plan is made in a new run directory whose
+index prose names the marked run on `continues:` (`SKILL.md` Execution 7.4).
+Its todolist is the remaining-steps file `plan-change` writes; its ledger,
+source table and approval are its own, as a follow-up run's are. Nothing is
+appended to the marked run's ledger, and none of its turns is rebound or
+replaced. The new plan's approval is `auto-invocation` only where
+`plan-change` answered `auto=yes` and §4 lets the plan ride `--auto`;
+otherwise it is `user-plan`. A `stale-plan` cause is always `auto=no`. A
+successor plan that is not approved launches nothing, and re-planning never
+lifts a refusal at the call boundary — that stops the run. Started or
+start-unknown work is never re-read as unstarted.
 
-For adjudicated `todolist` amendments, commit the replacement plan only through
-`amend-todolist` (see `turn-assembly.md`). It derives `supersedes` and the ordered
-`{key, amendment_item}` objects from the proposed work and emits each item ID as
-the same string on its turn. Item text comes from the tail, and the unexecuted
-rows that new items may inherit provenance from come from the previous plan's
-source table; the caller supplies neither. It audits the full candidate against the three
-evidence files before publishing; rejection does not replace `index.md` and
-admits no dispatch. The audit also requires the replacement plan's approval to
-be a fresh record, used by no other plan, whose `event_ref` names the
-amendment's `parent` and `source_sha256`. Successful publication is not
-permission: run the usual per-turn and native launch checks afterward.
-Model/route rebinding is unchanged.
+**Ledgers an earlier build wrote.** An earlier build changed a run's plan
+inside the run. An `amendment` record replaced the complete unexecuted tail
+under a new plan: `replaces` naming the old plan, `after_turn` the last
+executed boundary, `cause` `todolist` / `model-resolution` / `policy` /
+`user-revision`, `source_file` and `source_sha256` for the tail it came from,
+`supersedes` the replaced turns in order and `replacements` the ordered
+`{key, amendment_item}` objects, each replacement turn carrying
+`amendment_ref` and the same `amendment_item`. A one-to-one model/route rebind
+carried `rebinds: <previous key>` on the new turn, keeping its kind, mode,
+role, `step`, loop relations (`parent` / `inherits`), agent and scope, and
+the charging identity of the first-appearance turn found by walking `rebinds`
+back. A run this build writes holds none of these: no `amendment` record,
+`rebinds` and `amendment_ref` null, no `amendment_item`, one plan.
 
-Every amendment's new plan ends with a close turn of its own (§5):
-`amend-todolist` appends it after the replacement turns, and the replaced
-plan's unexecuted close is in `supersedes`. A rebind never carries a close
-over; the new plan's close is a new one.
-
-A close's tail is applied the same way, with the close in the adjudicator's
-place: the request's `parent` and `after_turn` are the close, which ended
-`ok` and is the last recorded attempt; `raising` is null, `disposition` is
-`continue`, and `close_line` carries the close's `close:` line, which must
-read `tail=written`; `raising_gist`, `adjudication_line`, `work_state` and
-`option` are absent. Since every planned turn ran before the close,
-`supersedes` names no turn. The new plan's approval is a fresh `derived`
-record whose `parent_approval_ref` is the replaced plan's approval and whose
-`event_ref` names the close's key and the tail's sha256 — no new table and no
-new user approval — or a human's `user-plan` naming the same two; it needs no
-contingency record, since a close is not an insertion. Its items come from
-the model: a tail item carries `(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`
-or an auto-* mode only by matching an unexecuted item of the replaced plan
-unchanged, which a plan whose turns all ran does not have. Model tails share
-one per-run cap: at most two amendments whose parent is a decision turn or a
-close and whose plan approval is `derived`; past it `amend-todolist` refuses
-(`amendment cap reached`), and only a human's `user-plan` approval of the tail,
-which the cap does not count, applies it.
-
-A human `decision` record whose `parent` is a close that ended `ok` is also a
-source: `parent` is that record's key, its `## Amended todolist tail` section
-is the tail (`source_file` the record, `source_sha256` the section's hash),
-`after_turn` is the close, `raising` is null and `disposition` is `continue`,
-and `close_line`, `raising_gist`, `adjudication_line`, `work_state` and
-`option` are absent. The approval is a `user-plan` whose `event_ref` names the
-record's key and the tail's sha256; the tail's items may carry what a human's
-tail may, and the amendment is not counted against the cap.
-
-Amendment lineage and loop lineage are separate fields: `amendment_ref` /
-`amendment_item` carry where a replacement came from; `parent` / `inherits`
-carry the loop relations of the work itself. A dynamic turn's `parent` is
-never overwritten with an amendment key.
-
-A one-to-one model/route rebind's new turn carries `rebinds: <previous key>`
-(`rebinds: null` on first appearance). The chain is acyclic, stays within one
-kind and one work identity, and rejects branching concurrent successors or
-merges into different work. `kind`, mode/role, the `step` value, the
-loop relations (`parent` / `inherits`), the agent and its scope
-(`dispatch_plan.agent` / `agent_scope`, the run's default agent and no scope
-when absent), and the continuation rules are kept.
-The replacement map is fixed for the whole tail first; a `parent` /
-`inherits` / `inputs` reference into the replaced tail is rewritten to the
-corresponding new key, any reference outside it is untouched, and references
-to executed inputs and artifacts never change. A dynamic kind stays dynamic —
-replacements are never all flattened to `planned`. A todolist amendment's
-new planned turns have `parent` / `inherits` null.
-
-The new `selection` / `dispatch_plan` follow §2 and the change approval; on a
-rebind this binding outranks the inherited one, while `inherits` itself stays
-as the work-lineage ground. The exception never widens to an unapproved
-ordinary retry.
-
-The charging identity of a loop insertion or a recovery cycle is the
-first-appearance turn found by walking `rebinds` back. Budgets are counted
-there; restart attempts aggregate under the original `restart_owner`. A
-rebind's record never counts as a new loop insertion and never re-issues a
-budget over a key change.
-
-Continuation follows the active successor's kind: a `decision-turn` keeps its
-adjudication-only prompt and three-value reply contract, and its verdict
-parents the `decision-rerun`; recovery and re-run turns keep their original
-loop transitions. No successor work is launched from an unstarted old turn.
-
-Worked example: `05a` was inserted as a `decision-turn` and went stale
-unstarted. Its rebind `05b` carries `kind: decision-turn, rebinds: 05a`;
-`parent` stays the original raising turn, `inherits` stays null, the
-amendment provenance sits in `amendment_ref`, and the insertion's charging
-identity remains `05a`. A `decision-rerun` needed after `05b` adjudicates
-takes the next free suffix, `parent: 05b`, `inherits: <the original raising
-turn>`.
+Reading such a ledger, the helper still checks them (§8): `supersedes` names
+every unexecuted turn of the replaced plan and nothing else, each replacement
+turn carries its amendment, no attempt runs a superseded turn, a rebind chain
+is acyclic and unbranched and keeps what it kept, `budget_refs` are counted
+once at the first appearance, a `todolist` amendment's plan approval is fresh
+and its `event_ref` names the amendment's `parent` and `source_sha256`, and
+`dispatch-check` refuses a superseded turn. Amendment lineage and loop
+lineage stay separate fields there too: `parent` / `inherits` never carry an
+amendment key.
 
 ## 8. What the helper checks — and what it cannot
 
-`append-close` (`--file <run>/index.md --input <run>/<request>.json`) appends
-the initial plan's close turn (§5) as the last record of a ledger that holds
-the initial plan alone — `contract`, `plan` and planned `turn` records, no
-other record — and prints `OK append-close plan=<id> turn=<key>`. The request
-is `{selection, dispatch_plan, deadline}` in the shapes of §5, on
-`native-subagent` with no `agent` or `agent_scope`; any other request is exit
-64 with nothing written. Run again on a ledger that already ends with the
-same close, it writes nothing and reports `OK append-close plan=<id>
-turn=<key> unchanged`; any other close already there is a refusal.
-
 `scripts/delegation_plan.js` reads only the data named above; `audit` also
 reads the run directory's `<plan>-task-sources.json` files, read-only, when
-present. `close-check`, `dispose` and `end-check` (below) also read the last
-close's report and tail path, the source table, `direct-actions.jsonl` and
-`close-dispositions.jsonl`. `plan-table`
-(`--file <run>/index.md`, with `--auto` for an `--auto` run) reads beyond that too: it draws the initial plan's
+present. `end-report`, `auto-budget` and `plan-change` (below) also read the
+source tables, the index prose's `auto:` and `continues:` lines and
+`plan-change.json` marks. `plan-table`
+(`--file <run>/index.md`, with `--auto` for a plan that rides `--auto`) reads beyond that too: it draws the initial plan's
 table from the ledger, the source table, the saved `next-steps.json` and the
 prose lines `taskflow-pj:` and `groups:`, and the other run directories beside
 the run (below); it needs no approval record, writes
@@ -798,16 +697,12 @@ prints one `VIOLATION auto-stop:
 <text>` line per turn whose `Agent` cell says `not found`, `cannot write
 deliverable` or `can delegate` and per declared-model `WARNING`, and exits 1 (table written and
 printed first; no such line, exit 0). It checks that the data names
-each turn once, not that the mode or the model was well chosen. It refuses a
-plan with no close turn, or one that is not the plan's last turn, and draws
-the close as the last row: `Step` `close: final report, each item done or
-open`, a `Group` after every group, and the `Project` of the plan's last
-planned turn. A route-parent turn's row has `— / —` for mode and role, `—` in
+each turn once, not that the mode or the model was well chosen. A route-parent turn's row has `— / —` for mode and role, `—` in
 the agent, effort, model and thinking cells, and `parent / —` under
 `Route / Deadline`. It refuses an item with no mode that lists a turn on a
 native route, and an item with a mode that only route-parent turns carry.
 
-Below the table `plan-table` prints `Source:`, `Same todolist:`, `Contingency:`,
+Below the table `plan-table` prints `Source:`, `Same todolist:`,
 `Agents:` and `Ignored metadata:`, and, when the source table records `from`
 (steps the orchestrator wrote as `steps.md`), a last `Steps:` block with every
 step in full. `Source:` then adds the document the steps were written from and
@@ -843,17 +738,18 @@ with no source table for its initial plan, or an index with a `delegation`
 record, is not compared. `--file` may be `index.md` or `ledger.jsonl`; the run
 directory is the file's directory. `validate`
 checks block structure, v2-only vocabulary, exact field sets (unlisted keys
-rejected), reference integrity, kind/lineage rules, budget ownership, approval
-bindings and the insertion-approval rules. It also checks the close turn and
-route-parent rules of §5: each plan ends with exactly one close, carrying the
-fields and `inputs` §5 gives it; a route-parent turn is a planned turn with
+rejected), reference integrity, kind/lineage rules, budget ownership and
+approval bindings. It also checks the route-parent rules of §5: a route-parent
+turn is a planned turn with
 null mode, effort, effort source, selection and deadline, and a turn on a
 native route has a mode; no delegation names a route-parent turn, its
 attempts carry no delegation and no reported status, and no inserted turn
-originates from it. `audit`
+originates from it. It reads a `kind: close` turn an earlier build wrote as a
+turn (§5), and the amendments and rebinds of such a ledger as §7 says. `audit`
 adds the delegation/attempt conversion rules of §6, the report-contradiction
 stop, stale-plan handling, budget non-double-count and the `step` checks (a
-planned turn against the source table and its `amendment_item`, a dynamic turn
+planned turn against the source table and, in a ledger an earlier build wrote,
+its `amendment_item`; a dynamic turn
 against its originating turn); `dispatch-check` runs the same `step` checks for the
 turn it is checking. `validate` and `audit` also check every `agent` record's
 values, and that each unsuperseded turn's approved agent has its record, is
@@ -883,22 +779,22 @@ also one that can start a subagent, whether or not the contract record has
 `default_agent`), and from the ledger alone an
 inserted turn that breaks the agent rule of §2.2. For fixed runtime or
 skill thinking, it requires a resolution ref both in the plan and the saved
-call; `audit` also checks the recorded actual arguments. It refuses a key an
-amendment has superseded or a turn sitting on a stale-plan or blocked
-attempt, refuses a turn whose own `step` fails the `step` checks above, and
+call; `audit` also checks the recorded actual arguments. It refuses a turn of
+a run directory that holds `plan-change.json`, a `kind: close` turn, a turn
+sitting on a stale-plan or blocked attempt (and, in a ledger an earlier build
+wrote, a key an amendment has superseded), refuses a turn whose own `step`
+fails the `step` checks above, and
 refuses a `decision-turn` whose `<key>-remaining.md` is not in the run
-directory. A Pi call's `contextMode` and `handoff` come together or not at all
+directory (in a ledger an earlier build wrote, a rebound one's is the file of
+the first turn of its `rebinds` chain). A Pi call's `contextMode` and `handoff` come together or not at all
 (otherwise a usage error); a `handoff` is refused on any turn but a
 `decision-rerun`, and when it is not the generator's sentence naming a regular
-file in the run directory (`SKILL.md`, Child records). It refuses a route-parent turn outright: nothing dispatches it. For
-a close it adds one `VIOLATION` per reason the close cannot run yet: a planned
-turn of its plan that no amendment superseded has no attempt, or its last
-attempt is `stale-plan` or `aborted`; or the ledger holds a `blocked` attempt,
-or a `needs-human` attempt of a turn other than a decision turn, or an attempt
-of a route-parent step that is not `ok`, because that run has stopped. A run that stopped without such a record (the recovery cap,
-an unsuccessful restart judge) is not seen. For a rebound `decision-turn` the file is the one of the first turn
-of its `rebinds` chain: a rebind is not a new insertion and keeps the work, so
-it has no remaining file of its own. It runs immediately before every
+file in the run directory (`SKILL.md`, Child records). It refuses a route-parent turn outright: nothing dispatches it.
+While the index holds no `delegation` record and `--file` is an `index.md`
+whose prose `continues:` names a run directory holding `plan-change.json`
+with `granted: false`, the plan's approval must be `user-plan`: any other
+kind, an approval not found, or no `--approvals`, is a `VIOLATION` and exit
+1. It runs immediately before every
 attempt's native call. It also compares the call's deadline with the turn's
 (`deadline` above): the first attempt must carry the approved one, a re-run at
 least the previous attempt's. A Claude Code call has no deadline field, so the
@@ -907,70 +803,70 @@ is the deadline, and a `--deadline` that disagrees with it is refused. `validate
 and `audit` check the field's presence and shape, and the first-attempt and
 re-run comparisons.
 
-`close-check --file <run>/index.md --line <the close's close: line>` checks
-the report of the last plan's close, whose last attempt must have ended `ok`
-(otherwise a refusal), against the `<plan>-task-sources.json` of every plan of
-the run: an item of the first plan is `<number>`, an item of an amended plan
-`<plan>.<number>`, and an item one of whose turns an amendment superseded is
-not an item to list. The
-report has exactly one `## Items` and one `## Open` heading outside code
-fences, `## Items` first. Under `## Items` each non-blank line is `- <item
-id>: <done|open|not-run>`; under `## Open` each is `- <id> [item
-<item id>|handed <turn key>|undecided] <the point>` with `<id>` `O1`, `O2`, …, or
-the one line `- none`. It passes only when every item to list is listed
-exactly once and no other item is, every `open` item has an `[item <item id>]`
-point, point ids are unique, each `[item <item id>]` names an item to list
-and each `[handed <key>]` a turn of the ledger, and the `close:` line
-reads `close: open=<the number of points>; tail=<written|none>` with
-`tail=written` exactly when the tail file exists. Pass the line as the gist
-gave it, `--line ""` when it gave none. It prints `OK close-check turn=<key>
-attempt=<n> items=<n> open=<n> tail=<…>`, or one `VIOLATION close <key>
-attempt <n>: …` line per failure and exit 1: re-run the close once; a second
-`ok` attempt that fails too stops the run `needs-human`. It does not judge
-whether an item marked `done` is done or whether a point was left out.
+`end-report --file <run>/index.md` reports the run's state from its ledger
+(`SKILL.md` Execution 9). A step is a planned turn no amendment superseded;
+its records are the `turn` and human `decision` records whose key is the
+step's own, or the step's with trailing letters, and a `kind: close` turn is
+none. A step is done when its last record in ledger order is a human
+`decision`, or a turn whose last attempt's `effective_status` is `ok`; a turn
+with no attempt is not done. It prints, for each item of each plan's source
+table (an item one of whose turns an amendment superseded left out), one row
+per turn the item lists — `Item`, `Step` (the item's first line), `Turn`,
+`Record` (the step's last record), `Status` (that turn's last effective
+status, `human decision`, `no attempt` or `not in the ledger`) and
+`Deliverable` (that attempt's file, or the decision record's) — and an
+interactive item as one `not run` row; then `OK end-report
+state=<ended|stopped> items=<n> done=<m>`, `items` counting the items that
+list a turn and `done` those whose turns are all done. `ended` means every
+step is done and the run directory holds no `plan-change.json`; otherwise
+`stopped`, and both are exit 0. A ledger with no plan, or a source table that
+is missing, unreadable or has an item without text or turns, is exit 1; a
+`--file` that is not the run's `index.md` is exit 64. It does not judge
+whether an `ok` turn did what its item asked.
 
-`dispose --file <run>/index.md --open <id> --by parent|user --ref <ref>`
-appends one `disposition` line (§5) to `close-dispositions.jsonl` for an open
-point of the last plan's close. It refuses (exit 1, nothing written) a close
-that has not ended `ok`, a report that fails `close-check`'s report rules, a
-point the report does not have, a reference that does not hold — `--by
-parent` names a line of the run directory's `direct-actions.jsonl` that is a
-well-formed `direct-action` line, `--by user` a human `decision` record of the
-run, whichever turn it answers — and a second, different disposition of the same
-point. The same disposition again writes nothing and reports `unchanged`.
+`auto-budget --file <run>/index.md` prints `OK auto-budget limit=<N>
+used=<u>`: when the index prose's `continues:` names a run directory holding
+`plan-change.json`, that mark's `limit`, and its `used` plus one when it was
+`granted`; otherwise the run's own `auto:` line gives the limit (no line or
+`none` is 0, `--auto` is 2, `--auto=<n>` is n) and `used` is 0. Two `auto:`
+lines, an `auto:` value of another form, or a mark that is not a
+`plan-change` record is exit 1.
 
-`end-check --file <run>/index.md` passes (`OK end-check close=<key> open=<n>
-disposed=<n>`) only when the last plan's close has ended `ok`, its report
-passes `close-check`'s report rules, and each of its open points has exactly
-one disposition whose reference holds as `dispose` checks it; a report whose
-`## Open` is `- none` passes with no disposition. Dispositions of an earlier
-close do not count. After an amendment whose close has not run yet, it does
-not pass. Its exit 1 prints one `VIOLATION` line per reason: the run has not
-ended, and the parent reports no end until it passes. It does not check that
-a disposition resolved its point, or that the parent ran it at all.
+`plan-change --file <run>/index.md --cause <key>` marks that the run's plan
+changes at the ledger's last record. `<key>` is a human `decision` record
+(`human-decision`), a `decision-turn` whose last attempt ended `ok`
+(`llm-decision`), or a turn whose last attempt is `stale-plan` (`stale-plan`),
+and the ledger's last `turn`, `delegation`, `attempt` or `decision` record is
+that decision record or that turn's last attempt. It writes
+`<key>-remaining.md`, with what `remaining-steps` would write for the plan,
+and `plan-change.json` (§5), whose `granted` is true when the cause is not
+`stale-plan` and the count `auto-budget` reads has room; and prints `OK
+plan-change cause=<key> auto=<yes|no> limit=<N> used=<u> remaining=<path>`.
+The same call again finds the same bytes, writes nothing and adds
+` unchanged`. It refuses (exit 1, nothing written) a key of another kind,
+work recorded after the key, a mark of another plan change, an `auto:` line
+`auto-budget` refuses, and a plan with no step left; a key that is not a turn
+key is exit 64. It does not judge whether the answer changes the remaining
+steps, and it cannot tell that the `auto:` line copies the invocation.
 
-Exit codes of `amend-todolist`, `append-close`, `close-check`, `dispose`, `end-check`, `remaining-steps`, `plan-table`, `dispatch-check`,
+Exit codes of `remaining-steps`, `plan-table`, `dispatch-check`, `end-report`, `auto-budget`, `plan-change`,
 `task_sources.js` and `assemble_turn.js`: `64` means nothing was published — the command line, or a
 file the caller wrote for this call (request, input, call, and for
 `task_sources.js` a missing `steps.md` or one failing its `steps.md` checks), is missing,
 unreadable, not JSON or has wrong fields — and the caller may correct that
 file and run again; `1` means the helper read run state (ledger, evidence,
-source table, source document, tail) or the approved text it was given and
+source table, source document, a mark) or the approved text it was given and
 refused (`assemble_turn.js` refuses a bare project tag in a task), or a
 publish failed, and the run stops (a `dispatch-check` exit 1 whose every
 `VIOLATION` line is a `VIOLATION same-todolist:` line stops as `needs-human`,
 naming that run; any other exit 1 of `dispatch-check`, one with another
 `VIOLATION` line included, is `blocked`); `70` is a defect and the run stops.
-Three exit 1s do not stop the run by themselves, as their paragraphs say: a
-`close-check` exit 1 with `VIOLATION` lines (re-run the close once), a
-`dispose` refusal (nothing was written; the reference or the point was
-wrong), and an `end-check` exit 1 with `VIOLATION` lines (the run has not
-ended). A `close-check` or `end-check` exit 1 without a `VIOLATION` line is a
-refusal and stops the run `blocked`.
-`task_sources.js`, `remaining-steps` and `plan-table` never overwrite a file they
+`end-report` exits 0 in both states; its exit 1 means the run cannot be read
+as ended.
+`task_sources.js`, `remaining-steps`, `plan-change` and `plan-table` never overwrite a file they
 wrote: run again with unchanged state they find the same bytes and report OK;
 any other existing file is a refusal. Existing content of a ledger, source
-table, evidence file, tail or source document is never changed by hand; the
+table, evidence file, mark or source document is never changed by hand; the
 parent only appends the records this contract asks for.
 
 It proves the integrity of the data it is given. It does not prove: that a

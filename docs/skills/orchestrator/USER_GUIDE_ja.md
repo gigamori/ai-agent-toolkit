@@ -11,8 +11,8 @@
 - ステップは `(agent: NAME)` で、そのターンを走らせる agent を名指しできる。plan を示す前に、スキルがその agent の存在を確かめてツールを記録し、plan の表がそれを示す。見つからない agent や、deliverable を書くツールを持たない agent は承認できない（「ステップの agent を選ぶ」を参照）。
 - ステップは orchestrator が決める。ドキュメントの番号付きリストがそのままステップならそのまま plan になり、そうでなければ orchestrator が run ディレクトリに `steps.md` として自分でステップを書き、plan の表がそれを全文で示す（「orchestrator がステップを書くとき」）。どちらでも、範囲を絞らない限り、最初の plan にはあなたのリストが求める作業がすべて入る。別のステップや後の run の結果を待つ作業も plan に残り、何を待つかが示され、今すぐ走れる作業の後に置かれる。
 - 互いに独立したターンは **並列グループ** として plan に示される。条件は、互いの結果を必要とせず、相手が使うファイルや共有状態に触れず、グループ内で検証・git・インストールを走らせる `execute` ターンが 1 つまで（他の `execute` は plan が名指ししたファイルの編集だけ）であること。グループは、別々の subagent 呼び出しを同時に走らせるハーネス（Claude Code のバックグラウンドターン、Pi の別々の subagent 呼び出し — Pi Studio ホストで 2026-11-28 に計測）では同時に、それ以外では順番に実行される。判断がつかなければ順番のまま。
-- `--auto` なしでは、最初の plan は、run の台帳から helper が描いた 1 つの **plan の表**として、そのまま貼って提示される（「plan の表」を参照）。
-- どの plan も最後のターンは、helper が足す **close** である。run は、close が項目ごとに済んだかを報告し、close が未了として残した点すべてをセッションが処置した後にだけ終わる（「run の終わり方」を参照）。その後、自律 mode の作業を頼むと、新しい表と承認を伴う新しい run が始まる。それ以外の作業は、スキルが無いときと同じようにセッションが行う（「run の終了後 — 後続 run」を参照）。
+- `--auto` なしでは、どの plan も、run の台帳から helper が描いた 1 つの **plan の表**として、そのまま貼って提示され、あなたの承認を待つ（「plan の表」を参照）。
+- plan に足されるターンは無い（終了用のターンも、終了時の検査も無い）。plan の最後のターンが分類され、止まり・待ち・plan の作り直しが開いていなければ、run は `end-report` の表を貼って終わる（「run の終わり方」を参照）。その後、自律 mode の作業を頼むと、新しい表と承認を伴う新しい run が始まる。それ以外の作業は、スキルが無いときと同じようにセッションが行う（「run の終了後 — 後続 run」を参照）。
 
 構造化されていないタスクをゼロから分解することは**しない** — todolist は入力に既に存在している必要があり、`steps.md` は入力が述べる作業を組み直すだけで、作業を足さない。リスト行がまったく無い指示（たとえば短い依頼）は、orchestrator がそこから `steps.md` を書かない限り、書かれたままで 1 ステップになり、ターンは通常の規則でそこから分割される。箇条書きの行があって番号付きの行が無い文面は、そのままではステップにならない。ステップに番号を振るか、orchestrator にそこから `steps.md` を書かせること。唯一の例外は後続 run で、作業を頼まれ、渡された入力のどれにもステップ一覧が無いとき、有効な workflow spec から todolist を起こすことがある。
 
@@ -43,11 +43,11 @@ path/to/plan.md に orchestrator を使って
 | フラグ | 効果 |
 |---|---|
 | _(なし)_ | turn plan を提示し、実行前に承認を待つ。 |
-| `--auto` | 承認ゲートを飛ばし、plan が確定済みの内容について全ターンを承認なしで実行する。実行時に新たに導出した model・thinking の解決（自然言語・略称・別名・接頭辞・系列）は利用者の明示承認が必要 — headless では開始前に停止して解決内容を見せる。orchestrator が自分で書いたステップ（`steps.md`）も `--auto` には乗らない。`<ws>/tmp/runs/` に同じ todolist の承認済みの run があれば、終わっていても、最初のターンの前に `needs-human` で止まる（対話で実行するか、別の workspace から実行する）。後続 run は `--auto` を引き継がない。 |
+| `--auto[=N]` | 承認ゲートを飛ばし、plan が確定済みの内容について全ターンを承認なしで実行する。実行時に新たに導出した model・thinking の解決（自然言語・略称・別名・接頭辞・系列）は利用者の明示承認が必要 — headless では開始前に停止して解決内容を見せる。orchestrator が自分で書いたステップ（`steps.md`）も `--auto` には乗らない。`<ws>/tmp/runs/` に同じ todolist の承認済みの run があれば、終わっていても、最初のターンの前に `needs-human` で止まる（対話で実行するか、別の workspace から実行する）。後続 run は `--auto` を引き継がない。`N` は承認を待たずに進める plan の数: 最初の plan と、回答が残りのステップを変えたために作り直された plan を最大 N 回まで（`--auto` だけなら N = 2、`--auto=0` は最初の plan だけ、`--auto` が無ければすべての plan が待つ）。上の制限（完全一致でない model・thinking の解決、`plan-table --auto` の停止、`steps.md`）は作り直した plan にも同じく当たる。model 解決が変わって作り直された plan は常に承認を待つ。orchestrator は `--auto` の語を run index の `auto:` 行に写し、数えるのはコード（`auto-budget`、`plan-change`）。数を使い切った後に承認しても、数は戻らない。 |
 | `--roles` / `--roles=always` | 各ターンに適合する role を推論して付与する。デフォルト: role は推論しないが、todolist に明示された role は honor する。 |
 | `--workflow=<name>` | workflow spec（`workflows/<name>.md`）をタスク種別のガイダンスとして読み込む。todolist 内で spec 名を宣言しても同様に honor される。デフォルト: spec なし — todolist の指定どおりに実行。後続 run は、どの入力にもステップ一覧が無いとき、この spec の推奨列から todolist を起こすこともある。 |
 | `--model=<ultra>,<pro>,<basic>` | 起動プロンプトに自由文で書ける model 要求の、短い書き方。3 つの値なら位置で（`ultra`、`pro`、`basic`）、1 つなら run 全体に当てる。「`--model` で model を指定する」を参照。デフォルト: 指定なし。 |
-| `--decider=llm` | `needs-decision` の分岐を挿入されたターンに裁定させる。デフォルトは `human` — run はステップ境界で止まり、質問を提示する。ただしモデルが書いた指示どうしの分岐は、どちらの値でも挿入されたターンが裁定する。後述の decision ループを参照。 |
+| `--decider=human\|llm` | `needs-decision` の分岐に誰が答えるかだけを決める（分岐の元の指示を誰が書いたかには依らない）。デフォルトは `human` — すべての分岐を提示し、run はステップ境界で止まって回答を待つ。`llm` は挿入された `review-dev` ターンが答える。回答は答えるだけで、ステップは書かない。後述の decision ループを参照。 |
 
 `--agent` フラグは無い: agent はステップごとに `(agent: NAME)` で、または起動プロンプトの自分の言葉で指定する（「ステップの agent を選ぶ」を参照）。
 
@@ -57,7 +57,7 @@ path/to/plan.md に orchestrator を使って
 
 ## Mode
 
-**Autonomous**（subagent ターンとして実行）: `survey`, `plan`, `execute`, `debug`, `review-process`, `review-dev`, `review-doc`、および明示指定のみの `auto-plan`, `auto-survey`, `auto-execute`。エイリアス: `verify` → `debug`, `implement` → `execute`。
+**Autonomous**（subagent ターンとして実行）: `survey`, `plan`, `execute`, `debug`, `review-process`, `review-dev`, `review-doc`、および明示指定のみの `auto-plan`, `auto-survey`, `auto-execute`。エイリアス: `implement` → `execute`。
 
 **Interactive**（実行しない — ネイティブ実行の提案として提示）: `ask`, `discuss`, `brainstorm`, `organize`, `explain`。これらは autonomous subagent には提供できない、人間とのライブなやり取りを必要とする。
 
@@ -112,9 +112,9 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 
 ### plan の表
 
-`--auto` なしでは、run の最初の plan（後続 run のものも含む）は、orchestrator 自身では書かない 1 つの表として示される。まず run の台帳と証跡ファイル（承認記録はまだ無い）を書き、次に `plan-table`（`scripts/delegation_plan.js`）を走らせる。この helper がそれらから表を描き、run ディレクトリに `<plan id>-table.md` として保存して出力する。orchestrator はその出力を書き換えずに貼る — 要約しない、並べ替えない、セルの文言を変えない。
+`--auto` なしでは、run の plan（後続 run のもの、作り直した plan も含む）は、orchestrator 自身では書かない 1 つの表として示される。まず run の台帳と証跡ファイル（承認記録はまだ無い）を書き、次に `plan-table`（`scripts/delegation_plan.js`）を走らせる。この helper がそれらから表を描き、run ディレクトリに `<plan id>-table.md` として保存して出力する。orchestrator はその出力を書き換えずに貼る — 要約しない、並べ替えない、セルの文言を変えない。
 
-1 行が 1 ターンで、分割されたステップは番号を繰り返す。interactive 項目は、ターン欄が `—`、mode 欄が `<mode> / not run` の行になる。自律 mode の作業でないステップは、文脈がそう求めるときにセッション自身が行うこともある（**親の step**）。その行は mode と role が `— / —`、`Route / Deadline` が `parent / —` で、plan の承認がそれも覆う。最後の行は必ず **close**（「run の終わり方」を参照）。列は次のとおり:
+1 行が 1 ターンで、分割されたステップは番号を繰り返す。interactive 項目は、ターン欄が `—`、mode 欄が `<mode> / not run` の行になる。自律 mode の作業でないステップは、文脈がそう求めるときにセッション自身が行うこともある（**親の step**）。その行は mode と role が `— / —`、`Route / Deadline` が `parent / —` で、plan の承認がそれも覆う。列は次のとおり:
 
 | 列 | 内容 |
 |---|---|
@@ -129,11 +129,11 @@ harness default や effort 間 fallback は無く、壊れた profile を上位�
 | `Project` | ターンの project とその出所（無いときは `none (default)`）。 |
 | `Group` | 並列グループの順位。グループが記録されていなければ、ターンを 1 つずつ順に。 |
 
-表の下に helper が `Source:`（todolist の出所。セッションのタスクなら紐づけの時刻と過去の run。orchestrator が書いたステップなら、その `steps.md` と、書き起こした元のドキュメントとその番号行の数）、`Same todolist:`（`<ws>/tmp/runs/` にある他の run ディレクトリのうち、承認済みの plan が同じ todolist の文面（`steps.md` なら、書き起こした元のドキュメントの文面）を持つもの。無ければ `none`。それらが出た表を承認することが、それらを承知のうえで進める確認になる）、`Contingency:`（run が挿入できる追加ターンとその上限）、`Agents:`（名指しされた各 agent の定義・ツール・警告。どのターンも名指ししなければ `none`）、`Ignored metadata:`（前の run の deliverable にあって要求としては取らなかった記述。`steps.md` なら、どのステップにも持ち越されなかった元のドキュメントの記述）、そして `steps.md` のときだけ `Steps:`（表の行は各ステップの最初の 1 行しか示さないので、全ステップを全文で）を書く。その下に orchestrator 自身の行として `Failure & decision policy:`、`Constraints:`、`Warnings:`、承認のしかたが続く。`Warnings:` は、後で走るステップの結果を述べる、または記録するステップも名指しする。そのステップの文面と番号は変えないが、plan はそれを `Group` 列で後ろに置くことがあり、表がそれを示す。`Warnings:` に、ステップが求めることの一部をやらない、とは書かない。権限・入力・前提が無くて plan がその部分を満たせないときは、その部分に独立したステップを置くか、表を示す前にその 1 点を orchestrator があなたに尋ねる。
+表の下に helper が `Source:`（todolist の出所。セッションのタスクなら紐づけの時刻と過去の run。orchestrator が書いたステップなら、その `steps.md` と、書き起こした元のドキュメントとその番号行の数）、`Same todolist:`（`<ws>/tmp/runs/` にある他の run ディレクトリのうち、承認済みの plan が同じ todolist の文面（`steps.md` なら、書き起こした元のドキュメントの文面）を持つもの。無ければ `none`。それらが出た表を承認することが、それらを承知のうえで進める確認になる）、`Agents:`（名指しされた各 agent の定義・ツール・警告。どのターンも名指ししなければ `none`）、`Ignored metadata:`（前の run の deliverable にあって要求としては取らなかった記述。`steps.md` なら、どのステップにも持ち越されなかった元のドキュメントの記述）、そして `steps.md` のときだけ `Steps:`（表の行は各ステップの最初の 1 行しか示さないので、全ステップを全文で）を書く。その下に orchestrator 自身の行として `Failure & decision policy:`、`Constraints:`、`Warnings:`、承認のしかたが続く。`Warnings:` は、後で走るステップの結果を述べる、または記録するステップも名指しする。そのステップの文面と番号は変えないが、plan はそれを `Group` 列で後ろに置くことがあり、表がそれを示す。`Warnings:` に、ステップが求めることの一部をやらない、とは書かない。権限・入力・前提が無くて plan がその部分を満たせないときは、その部分に独立したステップを置くか、表を示す前にその 1 点を orchestrator があなたに尋ねる。
 
 `Same todolist:` は todolist の文面の完全一致で比べるので、同じ作業を別の言葉で書いたものや、同じ Next Steps をタスクファイルの名指しとセッションのタスクの 2 通りで入力したもの、別の workspace の run は出ず、出た run がまだ走っているかも示さない。表を描いた後に同じ todolist の別の run が承認されたとき（並行するセッション）は、run は最初のターンの前に `needs-human` で止まり、その run を名指しする。同じ文書でもう一度起動すると、その run が表に出る。
 
-表はあなたが読むための写しである。digest は持たず、あなたの承認を plan に結び付けるものでもない。承認前に変更を求めると、変更後の plan は新しい run ディレクトリに書かれて新しい表が示される。見せた表を編集することはしない。同じ発言が承認も兼ねるとき（「2 と 3 を並列に、あとは承認」）、ステップとその文面があなたの見たものと同じで、違いが求めた変更とその帰結（ターン番号、グループ、ターンごとの制約）だけなら、新しい表を何が変わったかの 1 文とともに示し、同じ返答の中で run を始める。それ以外の違い — 新しい警告、`Same todolist:` 行の新しい run、完全一致でないモデルや thinking の選択、求めていない行やセル — があれば、それを示してあなたを待つ。ステップそのものの変更（まとめる、分ける、言い換える、外す、並べ替える）は、新しい run ディレクトリの `steps.md` に書かれ、`Steps:` が全文で示し、同じ発言が承認も兼ねていても、必ずあなたの次の発言を待つ（往復が 1 回増える）。`plan-table` が入力を拒否したとき（記録の欄の欠落、どのターンにも当たらない項目、project 行や group 行に 1 回も現れないターンや 2 回以上現れるターン、使える記録を持たない名指し済みの agent）は、run は承認前に `blocked` で止まる — orchestrator が代わりに表を手で書くことはしない。`--auto` では plan を提示しない。amendment や stale plan の承認待ちは、表ではなくターンごとの一覧のまま。表を貼るのはプロンプト層の規則である: helper は自分の出力を欠落なく保つが、要約してしまうことは防げず、表の下に親が書く行も落とされうる。
+表はあなたが読むための写しである。digest は持たず、あなたの承認を plan に結び付けるものでもない。承認前に変更を求めると、変更後の plan は新しい run ディレクトリに書かれて新しい表が示される。見せた表を編集することはしない。同じ発言が承認も兼ねるとき（「2 と 3 を並列に、あとは承認」）、ステップとその文面があなたの見たものと同じで、違いが求めた変更とその帰結（ターン番号、グループ、ターンごとの制約）だけなら、新しい表を何が変わったかの 1 文とともに示し、同じ返答の中で run を始める。それ以外の違い — 新しい警告、`Same todolist:` 行の新しい run、完全一致でないモデルや thinking の選択、求めていない行やセル — があれば、それを示してあなたを待つ。ステップそのものの変更（まとめる、分ける、言い換える、外す、並べ替える）は、新しい run ディレクトリの `steps.md` に書かれ、`Steps:` が全文で示し、同じ発言が承認も兼ねていても、必ずあなたの次の発言を待つ（往復が 1 回増える）。`plan-table` が入力を拒否したとき（記録の欄の欠落、どのターンにも当たらない項目、project 行や group 行に 1 回も現れないターンや 2 回以上現れるターン、使える記録を持たない名指し済みの agent）は、run は承認前に `blocked` で止まる — orchestrator が代わりに表を手で書くことはしない。`--auto` で進める plan は提示しない。表を貼るのはプロンプト層の規則である: helper は自分の出力を欠落なく保つが、要約してしまうことは防げず、表の下に親が書く行も落とされうる。
 
 ### orchestrator がステップを書くとき
 
@@ -200,11 +200,11 @@ model 要求は、`--model` の値でも自由文でも、末尾に thinking を
 - **表が示すもの。** `Agent` 列は agent とその scope を示す。`Agents:` 行は agent ごとに、定義の出所とファイル、`tools`、`disallowedTools`、宣言された `model:` と、警告（ツール不明、書込ツールも shell も無い、宣言 model がそのターンの解決済み model ではない）を示す。Claude Code で分かるのはツールだけ。
 - **承認を止めるもの。** 見つからない agent、分かっているツールに書込ツールも shell も無い agent（ターンの deliverable を書けない）、そして Claude Code では、記録が `Agent` を外していると示さない agent（subagent を起動できる。組み込みの `general-purpose` がそれに当たる）。plan は理由とともに示され、承認は求めない。別の agent か既定にするかを答えると、変更後の plan が新しい run ディレクトリに書かれて再び示される。`dispatch-check` もそれらのターンを拒否する。ツールが不明な agent、または宣言 model が解決済み model と違う agent は、あなたが量る警告であり、承認は止めない。
 - **model は plan のもののまま。** 呼出しは plan が承認した model を運ぶ。どちらの harness も、agent 自身の `model:` でそれを置き換えることはしない。宣言 model を示すのは食い違いが見えるようにするためで、適用するためではない。
-- **`--auto` では。** 表を示さないので、スキル自身が `plan-table --auto` を走らせる。agent が見つからない、deliverable を書けない、Claude Code で subagent を起動できる、またはターンの model と違う model を宣言しているとき、helper は exit 1 を返し、run は委譲の前に `needs-human` で止まる。
+- **`--auto` では。** 表を示さないので、スキル自身が `plan-table --auto` を走らせる（作り直した plan が `--auto` で進むときも同じ）。agent が見つからない、deliverable を書けない、Claude Code で subagent を起動できる、またはターンの model と違う model を宣言しているとき、helper は exit 1 を返し、run は委譲の前に `needs-human` で止まる。
 - **挿入されるターン。** リカバリの `debug` ターンと decision ターンは、直前のターンがどの agent で動いていたかに関わらず run の既定 agent で動く。再 execute ターンと decision の再実行は、やり直すターンの agent と scope を引き継ぐ。restart judge は専用のテンプレートのままで、run の既定 agent で動く。judge の agent を検査するコードは無い。
 - **Claude Code: 既定の agent。** スキルは `subagents/orchestrator-turn.md` を同梱する。これは subagent が得るツールのうち `Agent` だけを除いてすべて継承するので、ターンは `Agent` ツールで subagent を起動できない。run はこれを契約 record の `default_agent` に記録する。agent 一覧に載るのは、あなたが user の agents ディレクトリへリンクし、新しい Claude Code プロセスを起動した後だけである（定義は動いているプロセスには再読込されない）: `ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-turn.md" "$HOME/.claude/agents/orchestrator-turn.md"`。無ければ plan は承認できず、スキルはそう伝える。Claude Code で別の agent を名指しするステップには、`Agent` を外した定義（`disallowedTools: Agent`、または `Agent` を含まない `tools:` リスト）が要る。組み込みの `general-purpose` はそこでは名指しできない。
 - **Claude Code: 塞がれていないもの。** Skill ツールはターンに意図して残してあるので、ターンは frontmatter が `context: fork` のスキルを呼べる。それが起動する subagent は、スキルが agent を指定しない限り `general-purpose` で、`Agent` を持つ。これは受け入れたリスクで、実測はしていない。ターンがシェルから動かす `claude -p`、`SendMessage`、agent を起動する MCP ツールも同様に対象外。agent 一覧が既定 agent の `disallowedTools` を除外として示すかは実測していない: 示さなければ既定 agent は拒否され、run は始まらない。
-- **制限付き metadata。** `(agent: …)` は `(model: …)`、`(thinking: …)`、`(pj: …)` と同じ扱い: モデルが書いた decision の tail が持てるのは変更なしで写した項目だけで、後続 run の入力とする前の run の deliverable にあっても無視され、`Ignored metadata:` に出る。
+- **制限付き metadata。** `(agent: …)` は `(model: …)`、`(thinking: …)`、`(pj: …)` と同じ扱い: 後続 run の入力とする前の run の deliverable にあっても要求としては取られず無視され、`Ignored metadata:` に出る。
 
 これが扱わないことと、Claude Code 側の、未解決の課題ではなく許容している 2 つの限界:
 
@@ -227,7 +227,7 @@ taskflow plugin を使っている場合、各ターンに taskflow プロジェ
 3. セッションの project: スキルを起動したターンの `[Progress Session]` ヘッダにある `current_project=`。それより前のターンのヘッダは数えない。
 4. どれにも当てはまらなければ project なし。
 
-run が挿入するターン（debug・re-execute・decision）は、起点ターンの project を引き継ぐ。各ターンの project は plan を作るときに確定する。plan の表の `Project` 列がターンごとに project とその出所（`invocation`・`step`・`session`・`default`）を示し、run index には JSONL block の上に `taskflow-pj:` で始まる散文行が入る。この行は、初回の plan では plan を書くときに、amendment では承認されたときに書かれる。run の途中でセッションの project が変わっても plan は変わらない。run はその変化を index と run の終了の報告に記す。ターンの project を変えたいときは plan の変更（amendment）を依頼する。
+run が挿入するターン（debug・re-execute・decision）は、起点ターンの project を引き継ぐ。各ターンの project は plan を作るときに確定する。plan の表の `Project` 列がターンごとに project とその出所（`invocation`・`step`・`session`・`default`）を示し、run index には JSONL block の上に `taskflow-pj:` で始まる散文行が入る。この行は plan を書くときに書かれる。run の途中でセッションの project が変わっても plan は変わらない。run はその変化を index と run の終了の報告に記す。ターンの project を変えたいときは、新しい作業として後続 run を頼む。
 
 project は名前だけで指定する。使える文字は文字・数字・`_`・`-` で、taskflow の `pj:` と同じ。パスや別の workspace の project は受け付けない。project は、セッションを起動したディレクトリから求めた taskflow の root（そのディレクトリ自身か祖先のうち、`_projects/_state` を持つ最も近いもの）の下にある必要がある。
 
@@ -282,7 +282,7 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 ## Decision ループ
 
-ステップに `auto-plan`・`auto-survey`・`auto-execute` を明示すると、そのモードが許す範囲の判断を子に委任する。計画承認は Task 行に書いた作業（先行設計に沿った実装を含む）だけを対象とし、モデルが追加した作業や範囲外の変更は承認しない。`--decider` は子が実際に返した分岐だけに効く。停止時はステップと理由を本文に示し、子が理由を返さなければ未報告と明記する。延期を明示した裁定と有効な差し替え計画があれば、旧ステップを再実行せず差し替える。
+ステップに `auto-plan`・`auto-survey`・`auto-execute` を明示すると、そのモードが許す範囲の判断を子に委任する。計画承認は Task 行に書いた作業（先行設計に沿った実装を含む）だけを対象とし、モデルが追加した作業や範囲外の変更は承認しない。`--decider` は子が実際に返した分岐だけに効く。停止時はステップと理由を本文に示し、子が理由を返さなければ未報告と明記する。裁定が残りのステップを変えるなら、plan は作り直される（下の「plan の作り直し」を参照）。
 
 ターンは失敗ではなく**分岐**で止まることもある — 自分では解決してはいけない曖昧さ、優劣の付かない2つのアーキテクチャ、推奨を1つに絞れないレビュー所見。その受け皿が無ければ、そうしたターンの出口は `needs-human` しかなく、run 全体が終わる。
 
@@ -299,24 +299,28 @@ project の rules は、block を通じて各ターンの作業（deliverable �
 
 その先は `--decider` によって変わる:
 
-- **`llm`** — 裁定用に `review-dev` ターンを1つ挿入する。フォークを申告したターンの deliverable（それが挿入された debug ターンならその deliverable）、plan があればそれ、**入力ドキュメント**（分岐を「何に向けて」決めるかは run の目的であり、それは入力ドキュメントにしか無い）、そして orchestrator が挿入の直前に書く**残りステップのファイル**（現在の plan のうち未実行のステップ。`<run dir>/<裁定ターンの key>-remaining.md`。まだ実行していないターンが残るステップは書かれたとおりに載せ、一部のターンが実行済みなら、その deliverable を実行済みとして示す 1 行を続ける）を受け取り、ちょうど1つの選択肢を理由付きで記録する。request に列挙されていない選択肢を採ってもよい（その旨を明記する）。採った選択肢が残りのステップを変える場合（Impact フィールドに改訂後の列がある列挙内の選択肢、または改訂が要る列挙外の選択肢）は、改訂後の完全な残りのステップ列を、deliverable と並ぶ **tail ファイル**（`05a-review-dev-tail.md`）に、番号付きリストだけで書く。返答は、status 行の直前に orchestrator が読む次の1行で終える: `adjudication: work-state=<complete|stopped>; option=<listed|unlisted>; tail=<written|none>`。orchestrator はターンの deliverable を読まないので、この行と tail ファイルが裁定を orchestrator に運ぶ。ただし不可逆・外向きの作用を伴う決定、run の目的自体を変える決定は**裁定してはならない** — それらは `needs-human` として利用者に戻る。
-- **`human`（デフォルト）** — orchestrator はまず run index で、Question が名指した各側の出所を確かめる。すべてがこの run の中でモデルが書いた指示（他のターンの deliverable、または分割 step の `Part:` 行）なら、その矛盾をあなたは知りようがないので、`llm` と同じく `review-dev` ターンを挿入して裁定させる（後述の decision 上限にも数える）。それ以外はターンを挿入しない。run はステップ境界で止まり、質問と deliverable のパスを提示する。あなたの回答が decision record に書かれ、run が続く。挿入されたターンが裁定してはならないと判断した場合（片側が人の書いたものに依る、または上記の条件に当たる）も、同じように提示される。非対話実行（`claude -p` など）では提示された分岐に回答する主体が居ないので run はそのまま終わる — request はディスク上に残るので、それを読んで再開できる。
+- **`llm`** — 裁定用に `review-dev` ターンを1つ挿入する。フォークを申告したターンの deliverable（それが挿入された debug ターンならその deliverable）、plan があればそれ、**入力ドキュメント**（分岐を「何に向けて」決めるかは run の目的であり、それは入力ドキュメントにしか無い）、そして挿入の直前に helper（`remaining-steps`）が書く**残りステップのファイル**（現在の plan のうち未実行のステップ。`<run dir>/<裁定ターンの key>-remaining.md`。まだ実行していないターンが残るステップは書かれたとおりに載せ、一部のターンが実行済みなら、その deliverable を実行済みとして示す 1 行を続ける）を受け取り、ちょうど1つの選択肢を理由付きで記録する。request に列挙されていない選択肢を採ってもよい（その旨を明記する）。回答は答えるだけで、ステップは書かない。返答は、status 行の直前に orchestrator が読む次の1行で終える: `adjudication: work-state=<complete|stopped>; option=<listed|unlisted>; plan=<unchanged|changed>`。`plan=` はその回答が残りのステップを変えるかどうか。orchestrator はターンの deliverable を原則読まないので、この行が裁定を orchestrator に運ぶ（`plan=changed` のときだけ、deliverable は plan の作り直しの入力として全文読まれる）。ただし不可逆・外向きの作用を伴う決定、run の目的自体を変える決定は**裁定してはならない** — それらは `needs-human` として利用者に戻る。
+- **`human`（デフォルト）** — 分岐の各側を誰が書いたかによらず、ターンは挿入しない。モデルが書いた指示どうしの分岐を挿入ターンに回す例外はもう無い。run はステップ境界で止まり、質問と deliverable のパスを提示する。あなたの回答が decision record に書かれ、run が続く。待ちの間に、回答でも作業の依頼でもない入力（質問や不満）が来たときは、orchestrator がそれに返事をして待ちを開いたままにする。選択肢のどれか 1 つ（列挙されたもの、またはあなたが述べたもの）を選んだと読めない返事は回答ではない: 選択肢をもう一度示し、待ちは開いたまま。非対話実行（`claude -p` など）では提示された分岐に回答する主体が居ないので run はそのまま終わる — request はディスク上に残るので、それを読んで再開できる。
 
-続行は2形態のいずれかで、`Work state` フィールドから読み取る（推測しない）: **`complete`** かつ列挙内の選択肢 → deliverable は有効なまま、decision evidence を後続ターンの inputs に追加する。**`stopped`** または列挙外の選択肢の採用 → フォークを申告したターンを再実行する。親は、decision turn が裁定したならそのターン、あなたが裁定したなら human decision record であり、いずれも raising turn の model routing を保持する。再実行には、フォークを申告した試行自身の記録からスクリプトが書く小さなファイルも渡る。中身はその最後の応答（一字一句そのまま）と、申告した Decision request（`<deliverable 名>-last-reply.md`）。Pi では呼び出しの `handoff` で、Claude Code ではプロンプトの段落として子に届く。orchestrator 自身はこのファイルを読まない。セッションがメモリ上にしかなかった Pi の子は記録を残さないので、その再実行にはファイルが渡らない。
+回答が残りのステップを変えないとき、続行は2形態のいずれかで、`Work state` フィールドから読み取る（推測しない）: **`complete`** かつ列挙内の選択肢 → deliverable は有効なまま、decision evidence を後続ターンの inputs に追加する。**`stopped`** または列挙外の選択肢の採用 → フォークを申告したターンを再実行する。親は、decision turn が裁定したならそのターン、あなたが裁定したなら human decision record であり、いずれも raising turn の model routing を保持する。再実行には、フォークを申告した試行自身の記録からスクリプトが書く小さなファイルも渡る。中身はその最後の応答（一字一句そのまま）と、申告した Decision request（`<deliverable 名>-last-reply.md`）。Pi では呼び出しの `handoff` で、Claude Code ではプロンプトの段落として子に届く。orchestrator 自身はこのファイルを読まない。セッションがメモリ上にしかなかった Pi の子は記録を残さないので、その再実行にはファイルが渡らない。
 
-挿入されたターンが裁定した場合、orchestrator は Work state と選択肢が列挙内かどうかを、そのターンの `adjudication:` 行から読む。あなたが裁定した場合は、request とあなたの回答から読む。挿入されたターンの `ok` の返答に、正しい形の `adjudication:` 行が無い、`tail=` が tail ファイルの有無と食い違う、または orchestrator が分岐の振り分けのために request 自体を読んでいた場合に、行の `work-state` が request の Work state と食い違う — このどれかなら、run は `needs-human` で停止し、どれに当たったかを述べる。推測はしない。
+挿入されたターンが裁定した場合、orchestrator は Work state と選択肢が列挙内かどうかを、そのターンの `adjudication:` 行から読む。あなたが裁定した場合は、request とあなたの回答から読む。挿入されたターンの `ok` の返答に、正しい形の `adjudication:` 行が status 行の直上に無いとき、run は `needs-human` で停止する。推測はしない。
 
-決定が **amendment** を伴う場合、再生成されるのは**未実行部分の turn plan だけ**（完了済みターンは不変）で、改訂後の残りは改めて Step 0 ゲートを通す。元の plan は run index に残るので、承認した内容からの drift は常に見える。差し替えの元は3つのうちのどれかになる: あなたの回答を載せた decision record の `## Amended todolist tail` 節、挿入されたターンが裁定し、その `adjudication:` 行が `tail=written` なら、そのターンの tail ファイル、または close の `close:` 行が `tail=written` なら、close の tail ファイル（「run の終わり方」を参照）。orchestrator は承認済みの tail を台帳ヘルパーに渡し、監査に通った場合だけ改訂を確定する。監査に失敗した場合は従来の計画と試行記録を保ち、延期されたターンも改訂候補のターンも委譲しない。
+**plan の作り直し。** 回答が残りのステップを変えるとき — 選んだ選択肢の Impact on remaining steps が `none` でない、分岐を申告したターンを延期または置き換える、plan が持たない自律 mode の作業を求める — 、または起動時に model の解決が変わってターンが `stale-plan` で残ったとき、run の plan は**作り直される**。変えるかどうかは、あなたの回答なら orchestrator が読み、decision ターンならその `plan=` が言う。run の中で plan を修正したり、ターンを付け替えたりはしない。
 
-新しい plan の承認は、誰が裁定したかに従う。あなたの回答がそのまま承認になる。挿入されたターンまたは close の tail には、置き換えられる plan の承認からの *derived* 承認が付き、新しい plan はその plan の contingency policy をそのまま引き継ぐので、そのターンは cap・許可するターン種別・ツール制約を広げられない。その tail の項目が `(model: …)`、`(thinking: …)`、`(pj: …)`、`(agent: …)` を持てるのは、番号を除いて残りステップのファイルからそのまま写した項目に限る。モデルが書いた tail から新しい model・thinking・project・agent の要求が生まれないようにするためで、そうでなければ run は `needs-human` で停止する（close の tail はこれらを一切持てない）。挿入された decision ターンと close による amendment は **1 run につき 2 回まで**。次の 1 回は承認待ちで停止し、そのターンの deliverable のパスと tail のパスを示す。あなたが承認すれば、その amendment はあなたの plan として続き、無人では続けられない run は `needs-human` で終わる。あなた自身の回答による amendment は数えない。
+- 決定の記録を書き、回答がセッションに求めることを行った後で、orchestrator は `plan-change --file <run>/index.md --cause <key>` を走らせる。`<key>` は、人間の回答を写した decision record、decision ターン、`stale-plan` のターンのいずれかの key。これが run に印を付け（`plan-change.json`。以後この run では何も委譲しない）、まだ済んでいないステップを `<key>-remaining.md` に書く。この run の台帳は印の後に追記も編集もされず、ターンを入れ替えることもしない。
+- 次の plan は、新しい run ディレクトリに、最初の plan と同じ道（ステップ → ターン → 表）で作られる。index には `continues:` で印を付けた run を書く。入力は残りのステップのファイル、その todolist、決定（あなたの回答を写した記録、または decision ターンの deliverable。orchestrator はこれを全文読む）で、前の run のほかのものは読まない。この版では、変わったステップは orchestrator 自身が `steps.md` として書く。自分で書いたステップは `--auto` に乗らないので、ステップが変わった plan は必ず承認を待つ。
+- `plan-change` は `auto=yes|no` を返す。`yes` なら、他の `--auto` の制限が止めない限り、新しい plan は承認なしで進んでよい（承認 `auto-invocation`）。`no` なら表を提示してあなたの承認を待つ（`user-plan`。承認が無ければ、`dispatch-check` が最初のターンを拒否する）。`stale-plan` が原因のときは常に `no`。数を使い切った後に承認しても、数は戻らない。
 
-ターンごとの **decision 上限**は 2 回の挿入（workflow spec で上書き可）。数えるのは**挿入されたターン**で、`--decider=llm` ではすべてのフォーク、`human` では挿入ターンに回されたフォークが対象になる — あなたが裁定するフォークは何も挿入せず、上限も存在しない（同じターンが3つ目・4つ目のフォークを持ってきても、そのつど提示される）。上限の目的は無人の run が堂々巡りで裁定し続けるのを止めることであり、毎回あなたの回答を要する run はそもそも堂々巡りできない。ここに上限を置いても安全は増えず、正当な3つ目のフォークが「上限到達」で返ってくるだけになる。上限に達したら `blocked` ではなく `needs-human` で停止する — 2回裁定しても収束しないのは判断過負荷であり、欠けているのは能力ではなくあなたの判断だから。decision 上限とリカバリのサイクル上限は**別々に**数え、どちらも接尾辞列を所有する起点ターンが持つ。**その列に加わるターンは、再実行であれ挿入された debug ターンであれ挿入された decision ターンであれ、すべて起点の残量から使う**（自分用の上限を新たに持たない）。そうでないと、ターンを1つ挿入するだけで毎回新しい上限が湧いてしまう。3つ目の数え方として、ターン単位ではなく run 単位で、挿入された decision ターンと close による amendment を数える（上記）。これは前の2つとは別に数える。
+承認は 1 つの plan につき 1 回。挿入されたターン（リカバリ、decision）は plan の承認にそのまま乗り、追加の承認は要らない。挿入の数を縛るのは上限だけである。
 
-フォークは**挿入されたターン**が申告することもある（例: debug ターンが修正案を複数見つけた場合）。そのとき続行形態が (b) なら、再実行されるのはフォークを申告したターン（= debug ターン）であって元のターンではない。そしてその再実行はリカバリのサイクルを消費しない — リカバリ上限が数えるのは failed のサイクルであり、フォークは失敗ではないから。この往復が消費するものがあるとすれば decision の挿入1回だけで、それは `--decider=llm` のとき、または `human` で挿入ターンに回されたときに限られる。
+ターンごとの **decision 上限**は 2 回の挿入（workflow spec で上書き可）。数えるのは**挿入されたターン**で、`--decider=llm` のフォークだけが対象になる — あなたが答えるフォークは何も挿入せず、上限も存在しない（同じターンが3つ目・4つ目のフォークを持ってきても、そのつど提示される）。上限の目的は無人の run が堂々巡りで裁定し続けるのを止めることであり、毎回あなたの回答を要する run はそもそも堂々巡りできない。ここに上限を置いても安全は増えず、正当な3つ目のフォークが「上限到達」で返ってくるだけになる。上限に達したら `blocked` ではなく `needs-human` で停止する — 2回裁定しても収束しないのは判断過負荷であり、欠けているのは能力ではなくあなたの判断だから。decision 上限とリカバリのサイクル上限は**別々に**数え、どちらも接尾辞列を所有する起点ターンが持つ。**その列に加わるターンは、再実行であれ挿入された debug ターンであれ挿入された decision ターンであれ、すべて起点の残量から使う**（自分用の上限を新たに持たない）。そうでないと、ターンを1つ挿入するだけで毎回新しい上限が湧いてしまう。3つ目の数え方として、承認なしで作り直された plan を、`--auto=N` が 1 回の起動の run をまたいで数える（上記）。これは前の2つとは別に数える。
 
-`--auto` は `--decider=human` を上書き**しない**。`--auto` が飛ばすのは初回の turn plan 承認だけで、human 裁定の run は分岐で待つ。
+フォークは**挿入されたターン**が申告することもある（例: debug ターンが修正案を複数見つけた場合）。そのとき続行形態が (b) なら、再実行されるのはフォークを申告したターン（= debug ターン）であって元のターンではない。そしてその再実行はリカバリのサイクルを消費しない — リカバリ上限が数えるのは failed のサイクルであり、フォークは失敗ではないから。この往復が消費するものがあるとすれば decision の挿入1回だけで、それは `--decider=llm` のときに限られる。
 
-提示された分岐への回答は同じ run を続け、セッションは続ける前に、その回答が自分に求めることを自分の文脈で行う — decision record はそれを先送りしない。run の後の新しい自律 mode の作業の依頼は分岐への回答ではなく、後続 run である（「run の終了後 — 後続 run」を参照）。close の未決の点も同じ形であなたに尋ねられる（「run の終わり方」を参照）。
+`--auto` は `--decider=human` を上書き**しない**。`--auto` が飛ばすのは plan の承認だけで、human 裁定の run は分岐で待つ。
+
+提示された分岐への回答は、残りのステップを変えない限り同じ run を続け、セッションは続ける前に、その回答が自分に求めることを自分の文脈で行う — decision record はそれを先送りしない。run の後の新しい自律 mode の作業の依頼は分岐への回答ではなく、後続 run である（「run の終了後 — 後続 run」を参照）。
 
 権限拒否は decision ではない。拒否されたターンが `needs-decision` を報告した場合、`ok` の誤報告を捕まえるのと同じ機械検査で `blocked` に是正される — さもないと壁が decision 1回分を消費するか、最悪の場合は裁定で壁を迂回されてしまう。
 
@@ -349,31 +353,15 @@ watchdog が縛るのは時間であって正しさではない。「ターン�
 
 ## run の終わり方
 
-どの plan も、最後にターンを 1 つ、**close** を持つ。helper が最後のターンと最後の親の step の後に足すので、あなたが書くことはなく、plan の表では最後の行になる。effort `pro` で走り、todolist と run が作ったものを読む。項目ごとに、項目が求めたことがすべて済んだかを判定し、済んでいないこと、ターンがセッションに残したこと、誰も決めていないことを、番号付きの**未了の点**として最終報告に挙げる。自分の報告のほかに書くのは、ターンが自律 mode でまだできる未了の作業の tail ファイル（後述）だけである。`needs-human` や `blocked` で止まった run は close に届かず、close を経由して続けられることもない。
+plan に足されるターンは無く、終了時の検査も無い。plan の最後のターン（または最後の親の step）が分類され、止まり・待ち・plan の作り直しがどれも開いていなければ、run はそこで終わる。それ以降、未完の作業を探すターンは走らない。`needs-human` や `blocked` で止まった run は終わっていない。
 
-報告は、helper が読む 2 つの節で始まる:
+orchestrator は `end-report --file <run>/index.md` を走らせ、出力をそのまま貼る。出力は、plan の各項目のターンごとに 1 行の表（項目、ステップ、ターン、結果を決める記録、その状態、deliverable。interactive の項目は `not run`）と、`OK end-report state=<ended|stopped> items=<n> done=<m>` の行である。ステップが済んだとは、最後の記録が最後の試行が `ok` で終わったターン、またはあなたの decision record であることをいう。`state=ended` はすべてのステップが済み、plan の作り直しの印も無いことで、これだけが run を終わらせる（後続 run と worktree の削除はこれを見る）。`stopped` でも終了コードは 0 だが、run は終わっていない。
 
-```
-## Items
-- 1: done
-- 4: open
-## Open
-- O1 [item 4] <済んでいないこと> (evidence: <path>)
-- O2 [handed 04] <ターン 04 がセッションに残したこと> (evidence: <path>)
-- O3 [undecided] <誰も決めていないこと>
-```
+終わりの報告には、表のほかに、orchestrator 自身がこの run で行ったことと、run が持つ worktree の扱いを書く。残りの作業の一覧や、これからの作業の案は載せない。作業をさらに頼むなら、それは後続 run である。終わりに orchestrator がターンの deliverable を読むのは、セッション自身の文脈が求める記録（taskflow の規則など）へ値を写すときだけで、run の進め方を決めるためには読まない。
 
-項目は `done`、`open`、`not-run`（interactive mode の項目）のいずれである。あなたが渡した todolist の項目は番号（`1`）で、run が後から適用した tail の項目は plan と番号（`r1.1`）で呼ぶ。tail が言い直した前の項目は、tail の項目として 1 回だけ挙げる。このため最後の close は、最後の tail だけでなく、run が承認された作業のすべてを判定する。helper（`close-check`）が報告を受け入れるのは、そのような全項目が 1 回ずつ現れ、`open` の項目に `[item N]` の点が 1 つ以上あり、点の id が一意のときだけである。そうでなければ close をもう 1 回だけ走らせ、二度目も通らない報告なら run は `needs-human` で止まる。helper が見るのは形であって、`done` と書かれた項目が本当に済んでいるかは見えず、close が挙げ落とした点も見えない。
+古い build が書いた run は、`kind: close` のターンや amendment の記録を持つことがある。それらは `validate` と `audit` で読めるが、`dispatch-check` は close のターンを拒否し、`end-report` は数えない。
 
-セッションはその報告だけを読み（run のほかのものは読まない）、未了の点をすべて次の 3 つのうちのどれかで処置する:
-
-- **セッションが行う**: 自律 mode の作業ではなく、セッションの文脈が求めるもの（あなたが与えた規則が求めるノートや記録など）。`parent_step.js` で挙んで行い、その点を処置済みとして記録する（`dispose`）。
-- **ターンが行う**: 承認済みの項目がやり残した、対象への自律 mode の作業。close がそのための tail ファイルを書き、セッションがあなたが承認した plan の *derived* 承認で plan の amendment として適用する（新しい表も新しい承認も無い）。この amendment の上限は decision ターンの amendment と共用で、run あたり 2 回。上限に達したら、その点はあなたに尋ねられる。amendment の後に新しい close が続き、この手順がもう一度始まる。
-- **あなたが決める**: `undecided` の点すべてと、上の 2 つでは済まないもの。セッションはこれをまとめて1 回の待ちとし、decision request を示すのと同じ形で示す（「Decision ループ」を参照）。この run で既にあなたが出した裁定が済ませている点は、新しい待ちなしに、その裁定に対して処置済みと記録される。あなたの回答は close の decision record に書き写され、セッションは回答が求めることを行う。自律 mode の作業を求めた回答は、その回答を承認とする tail の amendment として走り、上限には数えない。
-
-もう 1 つの helper `end-check` が通るのは、最後の close の全ての点に、参照先が実在する処置（記録された直接の作業、またはあなたの decision record）がちょうど 1 つあるときだけである。点が無い close は処置を要しない。セッションが run の終了を報告するのは `OK end-check` の後だけ。終了報告は、close が報告した項目ごとの結果、未了の点にセッションが行ったこと、run が所有する worktree の扱いを示す。残りの作業の一覧や、これからの作業の案は載せない。
-
-これは一部、プロンプト層だけで効く。`end-check` を走らせずに終了を報告することや、`parent_step.js` で挙まずに作業をすることを、止めるものは無い。
+これは一部、プロンプト層だけで効く。`end-report` を走らせずに終了を報告することや、`parent_step.js` で挙まずに作業をすることを、止めるものは無い。`end-report` が見るのは台帳だけで、ステップが済んだとは最後のターンが `ok` を返したことであって、そのターンが項目の求めたことをしたかどうかではない。次のターンを台帳に記録する前に止まった run は、そのターンが plan の最後であれば `ended` と読まれる。
 
 ## run の終了後 — 後続 run
 
@@ -390,8 +378,8 @@ orchestrator を起動してからセッションが終わるまで、対象（�
 
 後続 run に当たるもの、当たらないもの:
 
-- 契約が定める待ち（提示された plan、decision の質問（close のものも含む）、stale plan、上限を超える amendment）への回答・承認は、同じ run を続ける。
-- それ以外で、指定の無い自律 mode の作業を求める入力は後続 run であり、前の run の plan の amendment にはしない。`needs-human` や `blocked` で止まった run は、台帳に未実行ターンが残っていても続けない。
+- 契約が定める待ち（提示された plan（作り直した plan を含む）、decision の質問）への回答・承認は、同じ run を続ける。decision の待ちの間に来た、回答でも作業の依頼でもない入力（質問や不満）には返事をし、待ちは開いたままにする。選択肢のどれか 1 つ（列挙されたもの、またはあなたが述べたもの）を選んだと読めない返事は回答ではない: 選択肢をもう一度示し、待ちは開いたまま。
+- それ以外で、指定の無い自律 mode の作業を求める入力は後続 run であり、前の run の plan を変えない。`needs-human` や `blocked` で止まった run は、台帳に未実行ターンが残っていても続けない。
 - 指す先が明確でない入力（「次ステップ」「進めろ」）は、待ちが開いていなければ「この run に残りステップはない」と答え、後続 run として扱う。その todolist は下の場合のうち最初に当てはまるものから取り、どれも当てはまらなければ todolist か `--workflow` を求める。タスクの `## Next Steps` がその指す先になることはない。
 - 提示された interactive 項目への回答は次の plan の入力であり、実行の指示ではない。
 - steer でターンが止まった後の「deliverable の進捗から続行してよい」は、その deliverable を入力に取る後続 run である。
@@ -403,7 +391,7 @@ orchestrator を起動してからセッションが終わるまで、対象（�
 - Step -1 の判定をやり直さない: harness、depth、child check の `scope`、workspace、helper のパスを再利用し、自分の index にも記録する。経路の利用可否はこの run のためにもう 1 回読み、model は解決し直す。
 - セッションの project は、後続の入力を運ぶターンの `[Progress Session]` ヘッダから取る。前の run からは何も引き継がない。
 - `--workflow`、`--decider`、`--roles`、元の起動プロンプトの model 要求・thinking 要求・agent 要求（model は `--model` と自由文の両方）を引き継ぐ。後続の入力に model・thinking・agent の指定があれば、その run ではそちらで置き換える。`selection.scope_ref` は、引き継いだ要求を `carried:<元の scope_ref>`、後続自身の要求を `followup:<scope>` と書く。表には元の文言が出る。agent 要求は `selection` に載らないので `scope_ref` を持たない。`--model` flag と自由文の model 指定が両方あれば不正とする規則は 1 つの起動プロンプトの中だけのもので、引き継いだ要求と後続の要求の間には当てない。
-- `--auto` を引き継がない: 表は必ず提示し、あなたの明示的な承認を要する。
+- `--auto` を引き継がない: 表は必ず提示し、あなたの明示的な承認を要する。残りのステップが変わって作り直された plan は後続 run ではない（「Decision ループ」を参照）。
 
 todolist は、次のうち最初に当てはまるものから取る:
 
@@ -434,20 +422,20 @@ inferred effort を使う。明示 model と effort は常に binding より優�
 
 ## run ディレクトリと成果物
 
-run ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` に run ディレクトリを1つ作る（`<ws>` はセッションを起動したディレクトリで、worktree の中で起動していてもそれ）。作るのは helper の `scripts/run_dir.js` で、名前が使われていれば `-2`、`-3` … を足すので、使用中のディレクトリ（別のセッションのものも含む）を再利用することも、そこに書くこともない。run がこのディレクトリを削除することはない。ここでの run は、起動の最初の run と後続 run のいずれかである。承認前にあなたの求めで書き直した plan は同じ run のまま新しい run ディレクトリに書かれ、その run の散文行（Step -1 の結果、`continues:`）を繰り返し、経路の観測を再利用する。そのため、ひとつの起動が複数の run ディレクトリを持ちうる。中身:
+run ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` に run ディレクトリを1つ作る（`<ws>` はセッションを起動したディレクトリで、worktree の中で起動していてもそれ）。作るのは helper の `scripts/run_dir.js` で、名前が使われていれば `-2`、`-3` … を足すので、使用中のディレクトリ（別のセッションのものも含む）を再利用することも、そこに書くこともない。run がこのディレクトリを削除することはない。ここでの run は、起動の最初の run、後続 run、plan を作り直した run のいずれかである。承認前にあなたの求めで書き直した plan は同じ run のまま新しい run ディレクトリに書かれ、その run の散文行（Step -1 の結果、`continues:`）を繰り返し、経路の観測を再利用する。そのため、ひとつの起動が複数の run ディレクトリを持ちうる。中身:
 
 - `NN-<mode>.md` — ターンごとの deliverable を順に。起点ターン `NN` に対して挿入されたターンは、どちらのループのものでも次の空き接尾辞を取る。両方を通ったターンは `05a-decision.md` → `05b-execute.md` → `05c-debug.md` → `05d-execute.md` と読める。ファイル名に mode が入るので、どのループの成果物かは常に一意。abort の後の再実行は `<turn key>-<mode>-attempt<n>.md`（`05-execute-attempt2.md`）に書き、前の試行のファイルは残る。
-- 挿入された decision ターン `<key>` には、deliverable と並ぶファイルがさらに 2 つある。`<key>-remaining.md`（orchestrator がそのターンの入力として書く）と、ターンが書いた場合だけの tail ファイル（deliverable の名前の末尾の `.md` を `-tail.md` に替えたもの）。例: `05a-remaining.md`、`05a-review-dev-tail.md`（abort の後の再実行では `05a-review-dev-attempt2-tail.md`）。上の「Decision ループ」を参照。
-- run 単位のファイル: `<plan id>-table.md`（`plan-table` が書いた plan の表）、`next-steps.json`（todolist がセッションのタスクのものであるときに保存した `--next-steps` の出力）、`drafted-todolist.md`（後続 run が起こした todolist。`input-todolist.md` はあなた自身の文面をそのまま保存する名前のまま）、`steps.md`（ドキュメントのリストがステップでないときに orchestrator が書いたステップ。承認前に変更を求めた plan は、新しい run ディレクトリに自分の `steps.md` を持つ）。
-- 親の step には `<key>-parent.md`（セッションが行ったことの報告）。close が tail ファイルを書くときは、decision ターンと同じ名前の付け方になる（`04-review-process-tail.md`）。
+- 挿入された decision ターン `<key>` には、deliverable と並ぶファイル `<key>-remaining.md`（`remaining-steps` がそのターンの入力として挿入の前に書く）がある。例: `05a-remaining.md`。上の「Decision ループ」を参照。
+- run 単位のファイル: `<plan id>-table.md`（`plan-table` が書いた plan の表）、`next-steps.json`（todolist がセッションのタスクのものであるときに保存した `--next-steps` の出力）、`drafted-todolist.md`（後続 run が起こした todolist。`input-todolist.md` はあなた自身の文面をそのまま保存する名前のまま）、`steps.md`（ドキュメントのリストがステップでないときに orchestrator が書いたステップ。承認前に変更を求めた plan や作り直した plan は、新しい run ディレクトリに自分の `steps.md` を持つ）、`plan-change.json` と `<key>-remaining.md`（plan を作り直すときに `plan-change` が書く。`plan-change.json` がある run は以後何も委譲しない）。
+- 親の step には `<key>-parent.md`（セッションが行ったことの報告）。
 - `<deliverable 名>-last-reply.md`（`05-execute-last-reply.md`）: 1 つの試行が残したセッションや transcript から、スクリプトが写したもの。decision の再実行のとき、および Pi で abort したターンのときに作る（上記参照）。run index は `child-record:` 行にこれを記し、Pi では子ごとのセッションのパスを `child-session:` 行に記す。
-- helper だけが書く台帳外の 3 ファイル（`validate` も `audit` も読まない）: `direct-actions.jsonl`（`parent_step.js` の下でセッションが自分で行った作業 1 つに 1 行。時刻、指定の種類 — `context`、`explicit-mode`、`explicit-nl` —、あなたが指定したときはその言葉、変わった tracked ファイル、前後の HEAD）、`.parent-step.json`（`begin` で保存し、`end` まで残る状態）、`close-dispositions.jsonl`（close の未了の点をどう処置したか。`dispose` が書く）。
+- helper だけが書く台帳外の 2 ファイル（`validate` も `audit` も読まない）: `direct-actions.jsonl`（`parent_step.js` の下でセッションが自分で行った作業 1 つに 1 行。時刻、指定の種類 — `context`、`explicit-mode`、`explicit-nl` —、あなたが指定したときはその言葉、変わった tracked ファイル、前後の HEAD）、`.parent-step.json`（`begin` で保存し、`end` まで残る状態）。
 - 試行ごとの 1 組のファイル。名前は `<turn key>-<attempt>-…`（`05-1-deny.txt`、`05-1-stop.json`、`05-1-evidence.json`、`05-1-judge-prompt.md`、`05-1-judge.md`。Pi の CLI 経路ではさらに `05-1-pids.json`、`raw/`、`sessions/`）。Pi CLI に渡すメッセージは、短い shell 呼出しの前に書込ツールで UTF-8 の `<turn key>-<attempt>-prompt.md` へ保存し、試行ごとに別ファイルとして残す。judge の短い起動メッセージは `<turn key>-<attempt>-judge-launch-prompt.md` とし、judge gate が生成する指示本文 `…-judge-prompt.md` と区別する。これらも run に保持し、長文の shell heredoc では作らない。
 - `index.md` — canonical run index。人間が読む plan と、機械可読な JSONL block をちょうど1つ含む。入れ子の、または prose だけの `index.md` は run index ではない。この block は、plan を提示する前（`--auto` では delegation 前）に contract と初期 plan record を書く:
 
   ```json
   {"record":"contract","version":"mo-delegation-v2"}
-  {"record":"plan","id":"r0","replaces":null,"after_turn":null,"approval_ref":"ap1","contingency_policy_ref":"cp1"}
+  {"record":"plan","id":"r0","replaces":null,"after_turn":null,"approval_ref":"ap1","contingency_policy_ref":null}
   ```
 
   初期ターンの `"kind":"planned"` は常にこのliteralであり、modeは別に記録してkindにはしない。続けて次のような planned turn definition を書く — selection に model 要求の出源と文言・適用範囲、解決先を記録する:
@@ -463,9 +451,9 @@ run ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` に run ディレクトリを
   {"record":"attempt","turn":"03","attempt":1,"delegation_id":"d1","reported_status":"ok","effective_status":"ok","file":"03-plan.md"}
   ```
 
-  `dispatch_plan` / `actual_selection_args` は model / effort / 固定解決参照のちょうど1つを運び、actual は call が実際に渡したものであり plan からの後付けではない。`deadline` は turn の承認済みの期限（秒）で、delegation では call が実際に運んだ期限。再実行の期限は直前の attempt と同じで、helper は承認済みの期限と違う初回の call と、直前の attempt と期限が違う再実行を拒否する。解決 model は tier ではない。call 前に停止した run（経路の利用不能、解決変動）は delegation も attempt も残さず、call しても開始しなかった場合は delegation に null の報告を残し、attempt の effective status が分類（`blocked`、`stale-plan`、`aborted`）を運ぶ。分割された1ステップは、同じ番号付き `step` を持つ複数の planned turn key を持ちうる。aborted retry は同じ turn に次の attempt を追加する。index は status、decision 挿入、amendment、human decision wait、aborted retry を生じさせた check も記録し、解決・許可・承認の詳細は run ディレクトリの追記専用 `approvals.jsonl` / `resolutions.jsonl` / `policy.jsonl` に置かれ `*_ref` で参照される。動的挿入は plan の承認済み contingency policy に従い、それに紐付く `derived` 承認を運び、その delegation は当該 derived 承認を `approval_ref` に持つ。
+  `dispatch_plan` / `actual_selection_args` は model / effort / 固定解決参照のちょうど1つを運び、actual は call が実際に渡したものであり plan からの後付けではない。`deadline` は turn の承認済みの期限（秒）で、delegation では call が実際に運んだ期限。再実行の期限は直前の attempt と同じで、helper は承認済みの期限と違う初回の call と、直前の attempt と期限が違う再実行を拒否する。解決 model は tier ではない。call 前に停止した run（経路の利用不能、解決変動）は delegation も attempt も残さず、call しても開始しなかった場合は delegation に null の報告を残し、attempt の effective status が分類（`blocked`、`stale-plan`、`aborted`）を運ぶ。分割された1ステップは、同じ番号付き `step` を持つ複数の planned turn key を持ちうる。aborted retry は同じ turn に次の attempt を追加する。index は status、decision 挿入、human decision wait、aborted retry を生じさせた check も記録し、解決・許可・承認の詳細は run ディレクトリの追記専用 `approvals.jsonl` / `resolutions.jsonl` / `policy.jsonl` に置かれ `*_ref` で参照される。挿入されたターン（リカバリ、decision）は plan 自身の承認に乗り、その delegation は plan の `approval_ref` を持つ。別の承認の記録は書かない。
   `scripts/delegation_plan.js validate` / `dispatch-check` / `audit` が台帳の整合性を検査する — データの整合であって証跡の真正ではない。run の3つの証跡ファイルを渡して実行する。証跡が欠ける規則は黙ってskipではなく違反になる。
-  JSONL block の上の散文行は、どのフィールドにも入らないものを記録する: `taskflow-pj:` と `groups:`（初期 plan を提示する前、plan を書くときに書く。amendment の `taskflow-pj:` は承認時）、後続 run の `continues:`、`taskflow-task:`（承認時にだけ書く。`prior_runs` が誰も承認していない plan を数えないため）、`worktree:`。`groups:` 行の形は `groups: <plan id>; <key>[,<key>…]; …` で、`;` が実行順のグループを、`,` が同時に始めるターンを区切る。この行が無ければターンを 1 つずつ順に実行する plan と読む。
+  JSONL block の上の散文行は、どのフィールドにも入らないものを記録する: `auto:`（起動プロンプトの `--auto` の語をそのまま、または `none`。後続 run では `none`、plan を作り直した run には書かない）、`taskflow-pj:` と `groups:`（plan を提示する前、plan を書くときに書く）、後続 run や plan を作り直した run の `continues:`、`taskflow-task:`（承認時にだけ書く。`prior_runs` が誰も承認していない plan を数えないため）、`worktree:`。`groups:` 行の形は `groups: <plan id>; <key>[,<key>…]; …` で、`;` が実行順のグループを、`,` が同時に始めるターンを区切る。この行が無ければターンを 1 つずつ順に実行する plan と読む。
 
   初期 plan は提示の前に書かれるので、その record と証跡ファイルは承認の前に存在する。承認 record はあなたが承認したときに追記されるので、それまでは plan とその source table の `approval_ref` がまだ存在しない record を指し、`validate` / `audit` はその record ができてから実行する。
 
@@ -479,7 +467,7 @@ run ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` に run ディレクトリを
 
 ## しないこと
 
-- `execute` ターン周りの rollback / checkpoint / worktree は無い — 作業ツリーの安全はあなたの git 衛生の責務。autonomous な run の前に WIP を commit / stash すること。このスキルは worktree を用意しない。run が（plan 承認の後に限って）作った worktree はその run のものとして保持され、削除は保留と報告される。run が完了した後（またはあなたが run を破棄したとき）で、かつ別の削除ルール（`run_owned_worktree_removal`）が有効なときに限って削除される。
+- `execute` ターン周りの rollback / checkpoint / worktree は無い — 作業ツリーの安全はあなたの git 衛生の責務。autonomous な run の前に WIP を commit / stash すること。このスキルは worktree を用意しない。run が（plan 承認の後に限って）作った worktree はその run のものとして保持され、削除は保留と報告される。run が終わった後（`end-report` が `state=ended` を返した後。止まった run や plan を作り直した run は終わっていない。またはあなたが run を破棄したとき）で、かつ別の削除ルール（`run_owned_worktree_removal`）が有効なときに限って削除される。
 - **ステップ途中**の中断や再開スケジューラは無い。`--decider=human` の待機はこれの例外ではない — ステップ境界で起きるので、その時点で全成果物はすでに書かれている。後続 run は新しい run であって、再開ではない。
 - 互いに依存するターンや、ファイル・状態を共有するターンは並列に走らせない。非 `ok` の結果が出たら新しいターンは始めず、すでに走っているターンをすべて確定させてから進め、その結果は残す。
 - ゼロ分解は無い — todolist は入力に存在している必要があり、`steps.md` は入力が述べる作業を組み直すだけで、作業を足さない。唯一の例外は、有効な workflow spec から起こす後続 run。
