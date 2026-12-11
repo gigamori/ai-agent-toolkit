@@ -29,13 +29,16 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
   the plan table lists them, and an agent that is not found, or that has no
   tool to write the deliverable, cannot be approved (see "Choosing the agent
   for a step").
-- The orchestrator decides the steps. When your document's numbered list already
-  is the steps, the plan uses it as written; otherwise it writes the steps itself
-  as `steps.md` in the run directory, and the plan table shows them in full (see
-  "When the orchestrator writes the steps"). Either way the first plan keeps all
-  the work your list asks for unless you narrow the scope. Work that needs a
-  result from another step or a later run stays in the plan, with what it waits
-  for stated; it is placed after everything that can run now.
+- The steps are decided by a **step-design child**, not by the orchestrator: a
+  read-only delegation (the bundled agent `orchestrator-step-design`, tools
+  `Read`, `Grep`, `Glob`) that either keeps your document's numbered list as
+  written, giving a reason for each boundary between its lines, or writes the
+  steps as `steps.md` in the run directory. The plan table shows the steps in
+  full and each boundary's reason (see "How the steps are decided"). Either way
+  the first plan keeps all the work your list asks for unless you narrow the
+  scope. Work that needs a result from another step or a later run stays in the
+  plan, with what it waits for stated; it is placed after everything that can
+  run now.
 - Independent turns form a **parallel group**, shown in the plan: neither needs
   the other's result, neither touches a file or shared state the other uses,
   and at most one `execute` turn in the group runs checks, git or installs (any
@@ -45,7 +48,9 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
   Studio host, 2026-11-28) — and in order otherwise. When unsure, turns stay
   in order.
 - Without `--auto`, every plan is shown as one **plan table**, drawn by a
-  helper from the run's ledger and pasted unchanged (see "The plan table").
+  helper from the run's ledger and pasted unchanged (see "The plan table"). A
+  presented plan waits, and runs when you ask for it to run (see "Running a
+  presented plan").
 - A run ends with its plan. After the last turn is classified and nothing is
   stopped, waiting or changing, a helper (`end-report`) prints one row per turn
   and says whether every step is done; no turn looks for unfinished work (see
@@ -56,13 +61,13 @@ runs"). (Japanese version: `USER_GUIDE_ja.md`.)
 It does **not** decompose an unstructured task from scratch — the todolist must
 already be in the input; a `steps.md` regroups the work the input states and
 adds none. An instruction with no list line at all (a short request, say) is one
-step, kept as written, unless the orchestrator writes a `steps.md` from it; its
-turns are split from it by the usual rules. A text that has bullet lines but no
-numbered line cannot be the steps as written: number the steps, or let the
-orchestrator write a `steps.md` from it. The
-one exception is a follow-up run, which may draft
-a todolist from an active workflow spec when you ask for work and nothing you
-gave carries a step list.
+step, kept as written, unless the step-design child writes a `steps.md` from it
+(for a one-line document the child is optional); its turns are split from it by
+the usual rules. A text that has bullet lines but no numbered line cannot be the
+steps as written: number the steps, or let the step-design child write a
+`steps.md` from it. The one exception is a follow-up run, whose steps the child
+may build on an active workflow spec's recommended sequence when you ask for
+work and nothing you gave carries a step list.
 
 ## When to use it
 
@@ -124,10 +129,11 @@ stops at once.
 
 | Flag | Effect |
 |---|---|
-| _(none)_ | Present the turn plan and wait for your approval before executing. |
-| `--auto[=N]` | Run a plan without presenting it for approval — the first plan, and up to `N` plans made again because an answer changed the remaining steps (see "Decision loop"). `--auto` alone is `N` = 2; `--auto=0` lets only the first plan go ahead unapproved; without `--auto` every plan waits. This holds for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval; headless, the run stops before starting and shows it. Steps the orchestrator wrote itself (`steps.md`) never ride it either. These limits apply to a plan made again too. An approved run of the same todolist under `<ws>/tmp/runs/`, finished or not, stops it `needs-human` before the first turn (run it interactively, or from another workspace). A follow-up run never carries `--auto`. |
+| _(none)_ | Present the turn plan and wait for your approval before executing; the approval is an execution command (see "Running a presented plan"). For an input whose plan already waits, presented, show that plan again instead of making a new one. |
+| `--auto[=N]` | Run a plan without presenting it for approval — the first plan, and up to `N` plans made again because an answer changed the remaining steps (see "Decision loop"). `--auto` alone is `N` = 2; `--auto=0` lets only the first plan go ahead unapproved; without `--auto` every plan waits. This holds for what the plan already pins. A model or thinking resolution newly derived at run time (natural language, abbreviation, alias, prefix, series) still needs your explicit approval (the step-design child's own model included); headless, the run stops before starting and shows it. Steps the step-design child wrote ride it like your document's own: nobody reads them, and the prompt of each of their turns says so. A launch with `--auto` for an input whose plan waits presented runs that plan instead of making one (see "Running a presented plan"). These limits apply to a plan made again too. An approved run of the same todolist under `<ws>/tmp/runs/`, finished or not, stops it `needs-human` before the first turn (run it interactively, or from another workspace). A follow-up run never carries `--auto`. |
+| `--plan` | Make the plan, present it and stop, as without `--auto`: the plan waits in its run directory, and a later execution command runs it, in this session or, naming the run directory, in another (see "Running a presented plan"). With a plan already waiting for the same input, makes a new one in a new run directory. `--plan` together with `--auto` stops the run `blocked` before anything is written. Not carried to a follow-up run. |
 | `--roles` / `--roles=always` | Infer and attach a fitting role to every turn. Default: no inferred roles, but a role explicitly stated in the todolist is honored. |
-| `--workflow=<name>` | Load a workflow spec (`workflows/<name>.md`) as task-type guidance. A spec name declared inside the todolist is honored the same way. Default: no spec — run exactly as the todolist dictates. A follow-up run may also draft its todolist from the spec's recommended sequence. |
+| `--workflow=<name>` | Load a workflow spec (`workflows/<name>.md`) as task-type guidance. A spec name declared inside the todolist is honored the same way. Default: no spec — run exactly as the todolist dictates. A follow-up run may also have its steps built on the spec's recommended sequence. |
 | `--model=<ultra>,<pro>,<basic>` | A shorter way to write the model request you could give in the launch prompt as free text: three values by position (`ultra`, `pro`, `basic`), or one value for the whole run. See "Setting models with `--model`". Default: not given. |
 | `--decider=human\|llm` | Who answers a `needs-decision` fork, whoever wrote the instructions it rests on. Default `human` — the run pauses at the step boundary and shows you the question. `llm` — an inserted `review-dev` turn answers. An answer only answers: it never writes steps. See the decision loop below. |
 
@@ -223,8 +229,9 @@ Without `--auto`, a run with nobody to answer ends at the presented plan.
 Every plan that does not ride `--auto` — without `--auto`, every plan; a
 follow-up run's plan, always; a plan made again after an answer changed the
 remaining steps, unless `--auto` lets it go ahead (see "Decision loop") — is
-shown as one table that the orchestrator does not write itself. It first writes
-the run's ledger and evidence files (no approval record yet), then runs
+shown as one table that the orchestrator does not write itself. It first decides
+the steps (see "How the steps are decided"), then writes the run's ledger and
+evidence files (no approval record yet), then runs
 `plan-table` (`scripts/delegation_plan.js`), which draws the table from them,
 saves it as `<plan id>-table.md` in the run directory and prints it. The
 orchestrator pastes that output unchanged — no summary, no reordering, no
@@ -242,7 +249,7 @@ is no row for the end of the run: a helper reports it, no turn runs it (see
 |---|---|
 | `#` | The turn key. |
 | `Step` | The item number and the first line of the item. |
-| `Mode / Role` | The turn's mode and role (`—` when none). |
+| `Mode / Role` | The turn's mode and role (`—` when none). The mode's source follows it in parentheses: `step` (the step's text or `request.md` names it), `inferred` (the orchestrator chose it) or `policy` (an inserted turn's), as in `execute (inferred) / —`. |
 | `Agent` | The agent the plan records for the turn and where it came from: `NAME (runtime) [scope]` for a named agent, `general-purpose (skill)` for the default on Pi and `orchestrator-turn (skill)` on Claude Code. `— not found`, `— cannot write deliverable` or, on Claude Code, `— can delegate` follows when the agent's record says so. |
 | `Effort` | The effort and where it came from. |
 | `Model` | The resolved model and granularity, with the request's original wording, source and scope. |
@@ -250,10 +257,11 @@ is no row for the end of the run: a helper reports it, no turn runs it (see
 | `Route / Deadline` | The delegation route and the turn's deadline. |
 | `Project` | The turn's project and where it came from (`none (default)` without one). |
 | `Group` | The parallel group's position; with no groups recorded, one turn after another. |
+| `Split reason` | The reason for the boundary before the step, as the step-design child gave it (`deliverable: …`, `context: …`, `parallel: …`, `deadline: …`, `user: …`); a `parallel` reason adds `[same group]` or `[different group]` for its partner. `none needed (…)` where the document's marks or the workflow rows differ, `edited by the user` for a `steps.md` you edited, `—` for a first step. |
 
 Below the table the helper writes `Source:` (where the todolist came from; for a
-session task, the link time and earlier runs; for steps the orchestrator wrote,
-its `steps.md`, the document they were written from and that document's
+session task, the link time and earlier runs; for steps the step-design child
+wrote, its `steps.md`, the document they were written from and that document's
 numbered-line count), `Same todolist:` (other run
 directories under `<ws>/tmp/runs/` whose approved plan has the same todolist
 text — for a `steps.md`, the text of the document it was written from — or
@@ -262,9 +270,10 @@ them), `Agents:` (each named agent's definition, tools
 and warnings; `none` when no turn names one),
 `Ignored metadata:` (marks in an earlier run's deliverable that were not taken
 as requests; for a `steps.md`, the document's marks that no step carries) and,
-only for a `steps.md`, `Steps:` (every step in full, since the table rows show
-only the first line of each). The orchestrator then writes its own lines: `Failure & decision
-policy:`, `Constraints:`, `Warnings:` and how to approve. `Warnings:` also names
+only for steps the child wrote, `Steps:` (the block common to every step, when
+there is one, then every step in full, since the table rows show only the first
+line of each). The orchestrator then writes its own lines: `Failure & decision
+policy:`, `Constraints:`, `Warnings:` and how to run the plan. `Warnings:` also names
 a step that reports or records the result of a step that runs after it; the
 step's text and number do not change, and the plan may place it later in the
 `Group` column, which the table shows. `Warnings:` never says that part of what
@@ -291,9 +300,10 @@ and what follows from it (turn numbers, groups, per-turn constraints); any other
 difference — a new warning, a new run on the `Same todolist:` line, a model or
 thinking choice that is not an exact match, a row or cell you did not ask for —
 is shown and the run waits for you. A change to the steps themselves (merging,
-splitting, rewording, dropping or reordering them) is written as the new run
-directory's `steps.md`, shown in full under `Steps:`, and always waits for your
-next message, even if the same message approves; this costs one more round trip. If `plan-table` refuses its input (a missing record
+splitting, rewording, dropping or reordering them) that you ask for in words is
+made by the step-design child in the new run directory, shown in full under
+`Steps:`, and always waits for your next message, even if the same message
+approves; this costs one more round trip (see "Running a presented plan"). If `plan-table` refuses its input (a missing record
 field, an item that matches no turn, a turn that appears on none or on more
 than one project or group line, a named agent with no usable record), the run
 stops `blocked` before approval — the
@@ -302,7 +312,7 @@ is not shown. Pasting the table is a prompt-level rule: the helper keeps
 its own output complete, but nothing stops a parent from summarising it, and
 the lines the parent writes below it can be left out.
 
-### When the orchestrator writes the steps
+### How the steps are decided
 
 A step is the work of one child session. Each session starts from nothing,
 reads its inputs, does the work and reports once, and each costs time and
@@ -310,28 +320,172 @@ context however small its work is. A document built in sections, or one that
 lists a command per line, can therefore turn into dozens of turns if every
 numbered line is a step.
 
-The orchestrator reads the document first and decides:
+The steps of every plan are decided by the **step-design child**, not by the
+orchestrator. It is one read-only delegation that the helper
+`scripts/step_design.js` builds and whose reply it checks: planning, as a
+`plan`-mode request is, done by a child instead of the orchestrator. It is not a
+turn: the ledger does not hold it, it runs before the plan is shown, and no table
+or approval stands in front of it. Its record is one `step-design:` line in the
+run index; the orchestrator never reads the child's record or its reply file.
 
-- **The document's numbered list is already the steps** (most runs): the plan
-  uses it as written, as before.
-- **It is not**: the orchestrator writes the steps itself as `steps.md` in the
-  run directory, each step complete enough for a child that has only that step
-  and your document, covering all the work your list asks for and none it does
-  not. It says under the table how its steps differ from your list.
+**When it runs.** The helper's `need` check answers:
+
+- *required*: for a document of two or more non-blank lines, for a deliverable of
+  an earlier run (even of one line), for a plan made again after an answer, for a
+  follow-up built on a workflow, and for a change to the steps that you asked for
+  in words;
+- *optional*: for a one-line document. The orchestrator launches the child for it
+  only when that line is a vague, large task that needs splitting; otherwise that
+  line is the step.
+
+**What it decides.** The child does one of two things:
+
+- **It keeps the document's numbered list as the steps** (most runs), giving a
+  reason for each boundary between the list's lines. The helper keeps those
+  reasons in `split-reasons.md` in the run directory.
+- **It writes the steps.** The helper saves them as `steps.md` in the run
+  directory; neither you nor the orchestrator writes that file. Each step is
+  complete enough for a child that has only that step and the files it names,
+  covering all the work your list asks for and none it does not. Rules that hold
+  for every step go once, before the list, under a first line
+  `Common to every step:`; the plan shows that block at the top of `Steps:` and
+  every turn's prompt carries it.
+
+**A reason for every boundary.** Two steps are separated only for one of these
+reasons, written on the first line of the step after the boundary as
+`(split: deliverable|context|parallel|deadline|user)`, with a `split-reason:` line
+right under it:
+
+| Reason | What its `split-reason:` line holds |
+|---|---|
+| `deliverable` | `new: <name>; previous: <name>` — two different names. |
+| `context` | Any text. |
+| `parallel` | The number of another step. |
+| `deadline` | A number of seconds. |
+| `user` | Words in double quotes that your request holds (`request.md` in the run directory). |
+
+No reason is needed where the document's own marks differ between the two steps
+(different `(model:)`, `(thinking:)` or `(agent:)` marks, different `(effort:)`
+marks both taken from the document's steps) or the workflow rows differ
+(different `(workflow-step:)` IDs). A difference of mode is no reason. The plan
+table's `Split reason` column shows each reason. With an active workflow, a step
+may carry `(workflow-step: ID)` for an ID the spec lists, and the same ID may
+stand on two steps only when they are next to each other and a reason sits
+between them.
+
+**How it is launched.** Its model is effort `ultra`, resolved as a turn's is; a
+resolution that is not an exact match needs your approval first, `--auto`
+included, and a headless run stops `needs-human` and shows it. Its agent is the
+bundled read-only `orchestrator-step-design` (tools `Read`, `Grep`, `Glob`; see
+"Choosing the agent for a step"), checked once per invocation: not found, or a
+definition with other tools, stops the run `blocked` before approval, and it is
+never launched as `general-purpose`, which has every tool.
+
+- On Pi it is one `subagent` call with `contextMode: inherit` (the child gets this
+  conversation, so a constraint you stated reaches it) and `nested: false`. It can
+  mistake your last request for its own task; its reply then has no block and it
+  is launched again once.
+- On Claude Code it is a background `Agent` call under a watchdog. The child does
+  not see the conversation, so the orchestrator writes a file in the run directory
+  with quotations of your words and facts from this conversation that bear on the
+  steps, and gives the child that file.
+
+When the call ends, the helper reads the tools the child actually held from the
+host's own record, before anything else, and takes no reply from a child that held
+more than read tools (on Claude Code the host-added `advisor` is accepted). A reply
+that is not taken for another reason costs one more launch, with the reason; the
+launch after that is refused and the run stops `needs-human`, naming the reply
+file. A child that held more than read tools, or whose tools could not be read,
+stops the run `blocked` and is not launched again: it may have written or
+delegated, so check the working tree before anyone plans again.
 
 You approve the table and the steps together, once. `Source:` gives the number
-of numbered lines the document had, `Steps:` gives every step in full, and
-`Ignored metadata:` lists any `(model: …)`, `(thinking: …)`, `(pj: …)`,
-`(agent: …)`, `(workflow-step: …)` or auto-* mark of your document that no step
-kept. A helper checks the copy, not the judgement: no heading inside a step,
-none of those marks that the document does not carry, and a step count that matches. Whether the
-steps keep all your work is for you to check against `Steps:` before you
-approve. A step grouped too large can run into its deadline, which stops the run
-`needs-human`.
+of numbered lines the document had, `Steps:` gives every step in full, `Split
+reason` gives each boundary's reason, and `Ignored metadata:` lists any
+`(model: …)`, `(thinking: …)`, `(pj: …)`, `(agent: …)`, `(workflow-step: …)` or
+auto-* mark of your document that no step kept. The helpers check the form, not
+the judgement: a reason of the right shape on every boundary, no heading inside a
+step, none of those marks that the document does not carry, workflow IDs the spec
+lists, and a step count that matches. Nothing checks that a reason is true, that
+the steps keep all your work or the conditions that stop a step, or that they add
+no work your document does not ask for; that is for you to check against `Steps:`
+before you approve. The checks add work only to splitting, so they push toward
+merging, and a step grouped too large can run into its deadline, which stops the
+run `needs-human`.
 
-Steps the orchestrator wrote itself never run under `--auto`: the table is shown
-and waits for your approval. That includes a plan made again with changed steps
-(see "Decision loop").
+Steps the child wrote ride `--auto` like your document's own. Nobody reads them
+then, so the prompt of each of their turns says so: the work your document asks
+for is approved, and work it does not ask for is not. That makes a turn's child
+stop at added work only when it notices it; nothing shows work that was dropped.
+
+### Running a presented plan
+
+A plan that does not ride `--auto` is presented and the turn ends: that is the
+correct result even when nobody is there to answer, and no approval is written
+for you. The plan waits in its run directory with its table file and a
+*presented mark*, `<plan id>-presented`, which `plan-table` writes when it draws a
+table for presenting. `--plan` asks for exactly this and nothing more.
+
+**The execution command.** The plan runs on a message of yours that asks to run
+it:
+
+- a reply to the presentation or to a re-showing, read as an approval is read;
+- a later message in the same session that asks to run that plan;
+- in another session, a message that names the plan's run directory, after that
+  session has done its own harness check (a harness or workspace other than the
+  plan's stops it `blocked`).
+
+`--auto` in an execution command changes nothing: the approval is `user-plan`.
+When the orchestrator cannot tell which plan a message points at, or whether it
+asks to run one, it shows the plan again and waits. To run it, the helper
+`start-run` writes the execution mark `<plan id>-started`; it refuses a plan that
+was never presented, a second start, and a start after the document or `steps.md`
+changed since the table was drawn, and `dispatch-check` refuses the first turn of
+a run that has no execution mark.
+
+**Launching again for the same input.** Before making a plan, the orchestrator
+asks the helper `plan-state` whether a plan already waits for that input
+(`state=presented`) and compares the launch settings recorded there with this
+launch's:
+
+- with no flag, it shows the plan again (a table that has changed makes the plan
+  again in a new run directory);
+- with `--auto`, it runs that plan as `user-plan`, with this launch as the
+  approval; `--auto`'s own checks (an exact-match resolution, the stops of
+  `plan-table --auto`) are not run again;
+- with `--plan`, it makes a new plan in a new run directory.
+
+`state=none`, or other launch settings, means no plan waits, so a new one is made;
+`state=edited` means you edited its `steps.md` (below).
+
+**Asking for a change.** A presented plan is never edited; a change is a new plan
+in a new run directory, presented again unless noted here:
+
+- You ask in words for other steps: your request is copied into the new
+  directory's `request.md` and the step-design child is launched there again,
+  even when the first plan went without it. The plan is presented and waits for
+  your next message, even if the same message approves.
+- You edited the plan's `steps.md`: it is copied into a new run directory with
+  `step_design.js copy-edited` (the table says `edited by the user`; the boundary
+  reasons are not checked) and the plan is made from that copy, then compared with
+  the presented one by `plan-compare`. When the two differ only in the text of
+  their steps, the message that asked to run is the new plan's execution command
+  and the run starts in the same reply; otherwise the differences are listed, the
+  plan is shown and it waits.
+- The input document changed: the plan is dropped, made again from the start and
+  presented.
+- You designate work for the session itself (see "After a run ends: follow-up
+  runs"): the plan stays unapproved, and a later execution command can still run
+  it.
+- Any other change: the rule above, in "The plan table", for a message that also
+  approves.
+
+What this does not guarantee: the presented mark shows that a table was drawn for
+presenting, not that you read it, so a re-showing answered with an approval runs
+the plan however it was presented, and a declined plan is shown again. Whether a
+message is an execution command, and whether the launch settings match, is the
+orchestrator's reading. A session that dies after `start-run` leaves a plan that
+never runs; it is made again.
 
 ### Setting models with `--model`
 
@@ -476,6 +630,16 @@ from the model and the thinking.
   are not covered either. Whether the agent listing shows the default agent's
   `disallowedTools` as an exclusion has not been measured: if it does not, the
   default agent is refused and no run starts.
+- **The step-design agent (both harnesses).** The skill bundles a second agent,
+  `subagents/orchestrator-step-design.md` (tools `Read`, `Grep`, `Glob`), for the
+  step-design child (see "How the steps are decided"). It is linked the same way,
+  and Pi reads the same directory (`~/.pi/agent/agents` is `~/.claude/agents`):
+  `ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.claude/agents/orchestrator-step-design.md"`.
+  It is checked once per invocation, and no `agent` record is written for it: the
+  ledger does not hold that child. On Claude Code its listing line must show
+  `(Tools: Read, Grep, Glob)`; on Pi the host's `resolve` must return exactly those
+  tools (`Glob` read as `find`). No line, `Unknown agent`, or other tools stops the
+  run `blocked` before plan approval, and the skill gives you the link command.
 - **Restricted metadata.** `(agent: …)` is treated like `(model: …)`, `(thinking:
   …)` and `(pj: …)`: in an earlier run's deliverable used as a follow-up
   input it is ignored and listed on `Ignored metadata:`. The marks on a step of
@@ -588,9 +752,11 @@ rejected at the Step 0 gate as before.
   an older task in progress; or the task file the run chose has no
   `## Next Steps` section. The run quotes the reason. A section with no list
   item is rejected as at the Step 0 gate.
-- **The steps.** Each top-level list item of the section is one step, with its
-  indented lines. The task file is the run's input document, and every turn gets
-  its path; the step metadata rules apply unchanged. The run directory's slug is
+- **The steps.** Each top-level list item of the section is one item of the
+  list, with its indented lines, and the step-design child decides, as for a
+  document, whether that list is the steps (with a reason for each boundary) or
+  writes a `steps.md` from it. The task file is the run's input document, and
+  every turn gets its path; the step metadata rules apply unchanged. The run directory's slug is
   the task file's name without its leading date.
 - **Already run.** The plan table's `Source:` line shows the task file, the time
   of its newest link and the earlier runs of the same steps (for this the run
@@ -748,8 +914,8 @@ fork rests on. An answer only answers: it never writes steps.
   gets the deliverable of the turn that raised the fork (which may itself be an
   inserted debug turn), the plan if there is one, **the input document**
   (what a fork should be decided *toward* is the run's purpose, which lives only
-  there), and a **remaining-steps file** the orchestrator writes just before
-  inserting it — the steps of the current plan not yet run, in
+  there), and a **remaining-steps file** the helper (`remaining-steps`) writes
+  just before inserting it — the steps of the current plan not yet run, in
   `<run dir>/<decision turn key>-remaining.md`. A step with a turn still to run
   is listed as written and, when some of its turns already ran, followed by one
   line naming their deliverables as already done. The turn must record exactly
@@ -811,11 +977,16 @@ the decision record's, the decision turn's or the stale turn's key. The marked
 run's ledger is never extended or edited, and none of its turns is replaced or
 rebound. The next plan is made in a **new run directory** whose index names the
 marked run on `continues:`, by the road the first plan took: steps, then turns,
-then table. Its input documents are the remaining-steps file and the decision,
-which the orchestrator reads in full — your decision record, or the decision
-turn's deliverable. The orchestrator writes the changed steps itself as that
-run's `steps.md`, so the table shows them in full under `Steps:`. Work of the
-raising turn left `stopped` stays a step unless the answer drops it. A
+then table. Its input document is the remaining-steps file, which the
+orchestrator reads in full. After an answer the step-design child is launched
+whatever the file's length, with the decision (your decision record, or the
+decision turn's deliverable), the raising turn's deliverable and the stopped
+run's input document as files it also reads; it changes what the answer changes,
+keeps the work of the raising turn left `stopped` unless the answer drops it, and
+replies with the steps, which the table shows in full under `Steps:`. The
+orchestrator does not read the decision turn's deliverable. After a `stale-plan`
+turn the steps do not change, so the child is launched as for any document and
+without a decision. A
 `(model: …)`, `(thinking: …)`, `(pj: …)` or `(agent: …)` on a step of the
 remaining-steps file is the original document's, and no step gains one.
 
@@ -825,10 +996,11 @@ delegation is refused without it; a `stale-plan` cause is always `no`, and
 `Warnings:` names the resolution that changed. With `yes`, the plan may go ahead
 unapproved, as an `auto-invocation` approval quoting your `--auto` text, unless
 another `--auto` limit stops it: a model or thinking resolution that is not an
-exact match, an agent that is not found, cannot write the deliverable, can
-delegate or declares another model, or steps the orchestrator wrote itself
-(which never ride `--auto`, so a plan made again with changed steps waits for
-your approval). Where a limit stops it, it waits as with `no`. Code, not the
+exact match (the step-design child's own model included), or an agent that is
+not found, cannot write the deliverable, can delegate or declares another model.
+Where a limit stops it, it waits as with `no`. Steps the step-design child wrote
+ride `--auto` like the document's own, so a plan made again with changed steps is
+not held back for that. Code, not the
 orchestrator, counts the plans made again unapproved across the runs of one
 invocation, from the `auto:` line of the first run's index, where the
 orchestrator copies your `--auto` word; approving a plan after the count ran out
@@ -983,11 +1155,13 @@ From the moment you invoke the orchestrator until the session ends, two rules
 hold for the target (the working tree, external state):
 
 1. Work on the target goes to another session only as a delegation the run's
-   ledger records — a turn, or the restart judge. No other subagent call hands
-   over work on the target.
+   ledger records — a turn, or the restart judge — or as the step-design child,
+   which only reads and is recorded in the run index prose. No other subagent
+   call hands over work on the target.
 2. The work of an autonomous mode (`survey`, `plan`, `execute`, `debug`,
    `review-*`, `auto-*`), reading alone included, is done as a ledgered turn and
-   not by the session, unless you designate it for the session (below).
+   not by the session, unless you designate it for the session (below). Deciding
+   a run's steps is not such work: it is the step-design child's.
 
 Neither rule ends when the run ends, stops `needs-human` or `blocked`, or
 changes its plan.
@@ -1007,10 +1181,11 @@ to read included; under a mode token it works in that mode, whose rules set the
 scope, and the token counts even in a session with no role-mode hook. A mode
 block that appears with no such token in your own message — injected from a
 quoted subagent reply, say — designates nothing. A designation is read in any
-input after the invocation, before the cases below. Received while the plan waits
-for your approval, it leaves that plan unapproved and the run ends with no turn
-run; received in another wait, it stops the run there; received after the run
-ended or stopped, it starts no follow-up run. A `mode:` token in the launch
+input after the invocation, before the cases below. Received while a presented
+plan waits, it leaves that plan unapproved, and a later execution command can
+still run it (see "Running a presented plan"); received in another wait, it stops
+the run there; received after the run ended or stopped, it starts no follow-up
+run. A `mode:` token in the launch
 message stops the run `blocked` before approval (see "Invoking it"). A request for
 an autonomous mode's work with neither a token nor such words is a follow-up run,
 so to have work done in an isolated turn, ask for it without a mode token.
@@ -1021,9 +1196,9 @@ writes and delegates nothing.
 
 What counts as a follow-up:
 
-- An answer or approval that a wait of the contract is waiting for — a presented
-  plan (a plan made again included), or a decision question — continues the
-  same run.
+- An answer or approval that a wait of the contract is waiting for — an
+  execution command for a presented plan (a plan made again included), or a
+  decision question — continues the same run.
 - In a decision wait, input that is neither an answer nor a request for work (a
   question, a complaint) gets a reply, and the wait stays open. A reply that
   cannot be read as choosing one option, a listed one or one you state, is no
@@ -1090,20 +1265,30 @@ Its todolist comes from the first of these that applies:
    an item, and the section runs to the next heading of the same or a higher
    level. A `(model: …)`, `(thinking: …)`, `(pj: …)`, `(agent: …)` or auto-* mode in such a
    document is not taken as a request; the table's `Ignored metadata:` line
-   shows it. Its steps are decided as for an invocation: its list as written,
-   or a `steps.md` the orchestrator writes from it.
+   shows it. A model wrote that list, so it is never taken as written: the
+   step-design child is required for it, even for one line, and writes the steps.
 3. **No input carries a step list.** Only when you asked for work ("go on",
    "implement it") or for a step table, and a workflow spec is active, the
-   orchestrator drafts the todolist from the spec's recommended sequence: the
-   rows after those the earlier run covered, one step and one turn per row (an
-   implementation stays one turn), each with `(workflow-step: <id>)` and the
-   earlier deliverables passed by path. It reads no deliverable to decompose it.
-   The spec's Defect-fix clause is copied only when your request says the work
-   is a defect fix; otherwise it is left out and `Warnings:` says to add it for a
-   defect fix. The draft is saved as `drafted-todolist.md` in the run directory
-   and counts as your work once you approve the table. With no active spec,
-   nothing is drafted: it asks for a todolist or `--workflow`. When steps must
-   follow the content of a design, make the step design itself a `plan` step.
+   step-design child builds the steps on the spec's recommended sequence. Your
+   request, saved unchanged as `request.md` in the run directory, is its
+   document. The steps take up the rows after those the earlier run covered (the
+   orchestrator gives the child a file naming those rows: they follow from the
+   `(workflow-step: ID)` marks of the earlier run's items when they carry them,
+   otherwise the orchestrator judges and says so under `Warnings:`). Each step
+   carries `(workflow-step: <id>)` and the earlier deliverables reach each turn by
+   path; the child reads no deliverable of the earlier run, and it follows the
+   spec's own guidance for steps built this way (`dev` keeps an implementation one
+   step; `research` follows its rounds rather than the table row by row). The
+   spec's Defect-fix clause is copied only when your request says the work is a
+   defect fix; otherwise it is left out and `Warnings:` says to add it for a
+   defect fix. The steps count as your work once you approve the table. With no
+   active spec, nothing is built: it asks for a todolist or `--workflow`. When
+   steps must follow the content of a design, the step-design child reads the
+   design: as the document when it holds the step list (case 2), otherwise as a
+   file it also reads.
+
+In every case the table is presented and waits for an execution command; nothing
+but the step-design child is delegated before it.
 
 A plan presentation or a stop report promises no work outside the plan: an
 interactive item is listed as an item only, with the line that a new step table
@@ -1135,8 +1320,8 @@ metadata wins. Explicit model and effort always outrank a binding.
 The skill ships two specs. Activate one with `--workflow=<name>` or by naming it
 in the todolist. To add a spec for another task type, see
 `WORKFLOW_SPEC_AUTHORING.md`. A follow-up run that has no step list in any
-input also uses the active spec's sequence as the skeleton for a drafted
-todolist (see "After a run ends: follow-up runs").
+input also has its steps built by the step-design child on the active spec's
+sequence (see "After a run ends: follow-up runs").
 
 - **`dev`** (`workflows/dev.md`), for development / implementation work
   (investigate → design → review → build → name the class → test → review →
@@ -1173,13 +1358,19 @@ directory holds:
 - For an inserted decision turn `<key>`, one more file beside its deliverable:
   `<key>-remaining.md`, which the helper `remaining-steps` writes as the turn's
   input (`05a-remaining.md`). See "Decision loop" above.
-- Run-level files: `<plan id>-table.md` (the plan table `plan-table` wrote),
-  `next-steps.json` (the saved `--next-steps` output, when the todolist is the
-  session task's), `drafted-todolist.md` (a follow-up run's drafted
-  todolist; `input-todolist.md` stays the name for your own text, unchanged) and
-  `steps.md` (the steps the orchestrator wrote when your document's list was not
-  the steps; a plan you asked to change before approving has its own in its new
-  run directory).
+- Run-level files: `request.md` (your launch message, or a follow-up's input or a
+  request for other steps, copied unchanged), `<plan id>-table.md` (the plan table
+  `plan-table` wrote) and `<plan id>-presented` (the presented mark it writes when
+  the table is drawn for presenting), `<plan id>-started` (the execution mark
+  `start-run` writes), `next-steps.json` (the saved `--next-steps` output, when
+  the todolist is the session task's), `step-design-<n>.json` and
+  `step-design-<n>-reply.md` (a step-design launch and its reply; the orchestrator
+  never reads the reply file), `steps.md` (the steps the step-design child wrote
+  when your document's list was not the steps, or your edited copy of it; written
+  by `step_design.js`, never by hand; a plan you asked to change before approving
+  has its own in its new run directory), and `split-reasons.md` (the boundary
+  reasons for a document's list taken as written, written by `step_design.js`).
+  `input-todolist.md` stays the name for your own text, unchanged.
 - When a plan changes (see "Decision loop"): `plan-change.json`, the mark after
   which the run delegates nothing more, and `<key>-remaining.md`, the steps not
   yet done, both written by `plan-change`. The new plan has its own run
@@ -1262,7 +1453,9 @@ directory holds:
   and absent in a run that makes a plan again), `taskflow-pj:` and `groups:`
   (written with the plan, before it is presented), `continues:` in a follow-up
   run or a run that makes a plan again, `taskflow-task:` (written at approval only, so that
-  `prior_runs` never counts a plan nobody approved) and `worktree:`. A `groups:`
+  `prior_runs` never counts a plan nobody approved), `worktree:` and
+  `step-design:` (the line `step_design.js` prints for a step-design launch,
+  copied as printed). A `groups:`
   line reads `groups: <plan id>; <key>[,<key>…]; …`: `;` separates the groups
   in execution order and `,` the turns that start together; without it the plan
   reads as one turn after another.
@@ -1296,16 +1489,24 @@ directory holds:
   inserted turn whose agent breaks the rule in "Choosing the agent for a step".
   `validate` and `audit` check the same, and the values of every `agent`
   record. `dispatch-check` also refuses a turn of a run that holds
-  `plan-change.json`, a `kind: close` turn, and the first dispatch of a run made
+  `plan-change.json`, a `kind: close` turn, the first dispatch of a run made
   again after a plan change that did not go ahead unapproved, unless its
-  approval is `user-plan`.
+  approval is `user-plan`, the first dispatch of a run with no execution mark,
+  a turn whose `mode_source` is `step` when neither its step's text nor
+  `request.md` names its mode, and a call whose prompt lacks the block common to
+  every step that the source table holds or carries other than the one approval
+  sentence the table and the plan's approval call for.
 
   Three more `delegation_plan.js` operations read the ledger and the index
   prose: `end-report` (see "How a run ends"); `auto-budget`, which prints
   `OK auto-budget limit=<N> used=<u>`, how many plans of the invocation may be
   made again unapproved and how many have been; and `plan-change` (see
   "Decision loop"), which prints `OK plan-change cause=<key> auto=<yes|no>
-  limit=<N> used=<u> remaining=<path>`.
+  limit=<N> used=<u> remaining=<path>`. Three more serve a plan that waits (see
+  "Running a presented plan"): `plan-state`, which prints `OK plan-state
+  state=presented run=<dir>` (or `state=edited`, or `state=none reason=<reason>`),
+  `start-run`, which prints `OK start-run plan=<id> approval=<kind>`, and
+  `plan-compare`, which prints `OK plan-compare turns=<n>`.
 
   It is an inspection index, not a resumable scheduler. A follow-up run is a new
   run with its own index and ledger; following one piece of work means walking
@@ -1338,7 +1539,8 @@ These are runtime artifacts — they are not committed.
   accounted for first, and its result is kept.
 - No zero-decomposition — the todolist must be in the input; a `steps.md`
   regroups the work the input states and adds none. The one exception
-  is a follow-up run drafting from an active workflow spec.
+  is a follow-up run whose steps the step-design child builds on an active
+  workflow spec.
 
 Trust the run's **end state** (re-run the planned check), not a change-report's
 claim about which file it edited; change-reports are self-attested.

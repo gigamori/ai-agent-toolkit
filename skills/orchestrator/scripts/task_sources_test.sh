@@ -734,37 +734,6 @@ test('control: without the list-line condition a bulleted source is one item', (
   assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
 });
 
-const skeleton = lf('1. build it (workflow-step: build)', '2. check it (workflow-step: review)');
-const draftedCases = [
-  ['an item without the marker', lf('1. build it (workflow-step: build)', '2. check it'), 2, /drafted-todolist\.md item 2 has no \(workflow-step: ID\)/],
-  ['a request without numbered lines', request, 1, /drafted-todolist\.md item 1 has no \(workflow-step: ID\)/],
-  ['a marker only on a continuation line', lf('1. build it', '   (workflow-step: build)'), 1, /drafted-todolist\.md item 1 has no \(workflow-step: ID\)/],
-  ['a marker with an empty ID', lf('1. build it (workflow-step: )'), 1, /drafted-todolist\.md item 1 has no \(workflow-step: ID\)/],
-];
-
-test('a drafted-todolist.md whose items each carry a workflow-step marker is accepted', () => {
-  const t = ok(drive(skeleton, { count: 2 }));
-  assert.equal(t.items.length, 2);
-  const staged = stage(skeleton, { count: 2, name: 'drafted-todolist.md' });
-  assert.equal(ok(execute(staged.dir, staged.payload)).items.length, 2);
-});
-
-for (const [label, doc, count, pattern] of draftedCases) {
-  test(`a drafted-todolist.md with ${label} is refused`, () => {
-    const staged = stage(doc, { count, name: 'drafted-todolist.md' });
-    refuse(execute(staged.dir, staged.payload), pattern);
-  });
-  test(`the same text under another file name with ${label} is accepted`, () => {
-    assert.equal(ok(drive(doc, { count })).items.length, count);
-  });
-}
-
-test('control: without the drafted-todolist.md rule a request is accepted under that file name', () => {
-  const bin = mutantScript("if (document && path.basename(source.file).toLowerCase() === DRAFTED_FILE) {", 'if (false) {');
-  const staged = stage(request, { name: 'drafted-todolist.md' });
-  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
-});
-
 test('a turn key still counts as owned when an interactive row sits between its two owners', () => {
   const staged = stage(lf('# Plan', '1. a', '2. discuss', '3. b'), {
     heading: 1, rows: [{ mode: 'execute', turns: ['01'] }, { mode: 'discuss', turns: [] }, { mode: 'execute', turns: ['01'] }],
@@ -773,7 +742,7 @@ test('a turn key still counts as owned when an interactive row sits between its 
 });
 
 const original = lf('# Plan', '', '1. one', '2. two', '3. three', '4. four', '5. five');
-const written = lf('# Steps', '', '1. one and two', '2. three to five');
+const written = lf('# Steps', '', '1. one and two', '2. three to five (split: context)', '   split-reason: reads only the last three files');
 
 function stageSteps(doc, steps, { heading = 1, fromHeading = 1, count = 2, rows, omitFrom = false, from, stepsName = 'steps.md', fromFile } = {}) {
   const dir = workdir();
@@ -815,12 +784,12 @@ test('from.sha256 equals the sha256 the same document gives as the source itself
 });
 
 test('a document with no numbered line counts as one original item', () => {
-  const t = ok(driveSteps(lf('Do the thing', 'in two parts'), lf('1. part one', '2. part two'), { heading: 0, fromHeading: 0 }));
+  const t = ok(driveSteps(lf('Do the thing', 'in two parts'), lf('1. part one', '2. part two (split: context)', '   split-reason: reads other files'), { heading: 0, fromHeading: 0 }));
   assert.equal(t.source.from.items, 1);
 });
 
 test('a bulleted document is a valid original and counts no numbered line', () => {
-  const t = ok(driveSteps(lf('- a', '- b'), lf('1. a', '2. b'), { heading: 0, fromHeading: 0 }));
+  const t = ok(driveSteps(lf('- a', '- b'), lf('1. a', '2. b (split: context)', '   split-reason: reads other files'), { heading: 0, fromHeading: 0 }));
   assert.equal(t.source.from.items, 0);
 });
 
@@ -848,7 +817,7 @@ test('the marks of the original first lines are recorded in order with their ite
 });
 
 test('a step may carry any mark the document carries, whatever the spacing, and on any number of steps', () => {
-  const steps = lf('# S', '1. (model:  opus) one', '2. (model: opus) again and ( pj : proj ) too', '3. auto-plan three');
+  const steps = lf('# S', '1. (model:  opus) one', '2. (model: opus) again and ( pj : proj ) too (split: context)', '   split-reason: reads other files', '3. auto-plan three');
   const t = ok(driveSteps(markedOriginal, steps, { count: 3 }));
   assert.equal(t.items.length, 3);
 });
@@ -872,7 +841,7 @@ test('a mark on a continuation line of a step is not metadata and is not checked
 });
 
 test('a heading inside a step is rejected with its line number', () => {
-  reject(driveSteps(original, lf('# Steps', '', '1. one and two', '### Part', '2. three to five')), /steps\.md step 1 holds a heading line \(line 4\)/);
+  reject(driveSteps(original, lf('# Steps', '', '1. one and two', '### Part', '2. three to five (split: context)', '   split-reason: reads other files')), /steps\.md step 1 holds a heading line \(line 4\)/);
 });
 
 test('a heading above the list is rejected when heading_line is 0 and the list sits under a deeper heading', () => {
@@ -880,11 +849,11 @@ test('a heading above the list is rejected when heading_line is 0 and the list s
 });
 
 test('a heading above the first step is not inside any step', () => {
-  ok(driveSteps(original, lf('# Steps', '', '1. one and two', '2. three to five'), { heading: 0 }));
+  ok(driveSteps(original, lf('# Steps', '', '1. one and two', '2. three to five (split: context)', '   split-reason: reads other files'), { heading: 0 }));
 });
 
 test('a heading in a code fence of a step is not a heading', () => {
-  ok(driveSteps(original, lf('# Steps', '1. one', '   ```', '# not a heading', '   ```', '2. two')));
+  ok(driveSteps(original, lf('# Steps', '1. one', '   ```', '# not a heading', '   ```', '2. two (split: context)', '   split-reason: reads other files')));
 });
 
 test('a steps.md with no numbered line and a heading in its body is rejected', () => {
@@ -949,19 +918,14 @@ test('a from document that cannot be read, or a from heading that is not a headi
   refuse(driveSteps(original, written, { fromHeading: 2 }), /heading_line 2 is not an ATX heading/);
 });
 
-test('a drafted-todolist.md source is unaffected by from handling', () => {
-  const staged = stage(lf('1. a (workflow-step: x)'), { name: 'drafted-todolist.md' });
-  ok(execute(staged.dir, staged.payload));
-});
-
 test('control: without the heading check a step that holds a heading is accepted', () => {
   const bin = mutantScript('const stray = found.headings.findIndex((lines) => lines.length > 0);', 'const stray = -1;');
-  const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '### Part', '2. three to five'));
+  const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '### Part', '2. three to five (split: context)', '   split-reason: reads other files'));
   assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
 });
 
 test('control: without the mark check a step that adds a model is accepted', () => {
-  const bin = mutantScript('.find((mark) => !carried.has(mark))', '.find(() => false)');
+  const bin = mutantScript('if (carried.has(mark)) return false;', 'return false;');
   const staged = stageSteps(original, lf('# S', '1. (model: haiku) one and two'), { count: 1 });
   assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
 });
@@ -983,5 +947,216 @@ test('control: from.sha256 is the document hash, not the steps hash', () => {
   const bin = mutantScript('sha256: original.sha256', 'sha256: found.sha256');
   const staged = stageSteps(original, written);
   assert.notEqual(ok(execute(staged.dir, staged.payload, { bin })).source.from.sha256, sha(original));
+});
+const withReason = (mark, reasonLine, first = '1. one and two') => lf('# Steps', '', first, `2. three to five${mark}`, reasonLine);
+const boundaryAccepted = [
+  ['deliverable', ' (split: deliverable)', '   split-reason: new: review notes; previous: patch'],
+  ['context', ' (split: context)', '   split-reason: reads only the last three files'],
+  ['parallel', ' (split: parallel)', '   split-reason: runs beside step 1, saves a quarter of an hour'],
+  ['deadline', ' (split: deadline)', '   split-reason: about 2400 seconds together'],
+  ['user', ' (split: user)', '   split-reason: "three to five" apart, as asked'],
+];
+for (const [reason, mark, line] of boundaryAccepted) {
+  test(`a boundary with the split reason ${reason} is accepted and recorded beside its item`, () => {
+    const staged = stageSteps(original, withReason(mark, line));
+    fs.writeFileSync(path.join(staged.dir, 'request.md'), 'please keep  "three to five"\nin a step of its own\n');
+    const t = ok(execute(staged.dir, staged.payload));
+    assert.deepEqual(texts(t), ['one and two', 'three to five']);
+    assert.equal(t.items[0].split, undefined);
+    assert.deepEqual(t.items[1].split, { reason, text: line.replace(/^ +split-reason: /, '') });
+    assert.deepEqual(Object.keys(t.items[1]), ['item', 'text', 'mode', 'turns', 'source', 'evidence', 'split']);
+  });
+}
+
+const boundaryRefused = [
+  ['no reason at all', lf('# Steps', '', '1. one and two', '2. three to five'), /step 2 has no reason for the boundary before it/],
+  ['a reason that is not in the set', withReason(' (split: because)', '   split-reason: x'), /names the split reason "because"/],
+  ['a mark with no split-reason line', lf('# Steps', '', '1. one and two', '2. three to five (split: context)'), /no split-reason line right after it/],
+  ['a split-reason line with no mark', lf('# Steps', '', '1. one and two', '2. three to five', '   split-reason: x'), /split-reason line but no \(split: \.\.\.\) mark/],
+  ['a mark on the first step', lf('# Steps', '', '1. one and two (split: context)', '   split-reason: x', '2. three to five (split: context)', '   split-reason: y'), /first step has no boundary/],
+  ['a deliverable with the same name on both sides', withReason(' (split: deliverable)', '   split-reason: new: Notes; previous: notes'), /same deliverable name/],
+  ['a deliverable in the wrong form', withReason(' (split: deliverable)', '   split-reason: the notes'), /must read "new: <name>; previous: <name>"/],
+  ['a parallel partner that does not exist', withReason(' (split: parallel)', '   split-reason: beside step 7'), /number of another existing step/],
+  ['a parallel partner that is the step itself', withReason(' (split: parallel)', '   split-reason: beside step 2'), /number of another existing step/],
+  ['a deadline with no number', withReason(' (split: deadline)', '   split-reason: too slow together'), /estimated seconds as a number/],
+  ['a user reason with no quote', withReason(' (split: user)', '   split-reason: the user asked'), /must quote the user's request/],
+  ['a user quote the request does not hold', withReason(' (split: user)', '   split-reason: "something else"'), /quotes "something else"/],
+];
+for (const [label, steps, pattern] of boundaryRefused) {
+  test(`a boundary with ${label} is exit 64`, () => {
+    const staged = stageSteps(original, steps);
+    fs.writeFileSync(path.join(staged.dir, 'request.md'), 'keep three to five apart\n');
+    reject(execute(staged.dir, staged.payload), pattern);
+  });
+}
+
+test('a user reason with no request.md beside the input is exit 64', () => {
+  reject(driveSteps(original, withReason(' (split: user)', '   split-reason: "three to five"')), /request\.md is not beside the input file/);
+});
+
+const mutantCases = [
+  ['the missing-reason check', 'return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);', 'return { reason: null, exempt: "marks" };',
+    lf('# Steps', '', '1. one and two', '2. three to five')],
+  ['the same-deliverable check', 'if (squeeze(names[1]).toLowerCase() === squeeze(names[2]).toLowerCase()) {', 'if (false) {', withReason(' (split: deliverable)', '   split-reason: new: Notes; previous: notes')],
+  ['the parallel partner check', 'if (!partners.some((partner) => partner >= 1 && partner <= count && partner !== number)) {', 'if (false) {', withReason(' (split: parallel)', '   split-reason: beside step 7')],
+  ['the deadline number check', 'if (!/\\d/.test(text)) invalid(', 'if (false) invalid(', withReason(' (split: deadline)', '   split-reason: too slow together')],
+  ['the user quote check', 'const missing = quotes.find((quote) => !request.includes(quote));', 'const missing = undefined;', withReason(' (split: user)', '   split-reason: "something else"')],
+];
+for (const [label, target, replacement, steps] of mutantCases) {
+  test(`control: without ${label} a boundary it rejects is accepted`, () => {
+    const bin = mutantScript(target, replacement);
+    const staged = stageSteps(original, steps);
+    fs.writeFileSync(path.join(staged.dir, 'request.md'), 'keep three to five apart\n');
+    assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
+  });
+}
+
+const modeOriginal = lf('# Plan', '1. auto-survey look', '2. auto-execute change');
+const modeSteps = lf('# S', '1. auto-survey look', '2. auto-execute change');
+test('a different mode alone does not excuse a boundary', () => {
+  reject(driveSteps(modeOriginal, modeSteps), /step 2 has no reason for the boundary before it/);
+});
+
+const markOriginal = lf('# Plan', '1. (model: opus) look', '2. change', '3. (effort: basic) a', '4. (effort: ultra) b');
+test('a model the document gives to one side excuses the boundary without a reason', () => {
+  const t = ok(driveSteps(lf('# Plan', '1. (model: opus) look', '2. change'), lf('# S', '1. (model: opus) look', '2. change'), { count: 2 }));
+  assert.deepEqual(t.items[1].split, { reason: null, exempt: 'marks' });
+});
+test('two efforts the document gives excuse the boundary between them', () => {
+  const t = ok(driveSteps(markOriginal, lf('# S', '1. (effort: basic) a', '2. (effort: ultra) b'), { count: 2 }));
+  assert.deepEqual(t.items[1].split, { reason: null, exempt: 'marks' });
+});
+test('an effort the document does not give excuses nothing', () => {
+  reject(driveSteps(markOriginal, lf('# S', '1. (effort: basic) a', '2. (effort: pro) b'), { count: 2 }), /step 2 has no reason for the boundary before it/);
+});
+test('control: without the marks excuse a differing model needs a reason', () => {
+  const bin = mutantScript('if (marksDiffer) return { reason: null, exempt: "marks" };', '');
+  const staged = stageSteps(lf('# Plan', '1. (model: opus) look', '2. change'), lf('# S', '1. (model: opus) look', '2. change'), { count: 2 });
+  reject(execute(staged.dir, staged.payload, { bin }), /step 2 has no reason for the boundary/);
+});
+
+test('a steps.md the user edited needs no reasons and shows them as the user\'s own', () => {
+  const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '2. three to five'));
+  staged.payload.userEdited = true;
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.deepEqual(t.items[1].split, { reason: 'user-edited' });
+  assert.equal(t.items[0].split, undefined);
+});
+test('a user-edited steps.md still has its marks taken out of the text', () => {
+  const staged = stageSteps(original, written);
+  staged.payload.userEdited = true;
+  assert.deepEqual(texts(ok(execute(staged.dir, staged.payload))), ['one and two', 'three to five']);
+});
+test('control: without the user-edited exemption an edited steps.md without reasons is rejected', () => {
+  const bin = mutantScript('input.userEdited === true ? { reason: "user-edited" } : judge(index, split, label, carriedEfforts)', 'judge(index, split, label, carriedEfforts)');
+  const staged = stageSteps(original, lf('# Steps', '', '1. one and two', '2. three to five'));
+  staged.payload.userEdited = true;
+  reject(execute(staged.dir, staged.payload, { bin }), /step 2 has no reason/);
+});
+test('userEdited on a source that is not steps.md is exit 64', () => {
+  const staged = stage(lf('1. a'), {});
+  staged.payload.userEdited = true;
+  reject(execute(staged.dir, staged.payload), /accepted only for steps\.md/);
+});
+
+const commonSteps = (...head) => lf('# Steps', '', ...head, '1. one and two', '2. three to five (split: context)', '   split-reason: reads other files');
+test('a common block before the first numbered line is recorded for the whole run', () => {
+  const t = ok(driveSteps(original, commonSteps('Common to every step:', 'Keep to the document.', 'Report once.', '')));
+  assert.equal(t.common, 'Keep to the document.\nReport once.');
+  assert.deepEqual(texts(t), ['one and two', 'three to five']);
+});
+test('a steps.md with no block records none', () => {
+  assert.equal(Object.hasOwn(ok(driveSteps(original, written)), 'common'), false);
+});
+test('text before the first numbered line that does not start the common block is exit 64', () => {
+  reject(driveSteps(original, commonSteps('Be careful here.', '')), /does not start with "Common to every step:"/);
+});
+test('a common block with nothing after its mark is exit 64', () => {
+  reject(driveSteps(original, commonSteps('Common to every step:', '')), /with nothing after it/);
+});
+test('control: without the preamble check an unmarked preface is accepted', () => {
+  const bin = mutantScript('if (loose[0].text.trim() !== COMMON_MARK) {', 'if (false) {');
+  const staged = stageSteps(original, commonSteps('Be careful here.', 'Twice.', ''));
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
+});
+
+const specText = lf('# Workflow spec: x', '', '## Recommended step sequence', '', '| id | mode | effort | task |', '|---|---|---|---|', '| build | execute | (infer) | Build |', '| review | review-dev | (infer) | Review |', '', '## Other', '| zzz | a | b | c |');
+function driveWorkflow(steps, { count = 2 } = {}) {
+  const staged = stageSteps(original, steps, { count });
+  const spec = path.join(staged.dir, 'spec.md');
+  fs.writeFileSync(spec, specText);
+  staged.payload.workflowSpec = spec;
+  return staged;
+}
+test('steps tied to different rows of the workflow excuse the boundary and need no matching mark in the document', () => {
+  const staged = driveWorkflow(lf('# S', '1. one (workflow-step: build)', '2. two (workflow-step: review)'));
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.deepEqual(t.items[1].split, { reason: null, exempt: 'workflow-step' });
+});
+test('a workflow step the spec does not list is exit 64', () => {
+  const staged = driveWorkflow(lf('# S', '1. one (workflow-step: build)', '2. two (workflow-step: other)'));
+  reject(execute(staged.dir, staged.payload), /an ID the workflow spec does not list/);
+});
+test('the same workflow step on two next steps needs a reason on that boundary', () => {
+  const staged = driveWorkflow(lf('# S', '1. one (workflow-step: build)', '2. two (workflow-step: build) (split: deliverable)', '   split-reason: new: tests; previous: code'));
+  assert.equal(ok(execute(staged.dir, staged.payload)).items[1].split.reason, 'deliverable');
+  const bare = driveWorkflow(lf('# S', '1. one (workflow-step: build)', '2. two (workflow-step: build)'));
+  reject(execute(bare.dir, bare.payload), /step 2 has no reason for the boundary before it/);
+});
+test('the same workflow step on steps that are not next to each other is exit 64', () => {
+  const staged = driveWorkflow(lf('# S', '1. a (workflow-step: build)', '2. b (workflow-step: review)', '3. c (workflow-step: build)'), { count: 3 });
+  reject(execute(staged.dir, staged.payload), /repeats workflow step build without being next to/);
+});
+test('control: without the unknown-ID check a step the spec does not list is accepted', () => {
+  const bin = mutantScript('if (!workflowIds.has(step[1])) invalid(', 'if (false) invalid(');
+  const staged = driveWorkflow(lf('# S', '1. one (workflow-step: build)', '2. two (workflow-step: other)'));
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
+});
+test('control: without the adjacency check a repeated step is accepted', () => {
+  const bin = mutantScript('if (seen.has(id) && seen.get(id) !== index - 1) {', 'if (false) {');
+  const staged = driveWorkflow(lf('# S', '1. a (workflow-step: build)', '2. b (workflow-step: review)', '3. c (workflow-step: build) (split: context)', '   split-reason: reads other files'), { count: 3 });
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 3);
+});
+test('workflowSpec that is not an absolute path is exit 64', () => {
+  const staged = stageSteps(original, written);
+  staged.payload.workflowSpec = 'spec.md';
+  reject(execute(staged.dir, staged.payload), /workflowSpec must be an absolute path/);
+});
+
+const reasonsFile = lf('2. (split: context)', '   split-reason: reads other files', '3. (split: deliverable)', '   split-reason: new: report; previous: patch');
+function stageReasons(content, doc = lf('1. a', '2. b', '3. c'), count = 3) {
+  const staged = stage(doc, { count });
+  if (content !== null) fs.writeFileSync(path.join(staged.dir, 'split-reasons.md'), content);
+  return staged;
+}
+test('a document read as it is takes its boundary reasons from split-reasons.md beside the input', () => {
+  const staged = stageReasons(reasonsFile);
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.equal(t.items[0].split, undefined);
+  assert.deepEqual(t.items[1].split, { reason: 'context', text: 'reads other files' });
+  assert.deepEqual(t.items[2].split, { reason: 'deliverable', text: 'new: report; previous: patch' });
+  assert.deepEqual(texts(t), ['a', 'b', 'c']);
+});
+test('a document with no split-reasons.md records no reasons and is checked for none', () => {
+  const staged = stageReasons(null);
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.equal(t.items.some((row) => row.split !== undefined), false);
+});
+test('a boundary of a document with no entry in split-reasons.md is exit 64', () => {
+  const staged = stageReasons(lf('2. (split: context)', '   split-reason: reads other files'));
+  reject(execute(staged.dir, staged.payload), /split-reasons\.md entry 3 has no reason for the boundary/);
+});
+test('an entry of split-reasons.md that names no boundary is exit 64', () => {
+  const staged = stageReasons(`${reasonsFile}5. (split: context)\n   split-reason: x\n`);
+  reject(execute(staged.dir, staged.payload), /entry numbered 5: the boundaries are before steps 2 to 3/);
+});
+test('an entry of split-reasons.md with a reason outside the set is exit 64', () => {
+  const staged = stageReasons(lf('2. (split: whim)', '   split-reason: x', '3. (split: context)', '   split-reason: y'));
+  reject(execute(staged.dir, staged.payload), /names the split reason "whim"/);
+});
+test('control: without the entry check a boundary missing from split-reasons.md is accepted', () => {
+  const bin = mutantScript('return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);', 'return { reason: null, exempt: "marks" };');
+  const staged = stageReasons(lf('2. (split: context)', '   split-reason: reads other files'));
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 3);
 });
 NODE

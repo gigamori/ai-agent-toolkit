@@ -31,7 +31,24 @@ const p = resolve('local');
 assert.equal(p.status, 0, p.stderr);
 const project = JSON.parse(p.stdout);
 const binding = 'host-ref:approved;$*';
-const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', role:null, task:'検査資料を読み、結果を報告する。', part:null,
+const runDir = path.join(ws, 'tmp', 'runs', 'run');
+fs.mkdirSync(runDir, {recursive:true});
+const documentPath = path.join(ws, 'design $&.md');
+const common = 'Keep the public API unchanged.\nRun the whole suite before you report.';
+const tableSource = {kind:'document', file:path.join(runDir, 'input-todolist.md'), heading_line:0, sha256:'d'.repeat(64)};
+const stepsSource = {kind:'document', file:path.join(runDir, 'steps.md'), heading_line:0, sha256:'e'.repeat(64),
+  from:{file:documentPath, heading_line:0, sha256:'d'.repeat(64), items:2, marks:[]}};
+const rows = [{item:1, text:'a', mode:'execute', turns:['01'], source:'user', evidence:{approvalRef:'ap1'}}];
+function table(name, content) {
+  const file = path.join(runDir, name);
+  fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  return file;
+}
+const plainTable = table('r0-task-sources.json', {plan:'r0', source:tableSource, items:rows});
+const commonTable = table('r1-task-sources.json', {plan:'r1', source:tableSource, items:rows, common});
+const stepsTable = table('r2-task-sources.json', {plan:'r2', source:stepsSource, items:rows, common});
+const bareStepsTable = table('r3-task-sources.json', {plan:'r3', source:stepsSource, items:rows});
+const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', approval:'user-plan', sources:plainTable, role:null, task:'検査資料を読み、結果を報告する。', part:null,
   inputs:[path.join(other, 'rules.md')], project, deliverable:path.join(ws,'01-execute.md'),
   agent:'general-purpose', expectedResolution:binding, timeout:1800};
 let count = 0;
@@ -211,6 +228,94 @@ if (process.argv[3] === '--negative-control') {
     checkRejected(generate({taskSource:undefined}),/taskSource/);
     checkRejected(generate({taskSource:'inferred'}),/taskSource/);
     checkRejected(generate({mode:'auto-debug'}),/mode: invalid/);
+  });
+  const fragmentText = JSON.parse(fs.readFileSync(path.join(scripts, 'prompt_fragments.json'), 'utf8'));
+  const autoSteps = fragmentText.autoStepsTask.replaceAll('<document path>', () => documentPath);
+  const approvalParagraphs = (prompt) => prompt.split('\n\n').filter((paragraph) => paragraph.startsWith('Approval in this run:'));
+  test('steps a model wrote for a run started with --auto get the auto-steps approval naming their document', () => {
+    for (const mode of ['execute', 'auto-plan', 'survey']) {
+      assert.deepEqual(approvalParagraphs(args({mode, sources:stepsTable, approval:'auto-invocation'}).task), [autoSteps]);
+      assert.deepEqual(approvalParagraphs(args({mode, sources:bareStepsTable, approval:'auto-invocation'}).task), [autoSteps]);
+    }
+    assert.ok(autoSteps.includes(documentPath), 'the document path is not substituted verbatim');
+  });
+  test('the user-approved sentence stays for a plan the user approved and for the document\'s own steps under --auto', () => {
+    assert.deepEqual(approvalParagraphs(args({sources:stepsTable, approval:'user-plan'}).task), [fragmentText.approvedTask]);
+    assert.deepEqual(approvalParagraphs(args({sources:commonTable, approval:'auto-invocation'}).task), [fragmentText.approvedTask]);
+    assert.deepEqual(approvalParagraphs(args({sources:plainTable, approval:'auto-invocation'}).task), [fragmentText.approvedTask]);
+  });
+  test('a Task line a model wrote keeps the model sentence whatever the approval and the table', () => {
+    assert.deepEqual(approvalParagraphs(args({taskSource:'model', sources:stepsTable, approval:'auto-invocation'}).task), [fragmentText.modelTask]);
+  });
+  test('modes that never ask carry no approval sentence and need no approval kind', () => {
+    for (const overrides of [{mode:'debug', kind:'recovery-debug'}, {mode:'review-doc'}, {kind:'decision-turn', mode:'review-dev', remaining:path.join(ws,'02a-remaining.md')}]) {
+      const input = {...overrides, taskSource:undefined, approval:undefined, sources:stepsTable};
+      assert.deepEqual(approvalParagraphs(args(input).task), []);
+    }
+  });
+  test('an asking mode needs a known approval kind', () => {
+    checkRejected(generate({approval:undefined}), /approval: expected user-plan or auto-invocation/);
+    checkRejected(generate({approval:'derived'}), /approval: expected user-plan or auto-invocation/);
+  });
+  const commonParagraph = `Common to every step:\n${common}`;
+  test('the block common to every step reaches every turn kind after its Task and Part lines and before its approval and inputs', () => {
+    const cases = [{}, {mode:'review-doc', taskSource:undefined}, {kind:'recovery-debug', mode:'debug', taskSource:undefined},
+      {kind:'recovery-reexecute'}, {kind:'decision-turn', mode:'review-dev', taskSource:undefined, remaining:path.join(ws,'02a-remaining.md')},
+      {kind:'decision-rerun', mode:'review-dev', taskSource:undefined}];
+    for (const overrides of cases) {
+      for (const sources of [commonTable, stepsTable]) {
+        const prompt = args({...overrides, sources, part:'Own this split.', approval:'auto-invocation'}).task;
+        const paragraphs = prompt.split('\n\n');
+        const at = paragraphs.indexOf(commonParagraph);
+        assert.notEqual(at, -1, `no common block for ${JSON.stringify(overrides)}`);
+        assert.equal(paragraphs.filter((paragraph) => paragraph.startsWith('Common to every step:')).length, 1);
+        assert.equal(paragraphs[at - 1], 'Part: Own this split.');
+        assert.ok(paragraphs[at + 1].startsWith('Approval in this run:') || paragraphs[at + 1].startsWith('Context to read:'));
+      }
+    }
+  });
+  test('a table without a common block adds no common paragraph', () => {
+    assert.ok(!args({}).task.includes('Common to every step:'));
+    assert.ok(!args({sources:bareStepsTable}).task.includes('Common to every step:'));
+  });
+  test('the common block is held to the task\'s project-tag rules', () => {
+    const tagged = table('r4-task-sources.json', {plan:'r4', source:tableSource, items:rows, common:'Keep it small.\npj:foreign'});
+    checkRefused(generate({sources:tagged}), /common:2: bare project tag/);
+    const quoted = table('r5-task-sources.json', {plan:'r5', source:tableSource, items:rows, common:'Quote `pj:foreign` as written.'});
+    assert.ok(args({sources:quoted}).task.includes('Common to every step:\nQuote `pj:foreign` as written.'));
+  });
+  test('the source table is input: a missing, unreadable or malformed table emits no launch arguments', () => {
+    checkRejected(generate({sources:undefined}), /sources: expected absolute path/);
+    checkRejected(generate({sources:'r0-task-sources.json'}), /sources: expected absolute path/);
+    checkRejected(generate({sources:path.join(runDir, 'absent-task-sources.json')}), /sources: cannot read the source table: ENOENT/);
+    checkRejected(generate({sources:table('bad-task-sources.json', '{not json')}), /sources: cannot read the source table: not valid JSON/);
+    checkRejected(generate({sources:table('array-task-sources.json', [])}), /sources: the source table is not an object with a source/);
+    checkRejected(generate({sources:table('nosource-task-sources.json', {plan:'r6', items:rows})}), /sources: the source table is not an object with a source/);
+    checkRejected(generate({sources:table('blank-task-sources.json', {plan:'r7', source:tableSource, items:rows, common:' '})}), /sources: common must be non-empty text/);
+    checkRejected(generate({sources:table('number-task-sources.json', {plan:'r8', source:tableSource, items:rows, common:3})}), /sources: common must be non-empty text/);
+    checkRejected(generate({sources:table('from-task-sources.json', {plan:'r9', source:{...stepsSource, from:{...stepsSource.from, file:'design.md'}}, items:rows})}), /sources: source\.from\.file must be an absolute path/);
+  });
+  test('control: an assembler that ignores the approval kind gives auto steps the user-approved sentence', () => {
+    const copy = scratchCopy();
+    const file = path.join(copy, 'scripts', 'assemble_turn.js');
+    const source = fs.readFileSync(file, 'utf8');
+    const choice = 'input.approval === "auto-invocation" && from !== null';
+    assert.ok(source.includes(choice));
+    fs.writeFileSync(file, source.replace(choice, 'false'));
+    const r = generate({sources:stepsTable, approval:'auto-invocation'}, file);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(approvalParagraphs(JSON.parse(r.stdout).task), [fragmentText.approvedTask]);
+  });
+  test('control: an assembler that drops the common block emits a prompt without it', () => {
+    const copy = scratchCopy();
+    const file = path.join(copy, 'scripts', 'assemble_turn.js');
+    const source = fs.readFileSync(file, 'utf8');
+    const push = 'if (sourceTable.common !== undefined) pieces.push(`${COMMON_MARK}\\n${sourceTable.common}`);';
+    assert.ok(source.includes(push));
+    fs.writeFileSync(file, source.replace(push, ''));
+    const r = generate({sources:commonTable}, file);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!JSON.parse(r.stdout).task.includes(commonParagraph));
   });
   test('retry changes only deliverable and approved attempt deadline on Pi', () => {
     const first = args({});

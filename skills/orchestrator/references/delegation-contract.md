@@ -235,7 +235,7 @@ What the plan table and the approval do with the record:
   a not-found agent, an agent that cannot write the deliverable, a Claude
   Code agent that can start a subagent and a declared-model mismatch make it
   exit 1 with `VIOLATION auto-stop:` lines, and
-  the run stops before any delegation, as `needs-human`.
+  the run stops before any turn is delegated, as `needs-human`.
 - `agent` and `agent_scope` ride the approval: a call naming another agent or
   scope is refused (§8). The record is a copy made at planning; a definition
   that changes before the call is not detected.
@@ -298,18 +298,30 @@ Approval ties a plan to a user event. Three kinds:
   difference (a new `Warnings:`, a new run on the `Same todolist:` line, a
   model or thinking resolution that is not an `exact` match, a row or a cell
   nobody asked for, a table that cannot be approved) is shown and waits. A
-  change to the steps themselves (merging, splitting, rewording, dropping or
-  reordering them) never rides the same message: it is written as the new run
-  directory's `steps.md`, shown in full by the table's `Steps:` block, and the
-  plan waits for the user's next message. A discarded version has no
-  approval record.
-  The helper does not compare the two versions, and it cannot tell that the
-  message was an approval (§8). A plan that rides `--auto` is not covered:
-  nothing is presented.
+  change to the steps asked for in words never rides the same message: the
+  step-design child writes the new run directory's `steps.md`, shown in full
+  by the table's `Steps:` block, and the plan waits for the user's next
+  message. A `steps.md` the user edited is copied into a new run directory;
+  when `plan-compare` (§8) finds its turns differing from the presented ones
+  only in their text, the message that asked to run it is its approval. A
+  discarded version has no approval record.
+  The approving message is an execution command (`SKILL.md`, Turn plan): a
+  reply to the presentation or a re-showing, a later message of the same
+  session asking to run the plan, or a message of another session naming its
+  run directory. A launch with `--auto` for an input whose plan waits
+  presented is also one, with that launch as `event_ref`: the plan runs as
+  `user-plan`, and the `auto-invocation` conditions below are not checked
+  again. `start-run` (§8) refuses a `user-plan` start for a plan that was
+  never presented, or whose document or `steps.md` changed since it was
+  drawn. Apart from `plan-compare`, the helper does not compare two versions,
+  and it cannot tell that the message was an approval (§8). A plan that rides
+  `--auto` is not covered: nothing is presented.
 - `auto-invocation` — the user's actual `--auto[=N]` invocation instruction;
   its `event_ref` quotes that text, `--auto` included. It approves the
   invocation's first plan, and a plan made again for which `plan-change`
-  answered `auto=yes` (§7). Code counts the plans made again unapproved,
+  answered `auto=yes` (§7); steps the step-design child wrote ride it too.
+  `start-run` refuses an `auto-invocation` start for a plan that was
+  presented. Code counts the plans made again unapproved,
   across the runs of the invocation, up to `N` (`--auto` alone is 2,
   `--auto=0` is none); a plan made again because a resolution changed is
   never one of them.
@@ -632,6 +644,20 @@ still passes the existing deadline, record, citation and end-marker checks;
 the 900-second issue deadline and one-judge-per-attempt apply independently
 of any host-side stale prevention.
 
+**The step-design child.** The delegation that decides a plan's steps
+(`SKILL.md`, Step design) is planning, not a turn: no `turn`, `delegation` or
+`attempt` record, no approval in front of it, and `validate`, `audit` and
+`dispatch-check` do not see it. Its record is the `step-design:` line
+`scripts/step_design.js` prints, copied into index prose, and the files it
+writes (`step-design-<n>.json`, `step-design-<n>-reply.md`). Its model is
+effort `ultra` (policy), resolved before the launch as a turn's is; a
+resolution that is not `exact` needs the user's approval first, `--auto`
+included. Its agent is the bundled read-only `orchestrator-step-design`, never
+`general-purpose`. It is launched at most twice per run directory, and its
+reply is taken only after the helper has read, from the child's own record,
+that it held read tools alone. That its model and deadline were the ones
+recorded is not checked by code.
+
 ## 7. Making a plan again; ledgers an earlier build wrote
 
 A run holds one plan. When an answer to a decision changes the remaining
@@ -686,7 +712,13 @@ source tables, the index prose's `auto:` and `continues:` lines and
 table from the ledger, the source table, the saved `next-steps.json` and the
 prose lines `taskflow-pj:` and `groups:`, and the other run directories beside
 the run (below); it needs no approval record, writes
-`<plan id>-table.md` and prints the same text. It refuses (exit 1) a turn record missing a field the
+`<plan id>-table.md` and prints the same text. Its eleventh column, `Split
+reason`, shows each item's boundary reason from the source table, and
+`Mode / Role` adds a turn's `mode_source` in brackets. Drawn without
+`--auto`, a table it writes new also gets the presented mark
+`<plan id>-presented`; drawn without `--auto` where a table with the same
+bytes but no mark exists (one drawn with `--auto`), it refuses (exit 1), so a
+table drawn with `--auto` is never marked presented afterwards. It refuses (exit 1) a turn record missing a field the
 table needs, a source item that neither is interactive nor owns a turn, a
 planned turn in no item or in two, a `taskflow-pj:` or `groups:` line that
 names a planned turn 0 or two or more times, and a turn that names an agent
@@ -704,8 +736,8 @@ native route, and an item with a mode that only route-parent turns carry.
 
 Below the table `plan-table` prints `Source:`, `Same todolist:`,
 `Agents:` and `Ignored metadata:`, and, when the source table records `from`
-(steps the orchestrator wrote as `steps.md`), a last `Steps:` block with every
-step in full. `Source:` then adds the document the steps were written from and
+(steps the step-design child wrote as `steps.md`), a last `Steps:` block with the
+block common to every step, when the table has one, and every step in full. `Source:` then adds the document the steps were written from and
 its numbered-line count, and `Ignored metadata:` lists the document's
 `(model:)`, `(thinking:)`, `(pj:)`, `(agent:)`, `(workflow-step:)` and auto-*
 marks that no step carries (all of them, when the document is a deliverable of
@@ -800,6 +832,43 @@ is the deadline, and a `--deadline` that disagrees with it is refused. `validate
 and `audit` check the field's presence and shape, and the first-attempt and
 re-run comparisons.
 
+`plan-state --file <run>/index.md [--input <file>]` answers whether the run
+holds a plan that waits presented: `OK plan-state state=presented run=<dir>`,
+`state=edited` when only its `steps.md` changed since it was drawn, or
+`OK plan-state state=none reason=<reason>` — not the initial plan alone, no
+presented mark, started (an execution mark or a `delegation` record),
+approved (`approvals.jsonl` holds the plan's `approval_ref`), no source
+table, another input than `--input` (the source table's `file` or
+`from.file`), or a document whose hash changed. It does not read the launch
+settings: comparing them is the caller's. `start-run --file
+<run>/index.md --approval user-plan|auto-invocation` checks the source
+table's hashes against the files (a changed document or `steps.md` is a
+refusal), requires the presented mark for `user-plan` and its absence for
+`auto-invocation`, and creates the execution mark `<plan id>-started`
+exclusively, printing `OK start-run plan=<id> approval=<kind>`; a second
+start is a refusal. `dispatch-check` refuses the first dispatch (no
+`delegation` record) of a run directory without that mark. `plan-compare
+--file <new>/index.md --previous <old>/index.md` compares two runs' initial
+plans apart from the text of their steps — the turn count, and each turn's
+key, mode, effort, resolved model, agent, scope and deadline, and the
+`groups:` line — printing `OK plan-compare turns=<n>`, or one `VIOLATION`
+line per difference and exit 1.
+
+`dispatch-check` also reads the saved call's prompt (Pi: `task`; Claude
+Code: `prompt`) against the turn's plan's source table, when that table can
+be read: the table's block common to every step must be a paragraph of it,
+and a turn whose mode is `plan`, `survey` or `execute` (auto-* included)
+must carry exactly one paragraph beginning `Approval in this run:`, the one
+the item listing the turn (or its originating turn) and the plan's approval
+call for (`references/turn-assembly.md`). An item a model wrote calls for the
+model sentence; a table with `source.from` under an `auto-invocation`
+approval calls for the sentence that says nobody read the steps; any other
+for the user-approved one. With `source.from` and no approval record for
+the plan it is a violation; with no item listing the turn the sentence is
+not checked. It refuses a turn whose `mode_source` is `step` when the mode
+is named neither in the item's text nor in `request.md`, which `audit`
+checks too.
+
 `end-report --file <run>/index.md` reports the run's state from its ledger
 (`SKILL.md` Execution 9). A step is a planned turn no amendment superseded;
 its records are the `turn` and human `decision` records whose key is the
@@ -847,7 +916,8 @@ key is exit 64. It does not judge whether the answer changes the remaining
 steps, and it cannot tell that the `auto:` line copies the invocation.
 
 Exit codes of `remaining-steps`, `plan-table`, `dispatch-check`, `end-report`, `auto-budget`, `plan-change`,
-`task_sources.js` and `assemble_turn.js`: `64` means nothing was published — the command line, or a
+`plan-state`, `start-run`, `plan-compare`, `task_sources.js`, `assemble_turn.js` and
+`step_design.js`: `64` means nothing was published — the command line, or a
 file the caller wrote for this call (request, input, call, and for
 `task_sources.js` a missing `steps.md` or one failing its `steps.md` checks), is missing,
 unreadable, not JSON or has wrong fields — and the caller may correct that
@@ -860,6 +930,9 @@ naming that run; any other exit 1 of `dispatch-check`, one with another
 `VIOLATION` line included, is `blocked`); `70` is a defect and the run stops.
 `end-report` exits 0 in both states; its exit 1 means the run cannot be read
 as ended.
+`step_design.js` exit 1 on a reply says what follows: `not taken, launch
+again`, `not taken, stop needs-human` or `not taken, stop blocked`
+(`SKILL.md`, Step design).
 `task_sources.js`, `remaining-steps`, `plan-change` and `plan-table` never overwrite a file they
 wrote: run again with unchanged state they find the same bytes and report OK;
 any other existing file is a refusal. Existing content of a ledger, source

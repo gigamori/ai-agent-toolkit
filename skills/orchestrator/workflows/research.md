@@ -8,7 +8,7 @@ Evidence-led research for answering a bounded question for a stated audience.
 
 The input document supplies the question, audience, scope, time range, authorized source classes, requested deliverables, acceptable uncertainty, and the absolute path the report is written to. This workflow may refine the research plan inside those bounds, but it must not silently change them.
 
-The input todolist must already contain the steps to run and, for each step, the earlier steps whose deliverables it needs (see Artifact flow). Optional steps are not inserted automatically. A follow-up run asked for work, with no step list in any of its inputs, drafts that todolist from this sequence (see Drafting a follow-up run's todolist).
+The input todolist must already contain the steps to run and, for each step, the earlier steps whose deliverables it needs (see Artifact flow). Optional steps are not inserted automatically. A follow-up run asked for work, with no step list in any of its inputs, has its steps built on this sequence by the orchestrator's step-design child (see Building a follow-up run's steps).
 
 ## Recommended step sequence
 
@@ -42,17 +42,17 @@ The orchestrator warns when a todolist omits a recommended row. A warning naming
 
 An unresolved question may remain explicitly labeled as unknown rather than trigger unbounded search.
 
-## Drafting a follow-up run's todolist
+## Building a follow-up run's steps
 
-Only while this workflow is active, the orchestrator drafts the todolist of a follow-up run from the sequence above. It reads no deliverable to do so, which sets these limits:
+Only while this workflow is active, the orchestrator's step-design child builds the steps of a follow-up run on the sequence above. It reads no deliverable to do so, which sets these limits:
 
-- The draft follows the rounds above, not the table row by row: the first-round rows the earlier run did not cover, or a second round. A row the earlier run covered is left out; the warning for omitted rows may name it, as expected.
+- The steps follow the rounds above, not the table row by row: the first-round rows the earlier run did not cover, or a second round. A row the earlier run covered is left out; the warning for omitted rows may name it, as expected.
 - Every step carries `(workflow-step: ID)`, names its step id in its text, and receives the input document the earlier run took and this workflow file (or the step's policy artifact) by absolute path, as Policy delivery requires. The earlier run's deliverables reach a step by absolute path.
-- `scout` with `refine-plan` is drafted only when the follow-up input says terminology or the entity set is too unclear to plan against; the orchestrator cannot read that in the `method` plan. `revise` with `recheck` is drafted, as the first-round paragraph says.
-- `gap-fill` names its gaps in its own text (see Gap-fill), and the orchestrator cannot take them from the `reason` deliverable. A second round is drafted only when the follow-up input names the gaps; otherwise it is not drafted and the orchestrator asks for a todolist.
-- A drafted step permits external retrieval only when the follow-up input explicitly does.
+- `scout` with `refine-plan` is built only when the follow-up input says terminology or the entity set is too unclear to plan against; the child cannot read that in the `method` plan. `revise` with `recheck` is built, as the first-round paragraph says.
+- `gap-fill` names its gaps in its own text (see Gap-fill), and the child cannot take them from the `reason` deliverable. A second round is built only when the follow-up input names the gaps; otherwise the orchestrator asks for a todolist instead of launching the child for one.
+- A step built this way permits external retrieval only when the follow-up input explicitly does.
 
-The user approves the step table before anything is delegated.
+The user approves the step table before any turn is delegated.
 
 ## Artifact flow
 

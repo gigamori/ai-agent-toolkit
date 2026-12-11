@@ -36,6 +36,12 @@
 // Exit 0 written. Exit 1 refused (no record, unreadable, output exists).
 // Exit 64 usage. Exit 70 internal.
 //
+// Required as a module it runs nothing and gives the readers of a record:
+// piReply / ccReply (the last reply, as above) and piTools / ccTools (the
+// names of the tools the host gave the child: on Pi the `toolsAdded` of every
+// system message, on Claude Code the `shape.tools` of every api-request-shape
+// entry; null when the record holds none).
+//
 // Node's standard library only.
 
 "use strict";
@@ -134,6 +140,26 @@ function ccReply(file) {
     };
   }
   return null;
+}
+
+function toolNames(holders) {
+  const names = new Set();
+  let found = false;
+  for (const tools of holders) {
+    if (!Array.isArray(tools)) continue;
+    found = true;
+    for (const tool of tools) names.add(tool && typeof tool === "object" && typeof tool.name === "string" ? tool.name : "(unnamed)");
+  }
+  return found ? [...names] : null;
+}
+
+function piTools(file) {
+  return toolNames(jsonLines(file).map(({ entry }) => (entry.type === "message" && entry.message && entry.message.role === "system"
+    ? entry.message.toolsAdded : undefined)));
+}
+
+function ccTools(file) {
+  return toolNames(jsonLines(file).map(({ entry }) => (entry.type === "api-request-shape" && entry.shape ? entry.shape.tools : undefined)));
 }
 
 function decisionRequest(file) {
@@ -236,8 +262,12 @@ const USAGE = [
   `usage: node ${SCRIPT}.js extract --out <file.md> (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>]) [--deliverable <file.md>] [--label <text>]`,
 ];
 
-runCli(SCRIPT, USAGE, function main(args) {
-  const operation = args[0];
-  if (operation === "extract") return opExtract(args.slice(1));
-  throw new UsageError(`unknown operation: ${operation}`);
-});
+module.exports = { piReply, ccReply, piTools, ccTools };
+
+if (require.main === module) {
+  runCli(SCRIPT, USAGE, function main(args) {
+    const operation = args[0];
+    if (operation === "extract") return opExtract(args.slice(1));
+    throw new UsageError(`unknown operation: ${operation}`);
+  });
+}

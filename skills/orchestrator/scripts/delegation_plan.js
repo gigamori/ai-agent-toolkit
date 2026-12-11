@@ -23,6 +23,8 @@
 // the request/call file written for this call is wrong and nothing was
 // evaluated. Exit 70 internal.
 //
+// Required as a module it runs nothing and gives readLedger.
+//
 // Needs node.
 
 "use strict";
@@ -100,7 +102,13 @@ const AGENT_STATES = ["found", "not-found", "tools-unknown"];
 const AGENT_SOURCES = ["user", "project", "built-in", "plugin"];
 const WRITE_TOOLS = ["write", "edit", "multiedit", "notebookedit", "bash", "powershell"];
 const NOT_FOUND_ONLY_NULL = ["source", "file", "tools", "disallowedTools", "model", "description", "effective_scope", "project_trusted"];
-const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model", "Thinking", "Route / Deadline", "Project", "Group"];
+const PLAN_TABLE_HEADER = ["#", "Step", "Mode / Role", "Agent", "Effort", "Model", "Thinking", "Route / Deadline", "Project", "Group", "Split reason"];
+const MODE_SOURCES = ["step", "inferred", "policy"];
+const ASKING_MODES = ["plan", "survey", "execute"];
+const APPROVAL_PARAGRAPH = "\n\nApproval in this run: ";
+const PRESENTED_SUFFIX = "-presented";
+const STARTED_SUFFIX = "-started";
+const APPROVAL_STARTS = ["user-plan", "auto-invocation"];
 const NO_VALUE = "\u2014";
 
 const FIELD_SETS = {
@@ -112,7 +120,7 @@ const FIELD_SETS = {
   turn: {
     required: ["record", "key", "plan", "kind", "step", "parent", "inherits", "inputs", "mode",
       "effort", "effort_source", "budget_refs", "rebinds", "amendment_ref", "selection", "dispatch_plan", "deadline"],
-    optional: ["role", "amendment_item"],
+    optional: ["role", "amendment_item", "mode_source"],
   },
   delegation: {
     required: ["record", "id", "owner", "owner_kind", "plan", "approval_ref", "resolution_ref",
@@ -349,6 +357,7 @@ function readCall(file) {
     agent: harness === "pi" ? call.agent : call.subagent_type,
     agentScope: harness === "pi" ? call.agentScope : undefined,
     handoff: harness === "pi" ? call.handoff : undefined,
+    text: harness === "pi" ? call.task : call.prompt,
   };
 }
 
@@ -770,6 +779,13 @@ class Checker {
           this.violation(where, `effort not in ${EFFORTS.join("|")}|null: ${entry.effort}`);
         }
         if (!Array.isArray(entry.inputs)) this.violation(where, "inputs must be an array of record keys");
+        if (entry.mode_source !== undefined) {
+          if (!MODE_SOURCES.includes(entry.mode_source)) {
+            this.violation(where, `mode_source not in ${MODE_SOURCES.join("|")}: ${entry.mode_source}`);
+          } else if (entry.mode_source === "policy" && !DYNAMIC_KINDS.includes(entry.kind)) {
+            this.violation(where, "mode_source policy belongs to an inserted turn: a planned turn's mode comes from the step or the parent");
+          }
+        }
         if (isParentTurn(entry)) {
           this.checkParentTurn(entry, where);
         } else {
@@ -1191,6 +1207,35 @@ class Checker {
     }
   }
 
+  // A planned turn whose mode_source is step must have its mode named in the
+  // item that lists it or in request.md beside the ledger. Read-only; with
+  // neither file readable the turn is skipped.
+  modeSources(only) {
+    const run = path.dirname(util.absolutePath(this.ledger.source));
+    let request = null;
+    try {
+      request = fs.readFileSync(path.join(run, "request.md"), "utf8");
+    } catch {
+      request = null;
+    }
+    const tables = new Map();
+    for (const { line, entry } of this.ledger.turns) {
+      if (only !== undefined && entry.key !== only) continue;
+      if (entry.kind !== "planned" || entry.mode_source !== "step" || !isText(entry.mode)) continue;
+      const name = `${entry.plan}-task-sources.json`;
+      if (!tables.has(name)) {
+        const table = util.readJson(path.join(run, name));
+        tables.set(name, table !== null && Array.isArray(table.items) && table.items.every((row) => isObject(row) && Array.isArray(row.turns)) ? table : null);
+      }
+      const table = tables.get(name);
+      if (table === null && request === null) continue;
+      const owner = table === null ? undefined : table.items.find((row) => row.turns.includes(entry.key));
+      const named = new RegExp(`(?<![\\w-])${entry.mode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i");
+      const found = (owner !== undefined && isText(owner.text) && named.test(owner.text)) || (request !== null && named.test(request));
+      this.check(found, `line ${line} (turn ${entry.key})`, `mode_source step: the mode ${entry.mode} is named neither in the step's text nor in request.md`);
+    }
+  }
+
   // A dynamic turn's integer step is the integer step of its originating
   // turn (its key without the trailing letters). A key without letters, an
   // origin that is absent or not a turn, a key that is not text, and a
@@ -1261,6 +1306,7 @@ class Checker {
     this.conversion();
     this.stepSources();
     this.dynamicSteps();
+    this.modeSources();
   }
 }
 
@@ -1328,6 +1374,42 @@ function sameTodolistCheck(checker, ledger, evidence, file) {
   }
 }
 
+// The paragraphs assemble_turn.js draws from the plan's source table: the
+// block common to every step, and for a turn whose mode asks for approval the
+// one approval sentence the table and the plan's approval decide. Read-only; a
+// table that is absent or unreadable is skipped, and so is the sentence of a
+// turn no item lists (stepSources reports that for a turn whose step is an
+// item number).
+function promptSourceCheck(checker, ledger, evidence, run, turn, text, where) {
+  const name = `${turn.plan}-task-sources.json`;
+  const table = util.readJson(path.join(run, name));
+  if (!isObject(table) || !isObject(table.source) || !Array.isArray(table.items)) return;
+  const framed = `\n\n${text}\n\n`;
+  const holds = (paragraph) => framed.includes(`\n\n${paragraph}\n\n`);
+  if (isText(table.common)) {
+    checker.check(holds(`${COMMON_LABEL}\n${table.common}`), where, `the call does not carry the block common to every step that ${name} holds`);
+  }
+  if (!ASKING_MODES.includes(String(turn.mode).replace(/^auto-/, ""))) return;
+  const origin = originKey(turn.key);
+  const row = table.items.find((item) => isObject(item) && Array.isArray(item.turns) && (item.turns.includes(turn.key) || item.turns.includes(origin)));
+  if (row === undefined) return;
+  const fragments = require("./prompt_fragments.json");
+  let key = "approvedTask";
+  if (row.source === "model") key = "modelTask";
+  else if (isObject(table.source.from)) {
+    const plan = ledger.get(turn.plan);
+    const approval = evidence.approvals === undefined || !isObject(plan) ? undefined : evidence.approvals.byKey.get(plan.approval_ref);
+    if (approval === undefined) {
+      checker.violation(where, `${name} holds steps a model wrote from a document and the plan's approval record is not among the approvals, so its approval sentence cannot be told`);
+      return;
+    }
+    if (approval.kind === "auto-invocation") key = "autoStepsTask";
+  }
+  const sentence = key === "autoStepsTask" ? fragments.autoStepsTask.replaceAll("<document path>", () => String(table.source.from.file)) : fragments[key];
+  const count = framed.split(APPROVAL_PARAGRAPH).length - 1;
+  checker.check(holds(sentence) && count === 1, where, `the call does not carry exactly one approval sentence, the ${key} one that ${name} and the plan's approval call for`);
+}
+
 function opDispatchCheck(args) {
   const { flags } = parseArguments(args, ["file", "turn", "call", "approvals", "resolutions", "policy", "deadline"]);
   const file = requireFlag(flags, "file");
@@ -1354,6 +1436,9 @@ function opDispatchCheck(args) {
   if (PAST_KINDS.includes(turn.kind)) throw new Refusal(`${where}: ${turnKey} is a ${turn.kind} turn, a kind an earlier build wrote: it is never dispatched`);
   const run = path.dirname(util.absolutePath(file));
   if (fs.existsSync(path.join(run, PLAN_CHANGE))) throw new Refusal(`${where}: ${PLAN_CHANGE} marks a plan change in this run: none of its turns is dispatched, and the next plan runs in a new run directory`);
+  if (ledger.delegations.length === 0 && !fs.existsSync(path.join(run, `${turn.plan}${STARTED_SUFFIX}`))) {
+    throw new Refusal(`${where}: ${turn.plan}${STARTED_SUFFIX} is missing from the run directory: run start-run before the first dispatch`);
+  }
   const turnEntry = turn;
   const latest = checker.ledger.attempts.filter(({ entry }) => entry.turn === turnKey);
   if (latest.length > 0) {
@@ -1453,6 +1538,8 @@ function opDispatchCheck(args) {
   }
   checker.stepSources(turnKey);
   checker.dynamicSteps(turnKey);
+  checker.modeSources(turnKey);
+  promptSourceCheck(checker, ledger, evidence, run, turnEntry, call.text, where);
   if (ledger.delegations.length === 0) sameTodolistCheck(checker, ledger, evidence, util.absolutePath(file));
   if (ledger.delegations.length === 0 && /\.md$/i.test(file)) {
     const continues = proseValues(proseLines(fs.readFileSync(util.absolutePath(file), "utf8")), "continues")[0];
@@ -1552,7 +1639,9 @@ function remainingList(index, ledger, refuse) {
     }
   }
   if (listed === 0) refuse(`no remaining step: every item of plan ${plan} has run`);
-  return { content: `${lines.join("\n")}\n`, listed };
+  if (table.common !== undefined && !isText(table.common)) refuse(`${tableName} has a common block that is not text`);
+  const head = table.common === undefined ? [] : [COMMON_LABEL, ...table.common.split("\n"), ""];
+  return { content: `${[...head, ...lines].join("\n")}\n`, listed };
 }
 
 // Writes content to target unless the file there holds it already; anything
@@ -1712,6 +1801,7 @@ function proseValues(lines, label) {
 }
 
 const SAME_TODOLIST_LABEL = "Same todolist";
+const COMMON_LABEL = "Common to every step:";
 
 // A run is the same todolist as another by the hash of the document its steps
 // came from: source.from.sha256 for a steps.md run, else source.sha256.
@@ -1921,15 +2011,36 @@ function opPlanTable(args) {
     [...byKey.keys()].forEach((key, position) => groupOf.set(key, position + 1));
   }
 
+  if (table.common !== undefined && !isText(table.common)) refuse(`${tableName} has a common block that is not text`);
+  const groupsOfItem = (number) => {
+    const owner = table.items.find((row) => row.item === number);
+    return new Set(owner === undefined ? [] : owner.turns.map((key) => groupOf.get(key)));
+  };
+  const splitCell = (item) => {
+    const split = item.split;
+    if (!isObject(split)) return NO_VALUE;
+    if (split.reason === "user-edited") return "edited by the user";
+    if (split.reason === null) {
+      return `none needed (${split.exempt === "workflow-step" ? "another workflow step" : "the document sets a different model, thinking, agent or effort"})`;
+    }
+    let shown = `${split.reason}: ${split.text}`;
+    if (split.reason === "parallel") {
+      const own = groupsOfItem(item.item);
+      const partners = [...String(split.text).matchAll(/\d+/g)].map((match) => Number(match[0])).filter((number) => number !== item.item && table.items.some((row) => row.item === number));
+      const same = partners.some((number) => [...groupsOfItem(number)].some((group) => own.has(group)));
+      shown += ` [${same ? "same" : "different"} group]`;
+    }
+    return shown;
+  };
   const cell = (value) => String(value).replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
   const rowFor = (item, turn) => {
     const step = `${item.item}: ${item.text.split("\n", 1)[0].trim()}`;
     if (turn === null) {
-      return ["\u2014", step, `${item.mode} / not run`, ...Array(7).fill(NO_VALUE)];
+      return ["\u2014", step, `${item.mode} / not run`, ...Array(7).fill(NO_VALUE), splitCell(item)];
     }
     if (isParentTurn(turn)) {
       return [turn.key, step, `${NO_VALUE} / ${NO_VALUE}`, NO_VALUE, NO_VALUE, NO_VALUE, NO_VALUE, `${PARENT_ROUTE} / ${NO_VALUE}`,
-        projects.get(turn.key) ?? "none (default)", String(groupOf.get(turn.key))];
+        projects.get(turn.key) ?? "none (default)", String(groupOf.get(turn.key)), splitCell(item)];
     }
     const selection = turn.selection;
     const thinking = selection.thinking;
@@ -1950,7 +2061,7 @@ function opPlanTable(args) {
     return [
       turn.key,
       step,
-      `${turn.mode} / ${turn.role ?? NO_VALUE}`,
+      `${turn.mode}${turn.mode_source === undefined ? "" : ` (${turn.mode_source})`} / ${turn.role ?? NO_VALUE}`,
       agent,
       turn.effort === null || turn.effort === undefined ? NO_VALUE : `${turn.effort} (${turn.effort_source})`,
       `${model} \u2190 "${selection.request}" (${selection.source}, ${selection.scope_ref})`,
@@ -1958,6 +2069,7 @@ function opPlanTable(args) {
       `${turn.dispatch_plan.route} / ${turn.deadline}s`,
       projects.get(turn.key) ?? "none (default)",
       String(groupOf.get(turn.key)),
+      splitCell(item),
     ];
   };
   const rows = [];
@@ -2069,11 +2181,14 @@ function opPlanTable(args) {
   lines.push(`Ignored metadata: ${ignored}`);
   if (from !== undefined) {
     lines.push("Steps:");
+    if (table.common !== undefined) lines.push(COMMON_LABEL, ...table.common.split("\n"), "");
     for (const item of table.items) lines.push(`${item.item}. ${item.text}`);
   }
 
   const content = `${lines.join("\n")}\n`;
   const target = path.join(run, `${planId}-table.md`);
+  const presented = path.join(run, `${planId}${PRESENTED_SUFFIX}`);
+  let drawn = true;
   try {
     fs.writeFileSync(target, content, { flag: "wx" });
   } catch (err) {
@@ -2085,6 +2200,18 @@ function opPlanTable(args) {
       same = false;
     }
     if (!same) refuse(`${path.basename(target)} already exists with other content: draw a changed plan in a new run directory`);
+    drawn = false;
+  }
+  if (!auto) {
+    if (drawn) {
+      try {
+        fs.writeFileSync(presented, "presented\n", { flag: "wx" });
+      } catch (err) {
+        if (!(err && err.code === "EEXIST")) refuse(`cannot write ${path.basename(presented)} (${(err && err.code) || "IO"})`);
+      }
+    } else if (!fs.existsSync(presented)) {
+      refuse(`${path.basename(target)} was drawn with --auto and is not presented: present a plan drawn in a new run directory`);
+    }
   }
   process.stdout.write(content);
   if (auto && autoStops.length > 0) {
@@ -2093,6 +2220,147 @@ function opPlanTable(args) {
     if (autoStops.length > shown.length) process.stdout.write(`VIOLATION ... ${autoStops.length - shown.length} more\n`);
     return 1;
   }
+  return 0;
+}
+
+// The initial plan of a run that has no other plan, its source table and the
+// run directory, or null when the ledger holds anything else.
+function singleInitialPlan(index, refuse) {
+  let text;
+  try {
+    text = fs.readFileSync(index, "utf8");
+  } catch {
+    return refuse(`cannot read ${index}`);
+  }
+  const ledger = readLedger(index, text);
+  ledger.index();
+  if (ledger.plans.length !== 1 || ledger.plans[0].entry.replaces !== null) return null;
+  const plan = ledger.plans[0].entry;
+  const run = path.dirname(index);
+  return { ledger, plan, run, table: util.readJson(path.join(run, `${plan.id}-task-sources.json`)) };
+}
+
+// Whether the files a plan was drawn from still hold what its source table
+// recorded: same, or edited when only steps.md changed, or changed.
+function documentState(table) {
+  const { currentSha256 } = require("./task_sources");
+  const source = table.source;
+  if (!isObject(source) || !isText(source.sha256)) return "changed";
+  const own = currentSha256(source);
+  if (own === null) return "changed";
+  if (isObject(source.from)) {
+    const original = currentSha256({ kind: "document", file: source.from.file, heading_line: source.from.heading_line });
+    if (original !== source.from.sha256) return "changed";
+    return own === source.sha256 ? "same" : "edited";
+  }
+  return own === source.sha256 ? "same" : "changed";
+}
+
+// Answers whether the run holds a plan that was presented and waits for the
+// user: state=presented, state=edited when only steps.md changed since it was
+// drawn, or state=none with the reason. It does not read the launch settings.
+function opPlanState(args) {
+  const { flags } = parseArguments(args, ["file", "input"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  if (path.basename(index) !== "index.md") throw new UsageError("plan-state: --file must be the run's index.md");
+  const refuse = (message) => { throw new Refusal(`plan-state: ${message}`); };
+  const none = (reason) => {
+    process.stdout.write(`OK plan-state state=none reason=${reason}\n`);
+    return 0;
+  };
+  const found = singleInitialPlan(index, refuse);
+  if (found === null) return none("not-a-single-initial-plan");
+  const { ledger, plan, run, table } = found;
+  if (!fs.existsSync(path.join(run, `${plan.id}${PRESENTED_SUFFIX}`))) return none("not-presented");
+  if (fs.existsSync(path.join(run, `${plan.id}${STARTED_SUFFIX}`)) || ledger.delegations.length > 0) return none("started");
+  const approved = util.jsonLines(path.join(run, "approvals.jsonl"))
+    .some(({ entry }) => entry.record === "approval" && entry.key === plan.approval_ref);
+  if (approved) return none("approved");
+  if (table === null || !isObject(table.source)) return none("no-source-table");
+  if (flags.input !== undefined) {
+    const input = util.absolutePath(flags.input);
+    const named = [table.source.file, isObject(table.source.from) ? table.source.from.file : undefined].filter(isText);
+    if (!named.some((candidate) => util.samePath(util.absolutePath(candidate), input))) return none("other-input");
+  }
+  const state = documentState(table);
+  if (state === "changed") return none("document-changed");
+  process.stdout.write(`OK plan-state state=${state === "edited" ? "edited" : "presented"} run=${run.split(path.sep).join("/")}\n`);
+  return 0;
+}
+
+// Starts a plan's run: checks that the files still hold what the source table
+// recorded, then makes the execution mark exclusively. A user-plan start needs
+// the presented mark; an auto-invocation start needs it absent.
+function opStartRun(args) {
+  const { flags } = parseArguments(args, ["file", "approval"]);
+  const index = util.absolutePath(requireFlag(flags, "file"));
+  const approval = requireFlag(flags, "approval");
+  if (path.basename(index) !== "index.md") throw new UsageError("start-run: --file must be the run's index.md");
+  if (!APPROVAL_STARTS.includes(approval)) throw new UsageError(`start-run: --approval must be one of ${APPROVAL_STARTS.join(", ")}`);
+  const refuse = (message) => { throw new Refusal(`start-run: ${message}`); };
+  const found = singleInitialPlan(index, refuse);
+  if (found === null) refuse("the ledger must hold the initial plan alone");
+  const { ledger, plan, run, table } = found;
+  const started = path.join(run, `${plan.id}${STARTED_SUFFIX}`);
+  if (fs.existsSync(started) || ledger.delegations.length > 0) refuse(`plan ${plan.id} has started already`);
+  if (table === null || !isObject(table.source)) refuse(`${plan.id}-task-sources.json is missing or unreadable`);
+  const state = documentState(table);
+  if (state === "changed") refuse("the document the plan was drawn from has changed since: draw the plan again");
+  if (state === "edited") refuse("steps.md has changed since the plan was drawn: draw the plan again from it");
+  const presented = fs.existsSync(path.join(run, `${plan.id}${PRESENTED_SUFFIX}`));
+  if (approval === "user-plan" && !presented) refuse(`plan ${plan.id} was never presented, so the user cannot have approved it`);
+  if (approval === "auto-invocation" && presented) refuse(`plan ${plan.id} was presented, so it starts on the user's approval`);
+  try {
+    fs.writeFileSync(started, `${approval}\n`, { flag: "wx" });
+  } catch (err) {
+    refuse(err && err.code === "EEXIST" ? `plan ${plan.id} has started already` : `cannot write ${path.basename(started)} (${(err && err.code) || "IO"})`);
+  }
+  process.stdout.write(`OK start-run plan=${plan.id} approval=${approval}\n`);
+  return 0;
+}
+
+// Compares two runs' initial plans apart from the text of their steps: the
+// count and each turn's key, mode, effort, model, agent and deadline, and the
+// groups line.
+function opPlanCompare(args) {
+  const { flags } = parseArguments(args, ["file", "previous"]);
+  const refuse = (message) => { throw new Refusal(`plan-compare: ${message}`); };
+  const shape = (name) => {
+    const index = util.absolutePath(requireFlag(flags, name));
+    if (path.basename(index) !== "index.md") throw new UsageError(`plan-compare: --${name} must be a run's index.md`);
+    const found = singleInitialPlan(index, refuse);
+    if (found === null) refuse(`--${name} does not hold the initial plan alone`);
+    const turns = found.ledger.turns.map(({ entry }) => entry).filter((entry) => entry.plan === found.plan.id && entry.kind === "planned");
+    const prose = proseLines(fs.readFileSync(index, "utf8"));
+    const groups = proseValues(prose, "groups").map((body) => body.split(";").map((part) => part.trim()))
+      .filter((parts) => parts[0] === found.plan.id).map((parts) => parts.slice(1).join(";"));
+    return {
+      turns: turns.map((turn) => ({
+        key: turn.key, mode: turn.mode, effort: turn.effort, model: isObject(turn.selection) ? turn.selection.resolved_model : null,
+        agent: isObject(turn.dispatch_plan) ? turn.dispatch_plan.agent ?? null : null,
+        scope: isObject(turn.dispatch_plan) ? turn.dispatch_plan.agent_scope ?? null : null, deadline: turn.deadline,
+      })),
+      groups,
+    };
+  };
+  const now = shape("file");
+  const before = shape("previous");
+  const differences = [];
+  if (now.turns.length !== before.turns.length) differences.push(`turn count ${before.turns.length} -> ${now.turns.length}`);
+  now.turns.forEach((turn, position) => {
+    const old = before.turns[position];
+    if (old === undefined) return;
+    for (const key of Object.keys(turn)) {
+      if (turn[key] !== old[key]) differences.push(`turn ${turn.key} ${key} ${JSON.stringify(old[key])} -> ${JSON.stringify(turn[key])}`);
+    }
+  });
+  if (JSON.stringify(now.groups) !== JSON.stringify(before.groups)) differences.push("groups line differs");
+  if (differences.length > 0) {
+    for (const difference of differences.slice(0, MAX_PRINTED_VIOLATIONS)) process.stdout.write(`VIOLATION ${difference}\n`);
+    process.stdout.write(`FAILED ${differences.length} difference(s)\n`);
+    return 1;
+  }
+  process.stdout.write(`OK plan-compare turns=${now.turns.length}\n`);
   return 0;
 }
 
@@ -2177,10 +2445,15 @@ const USAGE = [
   `       node ${SCRIPT}.js auto-budget --file <index.md>`,
   `       node ${SCRIPT}.js plan-change --file <index.md> --cause <human decision key | decision turn key | stale-plan turn key>`,
   `       node ${SCRIPT}.js plan-table --file <index.md> [--auto]`,
+  `       node ${SCRIPT}.js plan-state --file <index.md> [--input <document>]`,
+  `       node ${SCRIPT}.js start-run --file <index.md> --approval <user-plan|auto-invocation>`,
+  `       node ${SCRIPT}.js plan-compare --file <new index.md> --previous <old index.md>`,
   `       node ${SCRIPT}.js dispatch-check --file <index.md|ledger.jsonl> --turn <key> --call <saved assemble_turn.js output> [--deadline <seconds>, required for a Claude Code call] [same evidence flags]`,
 ];
 
-runCli(SCRIPT, USAGE, function main(args) {
+module.exports = { readLedger };
+
+if (require.main === module) runCli(SCRIPT, USAGE, function main(args) {
   const operation = args[0];
   const rest = args.slice(1);
   if (operation === "validate") return opValidate(rest);
@@ -2190,6 +2463,9 @@ runCli(SCRIPT, USAGE, function main(args) {
   if (operation === "auto-budget") return opAutoBudget(rest);
   if (operation === "plan-change") return opPlanChange(rest);
   if (operation === "plan-table") return opPlanTable(rest);
+  if (operation === "plan-state") return opPlanState(rest);
+  if (operation === "start-run") return opStartRun(rest);
+  if (operation === "plan-compare") return opPlanCompare(rest);
   if (operation === "dispatch-check") return opDispatchCheck(rest);
   throw new UsageError(`unknown operation: ${operation}`);
 });
