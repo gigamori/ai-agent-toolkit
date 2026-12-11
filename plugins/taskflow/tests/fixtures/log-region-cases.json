@@ -1,0 +1,111 @@
+[
+ {
+  "name": "single pair, markers on their own lines",
+  "text": "# t\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "prose quotes the end marker before the block",
+  "text": "# t\n\nThe writer inserts before `<!-- @log:end -->` in the file.\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "prose quotes both markers before the block",
+  "text": "# t\n\nThe block is `<!-- @log:begin -->` ... `<!-- @log:end -->`.\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "a log entry quotes the end marker",
+  "text": "# t\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: said <!-- @log:end --> inline\n- 2026-12-11T10:05:00+09:00 [s:aaaaaaaaaaaa]: second entry\n<!-- @log:end -->\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: said <!-- @log:end --> inline\n- 2026-12-11T10:05:00+09:00 [s:aaaaaaaaaaaa]: second entry\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "two real pairs",
+  "text": "# t\n\n<!-- @log:begin -->\n<!-- @log:end -->\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\n",
+  "bodies": [
+   "\n",
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n"
+  ],
+  "sole": false
+ },
+ {
+  "name": "whitespace inside the comment",
+  "text": "# t\n\n<!--@log:begin-->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!--   @log:end   -->\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "trailing spaces after a marker",
+  "text": "# t\n\n<!-- @log:begin -->  \n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\t\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "indented begin marker is not a marker",
+  "text": "# t\n\n  <!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\n",
+  "bodies": [],
+  "sole": false
+ },
+ {
+  "name": "text after the begin marker on its line is not a marker",
+  "text": "# t\n\n<!-- @log:begin --> trailing\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:end -->\n",
+  "bodies": [],
+  "sole": false
+ },
+ {
+  "name": "begin marker without an end marker",
+  "text": "# t\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n",
+  "bodies": [],
+  "sole": false
+ },
+ {
+  "name": "end marker before the begin marker",
+  "text": "# t\n\n<!-- @log:end -->\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n",
+  "bodies": [],
+  "sole": false
+ },
+ {
+  "name": "repeated begin marker keeps the first",
+  "text": "# t\n\n<!-- @log:begin -->\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:begin -->\n- 2026-12-11T10:05:00+09:00 [s:aaaaaaaaaaaa]: second entry\n<!-- @log:end -->\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\n<!-- @log:begin -->\n- 2026-12-11T10:05:00+09:00 [s:aaaaaaaaaaaa]: second entry\n"
+  ],
+  "sole": false
+ },
+ {
+  "name": "CRLF line endings",
+  "text": "# t\r\n\r\n<!-- @log:begin -->\r\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\r\n<!-- @log:end -->\r\n",
+  "bodies": [
+   "\n- 2026-12-11T10:00:00+09:00 [s:aaaaaaaaaaaa]: first entry\r\n"
+  ],
+  "sole": true
+ },
+ {
+  "name": "no marker at all",
+  "text": "# t\n\nbody only\n",
+  "bodies": [],
+  "sole": false
+ },
+ {
+  "name": "markers only quoted inline",
+  "text": "# t\n\nSee `<!-- @log:begin -->` and `<!-- @log:end -->`.\n",
+  "bodies": [],
+  "sole": false
+ }
+]

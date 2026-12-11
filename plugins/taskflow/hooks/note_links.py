@@ -47,6 +47,7 @@ import sys
 # standalone (no package context), so add this file's own directory to sys.path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from log_lock import log_lock  # noqa: E402
+import log_region  # noqa: E402
 
 NOTES_BEGIN = '<!-- @notes:begin -->'
 NOTES_END = '<!-- @notes:end -->'
@@ -57,7 +58,6 @@ _NOTES_BLOCK_RE = re.compile(
     r'<!--\s*@notes:begin\s*-->(.*?)<!--\s*@notes:end\s*-->', re.DOTALL
 )
 _NOTES_END_RE = re.compile(r'<!--\s*@notes:end\s*-->')
-_LOG_END_RE = re.compile(r'<!--\s*@log:end\s*-->')
 
 # A drive-qualified rel (`C:/x`, `C:x`). Matched as text, not via os.path.isabs:
 # isabs is platform-dependent and does not see `C:/x` as absolute on POSIX, so
@@ -157,12 +157,13 @@ def append_note_link(task_path: str, note_rel: str) -> bool:
 
     - If a `@notes` block exists and already lists `note_rel`: no-op (AC-3).
     - If a `@notes` block exists without it: insert the line before `@notes:end`.
-    - If no `@notes` block exists: create one directly after `<!-- @log:end -->`.
+    - If no `@notes` block exists: create one directly after the
+      `<!-- @log:end -->` marker line.
 
     Returns True if `note_rel` is present in the block after the call (whether
     pre-existing or newly written), False if the link could NOT be established
-    (read failure, malformed block, no `@log:end` anchor to attach to, or a
-    `note_rel` that does not resolve inside the project root). The
+    (read failure, malformed block, no single `@log:end` anchor line to attach
+    to, or a `note_rel` that does not resolve inside the project root). The
     read-modify-write is serialized through `log_lock` (INV-2).
     """
     note_rel = normalize_note_rel(note_rel)
@@ -194,10 +195,10 @@ def append_note_link(task_path: str, note_rel: str) -> bool:
                 line = '\n' + line
             new_content = prefix + line + content[insert_at:]
         else:
-            log_end_m = _LOG_END_RE.search(content)
-            if not log_end_m:
-                return False  # no anchor — cannot place the block (§4.1)
-            insert_at = log_end_m.end()
+            log_region_m = log_region.sole_region(content)
+            if log_region_m is None:
+                return False  # no single anchor — cannot place the block (§4.1)
+            insert_at = log_region_m.end_at
             block = (
                 f'\n\n{NOTES_BEGIN}\n'
                 f'{_AUTO_COMMENT}\n'

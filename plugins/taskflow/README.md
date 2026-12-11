@@ -354,6 +354,7 @@ Body (mutable region — replace freely).
 - The body region is mutable; the log block is **append-only**.
 - `## Next Steps` non-empty = pending; empty in `1_in_progress/` = completion candidate. The guidelines instruct the agent to maintain `## Next Steps` at the end of each turn that advances a task; `/progress audit` verifies it in code (see [How it works](#how-it-works)).
 - Log lines carry a `[s:<session-id-tail-12>]` tag for downstream audit lookup.
+- `<!-- @log:begin -->` and `<!-- @log:end -->` are markers only as a line of their own (no indentation, no other text on the line; whitespace inside the comment is tolerated). The same text quoted in a sentence, a code span or a log entry is ordinary text, so a task can describe its own markers. Readers take every begin/end pair; the hooks write only when the file holds exactly one begin line and one end line, and otherwise leave it untouched and report the task as unbindable.
 - A task may also carry an auto-managed `<!-- @notes:begin/end -->` block (placed right after `@log:end`) that lists related `project-notes/` paths. It is written by the note↔task link mechanism (see [How it works](#how-it-works)); never hand-edit it.
 
 Status transitions are performed via `/progress start`, `/progress approve`, and `/progress unstart` (see above).
