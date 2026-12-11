@@ -142,7 +142,7 @@ budget, opening no transaction):
     sidecar.
 
   finish <root> <outcome:success|fail> --txn=<token>
-    reconstruct lock handle + checkpoint from the sidecar -> join (every
+    reconstruct the lock handle from the sidecar -> join (every
     plan-fanout cluster has an ingest-apply receipt) -> wiki_index.regenerate -> wiki_log.append
     (FE-dispatched prefix) -> transaction.commit (discard journal, success) OR
     transaction.rollback (replay journal, fail) -> transaction.release_lock
@@ -433,8 +433,10 @@ class DriverUsageError(DriverError):
 
     Bad argv shape, malformed --turns/--kind input, or a Stage1 output that
     violates its contract (e.g. a tier mismatch). Subclasses DriverError so
-    any caller still catching the base class keeps working, but `main()`
-    dispatches this to EX_USAGE via a most-specific-first except chain.
+    a handler for the base class (apply_finish's manifest load and its
+    sentinel fallback, main()'s fallback) also catches it; `main()` and
+    apply_finish dispatch this to EX_USAGE via a most-specific-first except
+    chain.
     """
 
 
@@ -444,7 +446,8 @@ class DriverOpError(DriverError):
     Not a usage error and not a normal-data state sentinel: a non-UTF-8
     source, a corrupt sidecar field, a missing optional dependency (duckdb),
     or an apply-time verification mismatch. Subclasses DriverError for the
-    same backward-compat reason as DriverUsageError.
+    same reason as DriverUsageError: one base-class handler catches all
+    three types.
     """
 
 
@@ -525,10 +528,6 @@ def _delete_sidecar(wiki_root: "str | Path") -> None:
         _sidecar_path(wiki_root).unlink()
     except FileNotFoundError:
         pass
-
-
-def _checkpoint_from_sidecar(state: dict) -> transaction.Checkpoint:
-    return transaction.Checkpoint(journal_dir=state.get("journal_dir", ""))
 
 
 def _lock_handle(wiki_root: "str | Path") -> transaction.LockHandle:
@@ -1146,7 +1145,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         # Any failure after locking: replay the journal (removes the just-written
         # raw, if any) and release the lock so begin does not strand the wiki. The
         # sidecar (if written) is removed too.
-        transaction.rollback(root, cp)
+        transaction.rollback(root)
         transaction.release_lock(handle)
         _delete_sidecar(root)
         raise
@@ -1159,7 +1158,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
     #     missed `finish fail` stranded the lock (LockHeld / F2). A non-dedup
     #     begin still hands a held lock + sidecar to the caller's finish.
     if not live:
-        transaction.rollback(root, cp)
+        transaction.rollback(root)
         transaction.release_lock(handle)
 
     # 7c) Per-run Stage1 blob dir (`_STAGE1_DIR_PREFIX`) — created ONLY when this
@@ -1202,7 +1201,7 @@ def begin(wiki_root: str, source: str, *, kind: str = "auto",
         except Exception:
             if stage1_dir is not None:
                 shutil.rmtree(stage1_dir, ignore_errors=True)
-            transaction.rollback(root, cp)
+            transaction.rollback(root)
             transaction.release_lock(handle)
             _delete_sidecar(root)
             raise
@@ -1466,14 +1465,13 @@ def finish(wiki_root: str, outcome: str, *, txn: str,
 
 def _finish_owned(root: Path, outcome: str, txn: str,
                   title: "str | None") -> dict:
-    # reconstruct lock handle + checkpoint from the sidecar (zero LLM-threaded
+    # reconstruct the lock handle from the sidecar (zero LLM-threaded
     # state — single transaction, D23 central join).
     # Ownership: the caller must hold the token `begin` returned for THIS
     # transaction (success and fail alike) — a call that merely finds a sidecar
     # and a lock on disk is not the owner and must not close or roll back the
     # transaction. Refusal touches nothing (lock/journal/sidecar stay).
     state = check_ownership(root, _read_sidecar(root), txn, "finish")
-    cp = _checkpoint_from_sidecar(state)
     handle = _lock_handle(root)
 
     try:
@@ -1542,10 +1540,10 @@ def _finish_owned(root: Path, outcome: str, txn: str,
                 transaction.commit(root, f"ingest: {title or state.get('fe_hash','')[:12]}")
                 result = {"committed": True}
             except Exception:
-                transaction.rollback(root, cp)
+                transaction.rollback(root)
                 raise
         else:  # fail
-            transaction.rollback(root, cp)
+            transaction.rollback(root)
             result = {"rolled_back": True}
     finally:
         # release_lock always; delete sidecar on every terminal path (R-a).
@@ -1693,11 +1691,8 @@ def abort(wiki_root: str, *, txn: "str | None" = None,
     finally:
         if restore:
             _unclaim_sidecar(root, claimed, created_journal)
-    # journal_dir is the fixed path under the root; the sidecar copy is only a hint.
-    cp = (_checkpoint_from_sidecar(state) if state is not None
-          else transaction.Checkpoint(journal_dir=str(root / transaction.JOURNAL_DIR)))
     try:
-        transaction.rollback(root, cp)
+        transaction.rollback(root)
     finally:
         if own_handle is not None:
             transaction.release_lock(own_handle)

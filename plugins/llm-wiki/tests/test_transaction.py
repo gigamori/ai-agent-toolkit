@@ -143,14 +143,14 @@ def test_move_rollback_restores_src_removes_dst(tmp_path):
 def test_replay_is_idempotent_crash_then_abort(tmp_path):
     (tmp_path / "wiki").mkdir()
     handle = tx.acquire_lock(tmp_path)
-    cp = tx.checkpoint(tmp_path)
+    tx.checkpoint(tmp_path)
     tx.journal_before_write(tmp_path, ["wiki/p.md"])
     (tmp_path / "wiki" / "p.md").write_text("partial", encoding="utf-8")
     assert (tmp_path / tx.JOURNAL_DIR).is_dir()
-    tx.rollback(tmp_path, cp)
+    tx.rollback(tmp_path)
     assert not (tmp_path / "wiki" / "p.md").exists()
     assert not (tmp_path / tx.JOURNAL_DIR).exists()
-    tx.rollback(tmp_path, cp)
+    tx.rollback(tmp_path)
     tx.release_lock(handle)
 
 

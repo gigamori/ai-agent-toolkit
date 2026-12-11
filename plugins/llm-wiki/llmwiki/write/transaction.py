@@ -41,7 +41,7 @@ I/O contract:
     checkpoint(wiki_root) -> Checkpoint            # creates the journal dir
     journal_before_write(wiki_root, rel_paths)     # WAL: record pre-images
     journal_before_move(wiki_root, src_rel, dst_rel)
-    rollback(wiki_root, checkpoint=None)           # replay-reverse + discard
+    rollback(wiki_root)                           # replay-reverse + discard
     commit(wiki_root, message) -> str              # discard journal (returns "")
 
     transaction(wiki_root, message) -> context manager
@@ -511,12 +511,12 @@ def _discard_journal(wiki_root: "str | Path") -> None:
     shutil.rmtree(_journal_root(wiki_root), ignore_errors=True)
 
 
-def rollback(wiki_root: "str | Path", cp: "Checkpoint | None" = None) -> None:
+def rollback(wiki_root: "str | Path") -> None:
     """Replay every journal segment in REVERSE, then discard the journal.
 
     Paths are disjoint across segments (distinct writers / disjoint clusters), so
-    per-segment reverse order is sufficient; `cp` is unused (the journal dir is the
-    fixed path under wiki_root) and kept for call-site compatibility.
+    per-segment reverse order is sufficient; the journal dir is the fixed path
+    under wiki_root.
     """
     root = Path(wiki_root)
     backup_dir = _journal_root(wiki_root) / _BACKUP_SUBDIR
@@ -568,7 +568,7 @@ def transaction(wiki_root: "str | Path", message: str):
     try:
         yield cp
     except Exception:
-        rollback(wiki_root, cp)
+        rollback(wiki_root)
         raise
     else:
         commit(wiki_root, message)

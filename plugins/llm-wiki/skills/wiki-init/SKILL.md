@@ -27,11 +27,12 @@ straight to Step 2.
 First read the context for two facts:
 
 - **taskflow active & a project is assigned?** A "wiki-active" / project context
-  may be injected, or the most recent session state file carries a `project`
-  field (mtime-descending). A session state file is `_projects/_state/<session
-  id>.json` with a 36-character stem; ignore any other `*.json` there, such as
-  `kanban-port-*.json`. If that field resolves to a project, taskflow is active
-  with a pj assigned.
+  may be injected, or this session's own state file carries a `project` field.
+  The running session's id is `${CLAUDE_SESSION_ID}` (the harness replaces the
+  placeholder with the literal session id before you see this text), and its
+  state file is `_projects/_state/${CLAUDE_SESSION_ID}.json` under the first
+  existing project root below. Read no other state file. If that field resolves
+  to a project, taskflow is active with a pj assigned.
 - Resolve the **active pj wiki path** as `<proot>/<project>/wiki/`, where
   `<proot>` is the first existing root from `$TASKFLOW_PROJECT_ROOTS` (`;`-split;
   if unset, `_projects/` in the workspace). Resolve the **workspace wiki path**
