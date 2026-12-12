@@ -707,7 +707,8 @@ def cmd_ask(args) -> int:
 
 # run-llm's no-read firewall is prompt-level unless a PreToolUse hook backs it
 # (references/run-llm.md, "Enforcement boundaries"). The recommended snippet
-# carries this marker so its presence is checkable.
+# (references/llm-guard-hook.md) carries this marker so its presence is
+# checkable.
 LLM_GUARD_MARKER = "xml-wf-llm-guard"
 
 
@@ -733,7 +734,7 @@ def _warn_if_no_llm_guard():
             continue
     print(f"note: no '{LLM_GUARD_MARKER}' hook in .claude settings — the "
           "run-llm content firewall is prompt-level only "
-          "(see references/run-llm.md, Enforcement boundaries)", file=sys.stderr)
+          "(see references/llm-guard-hook.md)", file=sys.stderr)
 
 
 def _declined_run(dec_dir: Path) -> bool:

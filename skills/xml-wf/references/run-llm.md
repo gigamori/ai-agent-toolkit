@@ -770,39 +770,14 @@ paper over them:
   outcomes deterministically. The judge's tool list is advisory too;
   `prompt` refuses its record when any listed evidence file changed.
 - **The no-read firewall is prompt-level.** Nothing mechanically stops the
-  orchestrator from Reading prompt/result files. A partial deterministic
-  backstop: add this PreToolUse hook to the project's `.claude/settings.json`
-  (restart the session to load it; `wfrun prompt` prints a note when the
-  marker is absent). It denies Read/Grep/Glob on the run's `vars.json` — the
-  one file no agent ever legitimately reads through tools (wfrun accesses it
-  in-process; step and debug subagents never touch it):
-
-  ```json
-  {
-    "hooks": {
-      "PreToolUse": [{
-        "matcher": "Read|Grep|Glob",
-        "hooks": [{
-          "type": "command",
-          "command": "uv run python -c 'import json,sys; d=json.load(sys.stdin); p=\" \".join(str(v) for v in (d.get(\"tool_input\") or {}).values()); b=\"-llm/vars.json\" in p; b and sys.stderr.write(\"xml-wf-llm-guard: run-llm vars.json is off-limits to agents\"); sys.exit(2 if b else 0)'"
-        }]
-      }]
-    }
-  }
-  ```
-
-  Prompt/result files stay hook-free by design: hooks fire for subagent tool
-  calls too, and the step subagent must Read its prompt file (the debug
-  subagent its result file), so a broader deny would break them. Any hook can
-  be bypassed via Bash file reads, so this closes only the *accidental* read
-  path; the primary defense remains ⟦STEP-GATE⟧ below. A step subagent that
-  reads `vars.json` anyway is refused by this hook, so `record` reports
-  `error: denied`.
-
-  The hook is a Claude Code mechanism, so this backstop exists only there:
-  elsewhere `wfrun prompt --result` prints a note that the firewall is
-  prompt-level only, rather than searching for the marker — ⟦STEP-GATE⟧
-  carries the guarantee then.
+  orchestrator from Reading prompt/result files; the primary defense is
+  ⟦STEP-GATE⟧ below. On Claude Code a PreToolUse hook the user sets up
+  (`references/llm-guard-hook.md`; a run does not read it) denies
+  Read/Grep/Glob on the run's `vars.json` only, so a step subagent that reads
+  it is refused and `record` reports `error: denied`; `wfrun prompt` prints a
+  note when the hook is absent. Elsewhere `wfrun prompt --result` prints a
+  note that the firewall is prompt-level only, rather than searching for the
+  hook — ⟦STEP-GATE⟧ carries the guarantee then.
 - **Refused tool calls are found only on Claude Code, and only through the
   description.**
   - `record`, `stop`, `judge` and `prompt --redispatch` locate the step
