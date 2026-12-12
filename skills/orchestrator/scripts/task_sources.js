@@ -328,7 +328,8 @@ function readCommon(preamble, label, strict) {
     invalid(`${label} has text before its first numbered line that does not start with "${COMMON_MARK}"`);
   }
   const block = preamble.slice(preamble.indexOf(loose[0]) + 1).map((line) => line.text).join("\n").trim();
-  if (block === "") invalid(`${label} has "${COMMON_MARK}" with nothing after it`);
+  if (block === "" && strict) invalid(`${label} has "${COMMON_MARK}" with nothing after it`);
+  if (block === "") refuse(`${label} has "${COMMON_MARK}" with nothing after it: write the rules common to every step under that line, or remove the line`);
   return block;
 }
 
@@ -430,9 +431,10 @@ function initialTable(inputFile) {
   const found = document ? extractDocument(source.file, source.heading_line) : extractTaskflow(source.file);
   const original = steps ? extractDocument(source.from.file, source.from.heading_line) : null;
   if (found.bulleted) {
-    const message = "the source has list lines but no numbered line: number the steps (a source with no list line at all is read as one step)";
-    if (steps) invalid(`${STEPS_FILE}: ${message}`);
-    refuse(message);
+    const message = "the source has list lines but no numbered line: number the steps";
+    const whole = "(a source with no list line at all is read as one step)";
+    if (steps) invalid(`${STEPS_FILE}: ${message} ${whole}`);
+    refuse(`${message}, or launch again with --plan to have them designed ${whole}`);
   }
   if (steps) {
     const stray = found.headings.findIndex((lines) => lines.length > 0);

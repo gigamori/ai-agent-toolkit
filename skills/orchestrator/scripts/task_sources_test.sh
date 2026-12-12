@@ -703,7 +703,7 @@ test('control: without the whole-text rule a source without numbered lines is re
 });
 
 const bulletedRequest = lf('Fix these:', '- the first', '- the second');
-const bulletRefusal = /the source has list lines but no numbered line: number the steps/;
+const bulletRefusal = /the source has list lines but no numbered line: number the steps, or launch again with --plan to have them designed/;
 
 test('a source with bullet lines and no numbered line is refused, whatever the item row count', () => {
   refuse(drive(bulletedRequest), bulletRefusal);
@@ -1180,8 +1180,8 @@ test('a document whose text before its first numbered line does not start with t
     assert.deepEqual(texts(t), ['a']);
   }
 });
-test('a document with the common mark and nothing after it is exit 64', () => {
-  reject(drive(lf('Common to every step:', '', '1. a')), /the source document has "Common to every step:" with nothing after it/);
+test('a document with the common mark and nothing after it is refused, naming what the user can change', () => {
+  refuse(drive(lf('Common to every step:', '', '1. a')), /the source document has "Common to every step:" with nothing after it: write the rules common to every step under that line, or remove the line/);
 });
 test('control: without the document rule the block of a document is not recorded', () => {
   const bin = mutantScript('const common = document ? ', 'const common = steps ? ');
@@ -1189,7 +1189,7 @@ test('control: without the document rule the block of a document is not recorded
   assert.equal(Object.hasOwn(ok(execute(staged.dir, staged.payload, { bin })), 'common'), false);
 });
 test('control: without the empty-block check a document with an empty block is accepted', () => {
-  const bin = mutantScript('if (block === "") invalid(', 'if (false) invalid(');
+  const bin = mutantScript('if (block === "") refuse(', 'if (false) refuse(');
   const staged = stage(lf('Common to every step:', '', '1. a'));
   assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 1);
 });

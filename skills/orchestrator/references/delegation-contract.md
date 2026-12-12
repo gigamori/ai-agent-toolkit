@@ -831,7 +831,7 @@ kind, an approval not found, or no `--approvals`, is a `VIOLATION` and exit
 that is not a `plan-change` record, is a refusal. `dispatch-check` runs
 immediately before every attempt's native call. It also compares the call's
 deadline with the turn's (`deadline` above): the first attempt must carry the
-approved one, a re-run at least the previous attempt's. A Claude Code call has no deadline field, so the
+approved one, a re-run the previous attempt's. A Claude Code call has no deadline field, so the
 caller passes the watchdog's deadline as `--deadline`; on Pi the call's `timeout`
 is the deadline, and a `--deadline` that disagrees with it is refused. `validate`
 and `audit` check the field's presence and shape, and the first-attempt and
