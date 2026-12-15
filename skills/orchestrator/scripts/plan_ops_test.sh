@@ -212,6 +212,18 @@ test('approve refuses a source edited after init and a plan record altered after
   refused(approve(tampered, tamperedHash), /altered after init/, 'altered plan');
 });
 
+test('approve refuses a steps.md plan whose document changed since init, and starts one whose document did not', () => {
+  const steps = lf('# S', '1. survey a (from: 1)', '2. review b (from: 2) (split: context)', '   split-reason: reads other files');
+  const items = [{ mode: 'survey', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
+  const turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
+  const edited = stageSteps(lf('# Plan', '1. survey a', '2. review b'), steps, items, turns);
+  const hash = hashOf(init(edited));
+  fs.appendFileSync(edited.input.source.from.file, '3. one more step\n');
+  refused(approve(edited, hash), /document plan r0's steps were written from changed since init/, 'edited document');
+  const kept = stageSteps(lf('# Plan', '1. survey a', '2. review b'), steps, items, turns);
+  assert.equal(approve(kept, hashOf(init(kept))).status, 0);
+});
+
 test('approve refuses an unknown plan, an unknown kind and empty evidence', () => {
   const staged = stage();
   const hash = hashOf(init(staged));
@@ -720,6 +732,37 @@ test('a plan that continues a re-planned run claims the continuation once and fi
   assert.equal(fs.existsSync(ledgerOf(again)), false);
 });
 
+test('init refuses a mode outside the vocabulary, implement included, before any plan is written', () => {
+  for (const mode of ['implement', 'bogus-mode', 'auto-review-dev']) {
+    const staged = stage(undefined, {
+      items: [{ mode: 'survey', turns: ['01'] }, { mode, turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
+      turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode, inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }],
+    });
+    const result = init(staged);
+    assert.equal(result.status, 64, `${mode}: ${result.err}`);
+    assert.match(result.err, new RegExp(`mode ${mode}`), mode);
+    assert.equal(fs.existsSync(ledgerOf(staged)), false, mode);
+  }
+  const asking = stage(lf('# Plan', '1. survey the layout', '2. ask which store', '3. review the change'), {
+    items: [{ mode: 'survey', turns: ['01'] }, { mode: 'ask', turns: [] }, { mode: 'review-dev', turns: ['03'] }],
+    turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '03', mode: 'review-dev', inputs: ['01'] }],
+  });
+  assert.equal(init(asking).status, 0, 'an interactive item is a mode of the vocabulary');
+});
+
+test('a continuing init refused for a file already in its run directory claims nothing, so the run stays free to continue', () => {
+  const prior = started({ auto: 2 });
+  askToReplan(prior);
+  for (const [name, text] of [['resolutions.jsonl', ''], ['policy.jsonl', ''], ['r1-task-sources.json', '{}\n']]) {
+    const blocked = stageContinue(prior);
+    fs.writeFileSync(path.join(blocked.dir, name), text);
+    refused(init(blocked), /already exists/, `${name} left in the run directory`);
+    assert.equal(continueClaims(prior).length, 0, `${name}: the refused init claimed the continuation`);
+  }
+  assert.equal(init(stageContinue(prior)).status, 0);
+  assert.equal(continueClaims(prior).length, 1);
+});
+
 test('a plan that continues a run re-planned for a changed resolution names the change and is never started by --auto', () => {
   const prior = started({ auto: 2 });
   const action = nextOf(prior);
@@ -963,6 +1006,21 @@ test('a continuation of a task run that left the Next Steps as they were has no 
   assert.deepEqual(state.readRecords(ledgerOf(next))[0].record.plan.continues.ambiguous, []);
 });
 
+test('a task whose Next Steps are bullets is continued: its steps.md names the bullets by number, and an unchanged task is no changed document', () => {
+  const task = path.join(root, `task${++counter}.md`);
+  fs.writeFileSync(task, lf('# Task', '', '## Next Steps', '', ...THREE_STEPS.map((text) => `- ${text}`), '', '<!-- @log:begin -->', '<!-- @log:end -->'));
+  const prior = stageTask(task);
+  assert.equal(approve(prior, hashOf(init(prior))).status, 0);
+  askToReplan(prior);
+  const next = stageTask(task, { mode: 'steps', at: sameDir(prior, 'run2') });
+  next.input.continues = slashed(prior.dir);
+  next.input.plan = 'r1';
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(state.readRecords(ledgerOf(next))[0].record.plan.continues.ambiguous, []);
+  assert.equal(approveAs(next, hashOf(result), 'r1', 'user-plan').status, 0);
+});
+
 test('a task run is continued only by a plan that names a task, and a document run only by one that names that document', () => {
   const task = taskFileOf();
   const prior = stageTask(task, { mode: 'steps' });
@@ -977,7 +1035,7 @@ test('a task run is continued only by a plan that names a task, and a document r
   askToReplan(documentRun);
   const named = stageContinue(documentRun);
   named.input.source.from.taskflow = true;
-  refused(init(named), /continuing plan .* document of the run it continues/, 'a task source continuing a document run');
+  refused(init(named), /the task file has no usable Next Steps/, 'a task source continuing a document run');
 });
 
 const HELD = { gates: [{ target: '02', holds: ['03'] }] };
@@ -1224,22 +1282,6 @@ test('added work in a mode the run it continues never planned waits for the user
   assert.equal(continuesOf(next).ambiguous.some((note) => /step 4 adds debug work, and the run it continues planned no debug step/.test(note)), true);
   refused(approveAs(next, hashOf(result), 'r1', 'auto-invocation'), /cannot be matched/, 'automatic start of work in a new mode');
   assert.equal(approveAs(next, hashOf(result), 'r1', 'user-plan').status, 0);
-});
-
-test('added work in the same mode under another spelling is within what the run it continues planned', () => {
-  for (const [planned, added] of [['execute', 'implement'], ['implement', 'execute']]) {
-    const prior = started({
-      auto: 2,
-      items: [{ mode: 'survey', turns: ['01'] }, { mode: planned, turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
-      turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: planned, inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }],
-    }, 'auto-invocation');
-    askToReplan(prior);
-    const next = stageAdded(prior, { mark: ' (basis: decision:01#1)', mode: added });
-    const result = init(next);
-    assert.equal(result.status, 0, result.err);
-    assert.deepEqual(continuesOf(next).ambiguous, [], `${planned} planned, ${added} added`);
-    assert.equal(approveAs(next, hashOf(result), 'r1', 'auto-invocation').status, 0);
-  }
 });
 
 function workDirectory(withGit) {

@@ -21,10 +21,10 @@
 //
 // This script never launches a model, a CLI or an agent.
 //
-// Exit 0 prints one OK line. Exit 1 prints one REFUSED line (stderr): the
-// input could not be read or the request is not allowed; for audit it also
-// prints VIOLATION lines (stdout): the ledger was read and holds a record the
-// plan did not allow. Exit 64 usage: the command line or a file written for the
+// Exit 0 prints one OK line. Exit 1 prints one line `delegation_plan: <reason>`
+// (stderr): the input could not be read or the request is not allowed; for
+// audit it instead prints VIOLATION lines (stdout): the ledger was read and
+// holds a record the plan did not allow. Exit 64 usage: the command line or a file written for the
 // call is wrong and nothing was done. Exit 70 internal.
 //
 // Needs node.

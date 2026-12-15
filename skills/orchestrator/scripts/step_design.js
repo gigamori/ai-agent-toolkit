@@ -12,20 +12,19 @@
 //
 //   <document>   --document <file> --heading-line <n>  |  --next-steps <task file>
 //   <situation>  exactly one of: --plan (the words that started the run carry
-//                --plan), --decision <file> (a plan made again after an answer
-//                changed the remaining steps), --draft (a follow-up drafted
-//                from the workflow; the document is <run dir>/request.md),
-//                --revision (the user asked in words to change the steps),
-//                --continue <file> (a plan that continues an earlier run whose
-//                document changed since it was planned; the file is that run's
+//                --plan), --draft (a follow-up drafted from the workflow; the
+//                document is <run dir>/request.md), --revision (the user asked
+//                in words to change the steps), --continue <file> (a plan that
+//                continues an earlier run that re-planned; the document is the
+//                one that run's steps came from, and the file is its
 //                remaining.md)
 //
 // launch writes <run dir>/step-design-<n>.json (attempt n = 1, or 2 with
 // --retry; never a third) and prints the native call arguments it holds:
 // Pi `subagent` with agentScope user, contextMode inherit and nested false,
 // Claude Code `Agent` in the background. The deadline is fixed. The launch
-// again repeats the first launch's document, situation, decision file,
-// remaining-work file and workflow spec (--context may differ), and is refused unless the first
+// again repeats the first launch's document, situation, remaining-work file
+// and workflow spec (--context may differ), and is refused unless the first
 // launch's reply was read and its child's tools passed the check.
 //
 // reply reads the last launch's child record. It first checks the tools the
@@ -167,8 +166,8 @@ function itemsOf(document) {
 }
 
 function situationOf(flags) {
-  const named = ["plan", "decision", "draft", "revision", "continue"].filter((name) => flags[name] !== undefined);
-  if (named.length !== 1) throw new UsageError("give exactly one of --plan, --decision, --draft, --revision and --continue");
+  const named = ["plan", "draft", "revision", "continue"].filter((name) => flags[name] !== undefined);
+  if (named.length !== 1) throw new UsageError("give exactly one of --plan, --draft, --revision and --continue");
   return named[0];
 }
 
@@ -196,7 +195,6 @@ function changedInput(earlier, now) {
   }
   if (is.kind === "document" && was.heading_line !== is.heading_line) return ["heading line", was.heading_line, is.heading_line];
   if (earlier.situation !== now.situation) return ["situation", earlier.situation, now.situation];
-  if (!sameFile(earlier.decision, now.decision)) return ["decision file", shown(earlier.decision), shown(now.decision)];
   if (!sameFile(earlier.remaining, now.remaining)) return ["remaining-work file", shown(earlier.remaining), shown(now.remaining)];
   if (!sameFile(earlier.workflow_spec, now.spec)) return ["workflow spec", shown(earlier.workflow_spec), shown(now.spec)];
   return null;
@@ -227,20 +225,18 @@ function readMode(name) {
   return fs.readFileSync(path.join(__dirname, "..", "modes", `${name}.md`), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
 }
 
-function promptOf({ document, request, situation, decision, remaining, spec, contexts, retry }) {
+function promptOf({ document, request, situation, remaining, spec, contexts, retry }) {
   const fragments = require("./prompt_fragments.json");
   const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(key, () => value), text);
   const where = document.kind === "taskflow-next-steps" ? "the Next Steps section of the task file"
     : document.heading_line === 0 ? "the whole file" : `the section under the heading on line ${document.heading_line}`;
   const inputs = ["Inputs, read by path:", `- the document: ${slash(document.file)} (${where})`,
     `- the user's words that started this run: ${slash(request)}`];
-  if (decision !== null) inputs.push(`- the answer: ${slash(decision)}`);
   if (remaining !== null) inputs.push(`- the remaining work of the run this plan continues: ${slash(remaining)}`);
   if (spec !== null) inputs.push(`- the workflow spec: ${slash(spec)}`);
   for (const file of contexts) inputs.push(`- also: ${slash(file)}`);
   inputs.push("You may also read the files the work is about, as far as deciding the steps needs.");
   const pieces = [readMode("_meta"), "mode: plan", readMode("plan"), readMode("_common"), fragments.stepDesignTask, fragments.stepDesignStep, inputs.join("\n")];
-  if (situation === "decision") pieces.push(fill(fragments.stepDesignChange, { "<decision path>": slash(decision) }));
   if (situation === "draft") pieces.push(fragments.stepDesignDraft);
   if (situation === "continue") pieces.push(fill(fragments.stepDesignContinue, { "<remaining path>": slash(remaining) }));
   pieces.push(fill(fragments.stepDesignCriteria, { "<request path>": slash(request) }), fragments.stepDesignSteps);
@@ -251,7 +247,7 @@ function promptOf({ document, request, situation, decision, remaining, spec, con
 }
 
 function opLaunch(args) {
-  const flags = parse(args, ["run", "harness", "document", "heading-line", "next-steps", "decision", "continue", "workflow-spec",
+  const flags = parse(args, ["run", "harness", "document", "heading-line", "next-steps", "continue", "workflow-spec",
     "resolved-model", "expected-resolution", "model", "retry"], SITUATION_FLAGS, ["context"]);
   const run = runDirOf(flags);
   const harness = flags.harness;
@@ -269,7 +265,6 @@ function opLaunch(args) {
   }
   const situation = situationOf(flags);
   if (situation === "draft" && flags["workflow-spec"] === undefined) throw new UsageError("--draft needs --workflow-spec");
-  const decision = flags.decision === undefined ? null : existingFile(flags, "decision");
   const remaining = flags.continue === undefined ? null : existingFile(flags, "continue");
   const spec = flags["workflow-spec"] === undefined ? null : existingFile(flags, "workflow-spec");
   const contexts = (flags.context || []).map((value) => existingFile({ context: value }, "context"));
@@ -291,9 +286,9 @@ function opLaunch(args) {
       || typeof earlierLaunch.document !== "object") {
       throw new Refusal(`step-design-${earlier}.json is not a launch record`);
     }
-    const changed = changedInput(earlierLaunch, { document, situation, decision, remaining, spec });
+    const changed = changedInput(earlierLaunch, { document, situation, remaining, spec });
     if (changed !== null) {
-      throw new UsageError(`the launch again must repeat launch ${earlier}'s document, situation, decision file, remaining-work file and workflow spec: `
+      throw new UsageError(`the launch again must repeat launch ${earlier}'s document, situation, remaining-work file and workflow spec: `
         + `its ${changed[0]} differs (launch ${earlier}: ${changed[1]}; now: ${changed[2]})`);
     }
     const earlierReply = replyRecordOf(run, earlier);
@@ -301,14 +296,14 @@ function opLaunch(args) {
     if (earlierReply.refused) throw new Refusal(`not taken, stop blocked: the tools of launch ${earlier}'s child did not pass the check, so the step-design child is not launched again`);
   }
   const items = countOf(document);
-  const prompt = promptOf({ document, request, situation, decision, remaining, spec, contexts, retry });
+  const prompt = promptOf({ document, request, situation, remaining, spec, contexts, retry });
   const description = `step design ${attempt} ${path.basename(run)}`;
   const call = harness === "pi"
     ? { agent: AGENT, agentScope: "user", task: prompt, contextMode: "inherit", nested: false, expectedResolution: flags["expected-resolution"], timeout: DEADLINE_SECONDS }
     : { description, prompt, subagent_type: AGENT, model: flags.model, run_in_background: true };
   const record = {
     record: "step-design-launch", attempt, harness, agent: AGENT, resolved_model: resolved, deadline: DEADLINE_SECONDS,
-    document, items, situation, decision, remaining, workflow_spec: spec, contexts, call,
+    document, items, situation, remaining, workflow_spec: spec, contexts, call,
   };
   const target = path.join(run, `step-design-${attempt}.json`);
   try {
@@ -418,7 +413,6 @@ function opReply(args) {
   if (block.reason !== undefined) refuse(block.reason);
   if (block.kind === "steps" && block.body === "") refuse("the steps block is empty");
   if (block.kind === "document") {
-    if (launch.situation === "decision") refuse("a plan made again needs the steps block, not the document list");
     if (launch.situation === "draft") refuse("a drafted follow-up needs the steps block, not the document list");
     if (launch.situation === "continue") refuse("a continuing plan needs the steps block, not the document list");
     if (launch.items === 0) refuse("the document has no numbered list to take as written, so the steps block is needed");
@@ -472,7 +466,7 @@ function opCopyEdited(args) {
 }
 
 const USAGE = [
-  `usage: node ${SCRIPT}.js launch --run <run dir> --harness pi|cc (--document <file> --heading-line <n> | --next-steps <task file>) (--plan | --decision <file> | --draft | --revision | --continue <file>) --resolved-model <id> (--expected-resolution <ref> | --model sonnet|opus|haiku|fable) [--workflow-spec <file>] [--context <file>]... [--retry <reason>]`,
+  `usage: node ${SCRIPT}.js launch --run <run dir> --harness pi|cc (--document <file> --heading-line <n> | --next-steps <task file>) (--plan | --draft | --revision | --continue <file>) --resolved-model <id> (--expected-resolution <ref> | --model sonnet|opus|haiku|fable) [--workflow-spec <file>] [--context <file>]... [--retry <reason>]`,
   `       node ${SCRIPT}.js reply --run <run dir> (--pi-session <child session.jsonl> | [--cc-root <dir>])`,
   `       node ${SCRIPT}.js copy-edited --from <earlier run>/steps.md --run <run dir>`,
 ];

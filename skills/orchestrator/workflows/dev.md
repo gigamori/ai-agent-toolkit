@@ -34,7 +34,8 @@ equivalence are judgement-heavy.
 
 ## Building a follow-up run's steps
 
-The rules are in `SKILL.md`, Follow-up runs, case 3, and Step design. For this
+The rules are in `references/continuing.md` (Follow-up runs, case 3) and
+`references/step-design.md`. For this
 spec the step-design child also keeps these:
 
 - `implement` stays one numbered step;

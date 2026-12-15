@@ -775,7 +775,8 @@ test('a steps.md with its from document is accepted and records the document it 
 });
 
 test('from.taskflow marks the original as a task file and is recorded only when given', () => {
-  const marked = stageSteps(original, written, { from: { file: path.join(workdir(), 'unused.md'), heading_line: 1, taskflow: true } });
+  const task = lf('# Task', '', '## Next Steps', '', '- one', '- two', '- three', '- four', '- five', '', '<!-- @log:begin -->', '<!-- @log:end -->');
+  const marked = stageSteps(task, written, { from: { file: path.join(workdir(), 'unused.md'), heading_line: 3, taskflow: true } });
   marked.payload.source.from.file = marked.docFile;
   const t = ok(execute(marked.dir, marked.payload));
   assert.equal(t.source.from.taskflow, true);

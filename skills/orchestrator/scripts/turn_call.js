@@ -7,6 +7,7 @@ const { buildCall } = require("./assemble_turn");
 const { callFields, insertedFields } = require("./binding");
 const { Refusal } = require("./gate_util");
 const { canonical, holds, planHash, readRecords, replay } = require("./run_state");
+const { withoutMetadata } = require("./task_sources");
 
 const slashed = (p) => p.split(path.sep).join("/");
 const autoless = (mode) => mode.replace(/^auto-/, "");
@@ -74,7 +75,7 @@ function deriveCall({ run, plan, turn: turnKey, description, inputs: given, atte
     kind: "planned",
     mode: turn.mode,
     role: turn.role,
-    task: row.text,
+    task: withoutMetadata(row.text),
     part: turn.part,
     inputs,
     project: projectOf(found, turn),
@@ -97,7 +98,7 @@ function deriveInsertedCall({ run, plan, insert, description, lastReply = null, 
     kind: insert.kind,
     mode: insert.mode,
     role: diagnosis ? null : origin.role,
-    task: row.text,
+    task: withoutMetadata(row.text),
     part: origin.part,
     inputs: insert.inputs,
     project: projectOf(found, origin),

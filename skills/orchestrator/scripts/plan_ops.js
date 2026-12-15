@@ -5,7 +5,7 @@ const path = require("path");
 
 const { Refusal, UsageError, foldPath, parseArguments, readJson, requireFlag, samePath } = require("./gate_util");
 const { appendRecord, claim, holds, planHash, readRecords, replay } = require("./run_state");
-const { currentSha256, initialTable, marksOfLine, publish } = require("./task_sources");
+const { currentSha256, initialTable, marksOfLine, publish, publishProblem } = require("./task_sources");
 const { deliverablePath } = require("./turn_call");
 const { editsTree, loadRun } = require("./exec_state");
 const { workTree } = require("./work_tree");
@@ -21,6 +21,7 @@ const DECIDERS = ["human", "llm"];
 const TURN_FIELDS = ["key", "mode", "role", "part", "inputs", "effort", "agent", "agentScope", "project", "selection", "deadline"];
 const GATE_FIELDS = ["target", "holds", "carries"];
 const APPROVAL_KINDS = ["user-plan", "auto-invocation"];
+const MODES = ["survey", "plan", "execute", "debug", "review-process", "review-dev", "review-doc", "auto-survey", "auto-plan", "auto-execute"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value) => typeof value === "string" && value.trim() !== "";
@@ -38,6 +39,9 @@ function normalizeTurn(turn, index) {
   onlyFields(turn, TURN_FIELDS, label);
   if (typeof turn.key !== "string" || !TURN_KEY.test(turn.key)) throw new UsageError(`${label} needs a key of two or more digits`);
   if (turn.mode !== null && !nonempty(turn.mode)) throw new UsageError(`turn ${turn.key} needs a mode, or null for a parent step`);
+  if (turn.mode !== null && !MODES.includes(turn.mode)) {
+    throw new UsageError(`turn ${turn.key} has mode ${turn.mode}, which is not a mode a turn runs: one of ${MODES.join(", ")} (implement is written execute)`);
+  }
   const inputs = turn.inputs === undefined ? [] : turn.inputs;
   if (!Array.isArray(inputs) || inputs.some((key) => typeof key !== "string")) throw new UsageError(`turn ${turn.key} inputs must be an array of turn keys`);
   for (const name of ["role", "part", "effort", "agent", "agentScope", "project", "selection"]) {
@@ -490,12 +494,17 @@ function runDirOf(flags) {
   return run;
 }
 
+function evidenceProblem(run) {
+  const there = [RESOLUTIONS, POLICY].find((name) => fs.existsSync(path.join(run, name)));
+  return there === undefined ? null : `${slashed(path.join(run, there))} already exists: a changed plan is a new run directory`;
+}
+
 function writeEvidence(run, planId, plan) {
-  const files = [[RESOLUTIONS, renderResolutions(planId, plan)], [POLICY, renderPolicy(planId, plan)]];
-  for (const [name] of files) {
-    if (fs.existsSync(path.join(run, name))) throw new Refusal(`${slashed(path.join(run, name))} already exists: a changed plan is a new run directory`);
+  const problem = evidenceProblem(run);
+  if (problem !== null) throw new Refusal(problem);
+  for (const [name, text] of [[RESOLUTIONS, renderResolutions(planId, plan)], [POLICY, renderPolicy(planId, plan)]]) {
+    fs.writeFileSync(path.join(run, name), text, { flag: "wx" });
   }
-  for (const [name, text] of files) fs.writeFileSync(path.join(run, name), text, { flag: "wx" });
 }
 
 function opInit(args) {
@@ -559,6 +568,8 @@ function opInit(args) {
     throw new Refusal(`this todolist has a run that re-planned and not continued: ${scan.uncontinued.join(", ")}; continue that run instead`);
   }
   const shownTable = planTable(input.plan, hash, plan, run, scan);
+  const unwritable = publishProblem(sourcesFile, table) ?? evidenceProblem(run);
+  if (unwritable !== null) throw new Refusal(unwritable);
   if (prior !== null) {
     const continued = claim(prior.ledgerFile, { kind: "continue", keys: [prior.planId], data: { at: Date.now(), run: slashed(run), plan: input.plan } });
     if (!continued.won) throw new Refusal(`${slashed(prior.run)} is already continued by another plan`);
@@ -589,6 +600,12 @@ function opApprove(args) {
   if (hash !== found.hash) throw new Refusal(`the approval names plan hash ${hash}, but plan ${planId} is ${found.hash}: approve the plan that was presented`);
   if (currentSha256(found.plan.source) !== found.plan.source.sha256) {
     throw new Refusal(`the source of plan ${planId} changed since init: run init again and present the new plan`);
+  }
+  const from = found.plan.source.from ?? null;
+  const fromSource = from === null ? null
+    : from.taskflow === true ? { kind: "taskflow-next-steps", file: from.file } : { kind: "document", file: from.file, heading_line: from.heading_line };
+  if (from !== null && currentSha256(fromSource) !== from.sha256) {
+    throw new Refusal(`the document plan ${planId}'s steps were written from changed since init: run init again and present the new plan`);
   }
   if (kind === "auto-invocation" && found.plan.auto === null) {
     throw new Refusal(`plan ${planId} was not launched with --auto: present its table and wait for the user's approval`);

@@ -1886,6 +1886,23 @@ test('a human gate asks its question once the target is accepted and reserves no
   assert.equal(rows(staged).filter((row) => row.record === 'claim' && row.kind === 'attempt').length, 2);
 });
 
+test('a question names the deliverable it asks about: the asking attempt\'s, or the accepted work its gate holds back', () => {
+  const staged = stage();
+  askDecision(staged);
+  assert.equal(next(staged).deliverable, deliverablePath(staged.dir, { key: '02', mode: 'execute' }));
+  const gated = stage(GATED);
+  runTurn(gated);
+  runTurn(gated);
+  assert.equal(next(gated).deliverable, deliverablePath(gated.dir, { key: '02', mode: 'execute' }));
+});
+
+test('a step\'s metadata marks leave its Task line, so a project mark never stops a dispatch', () => {
+  const staged = stage({ doc: lf('# Plan', '1. survey the layout (pj: none) (effort: pro) (model: opus)', '2. implement the fix', '3. review the change') });
+  const action = dispatchOne(staged);
+  assert.equal(action.calls[0].args.task.includes('Task: survey the layout\n'), true, action.calls[0].args.task.slice(0, 3000));
+  assert.equal(action.calls[0].args.task.includes('(pj:'), false);
+});
+
 test('only an approving answer to that gate releases the held turn', () => {
   const staged = stage(GATED);
   runTurn(staged);
@@ -2317,6 +2334,22 @@ test('a Claude Code attempt past its time bound asks for the stop observation in
   ]);
 });
 
+test('a stop observation names the deadline its attempt was sent with, a second attempt the ALLOW seconds', () => {
+  const staged = stage({ host: cc });
+  const first = stalledFirst(staged);
+  assert.equal(next(staged, cc).attempts[0].deadline, first.calls[0].deadline);
+  observeStop(staged, '01', 1);
+  scanClean(staged, '01#1');
+  allowRestart(staged, '01', 1, 1234);
+  dispatchOne(staged, cc);
+  record(staged, { kind: 'sent', attempt: '01#2', call_id: '01#2 survey' });
+  timeBound(staged, '01#2');
+  const observe = next(staged, cc);
+  assert.equal(observe.action, 'stop-observe');
+  assert.equal(observe.attempts[0].attempt, '01#2');
+  assert.equal(observe.attempts[0].deadline, 1234);
+});
+
 test('a deadline notice names the deadline as the cause of the stop', () => {
   const staged = stage({ host: cc });
   stalledFirst(staged, { cause: 'deadline' });
@@ -2371,6 +2404,25 @@ test('a confirmed stop, a clean deny scan and an ALLOW judge give the same turn 
   assert.equal(again.calls[0].args.description, '01#2 survey');
   assert.equal(again.calls[0].args.prompt.includes(`Write your deliverable to: ${pathAt(staged, '01', 'survey', 2)}`), true);
   assert.equal(pathAt(staged, '01', 'survey', 2).endsWith('/01-survey-attempt2.md'), true);
+});
+
+test('every dispatched call names the deliverable its prompt names, inserted and second attempts included', () => {
+  const staged = stage();
+  const first = dispatchOne(staged);
+  assert.equal(first.calls[0].deliverable, pathAt(staged, '01', 'survey', 1));
+  assert.equal(first.calls[0].args.task.includes(`Write your deliverable to: ${first.calls[0].deliverable}`), true);
+  const failed = stage();
+  failAt(failed);
+  const debug = dispatchOne(failed);
+  assert.equal(debug.calls[0].deliverable, pathAt(failed, '02a', 'debug', 1));
+  const stalled = stage({ host: cc });
+  stalledFirst(stalled);
+  observeStop(stalled, '01', 1);
+  scanClean(stalled, '01#1');
+  allowRestart(stalled, '01', 1, 1234);
+  const again = dispatchOne(stalled, cc);
+  assert.equal(again.calls[0].deliverable, pathAt(stalled, '01', 'survey', 2));
+  assert.equal(again.calls[0].args.prompt.includes(`Write your deliverable to: ${again.calls[0].deliverable}`), true);
 });
 
 test('the second attempt is the work of its item: its deliverable is the input of the next turn', () => {

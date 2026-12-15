@@ -119,15 +119,12 @@ test('a Pi call carries the plan\'s resolution and deadline and never nests', ()
 test('the derived call equals what assemble_turn.js makes from the same facts written by hand', () => {
   const staged = stage();
   const dir = slashed(staged.dir);
-  const handwritten = path.join(staged.dir, 'by-hand.json');
-  fs.writeFileSync(handwritten, JSON.stringify({
+  const byHand = require(path.join(scriptsDir, 'assemble_turn.js')).buildCall({
     harness: 'cc', kind: 'planned', mode: 'execute', taskSource: 'user', approval: 'user-plan', sources: `${dir}/r0-task-sources.json`,
     role: null, task: 'implement the fix', part: null, inputs: [`${dir}/01-survey.md`], project: null,
     deliverable: `${dir}/02-execute.md`, agent: 'general-purpose', description: 'run the step', model: 'sonnet',
-  }));
-  const byHand = spawnSync(process.execPath, [path.join(scriptsDir, 'assemble_turn.js'), handwritten], { encoding: 'utf8' });
-  assert.equal(byHand.status, 0, byHand.stderr);
-  assert.deepEqual(derive(real, staged, '02', cc), JSON.parse(byHand.stdout));
+  });
+  assert.deepEqual(derive(real, staged, '02', cc), byHand);
 });
 
 test('no call is derived before the plan is started', () => {

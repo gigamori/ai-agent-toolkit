@@ -44,6 +44,7 @@ const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
 const BASIS_TOKEN_RE = /^(?:interrupt|(?:gate|decision):[^\s,()]+)$/;
 const SPLIT_REASON_RE = /^[ \t]*split-reason:[ \t]*(.*?)[ \t]*$/;
 const EXPLICIT_RE = /\(\s*(model|thinking|agent|effort|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
+const METADATA_RE = /[ \t]*\(\s*(?:model|thinking|pj|agent|effort|workflow-step)\s*:\s*[^)]*?\s*\)/g;
 const DELIVERABLE_RE = /^new:\s*(.+?)\s*;\s*previous:\s*(.+?)\s*$/i;
 const QUOTE_RE = /"([^"]+)"|\u300c([^\u300d]+)\u300d/g;
 const ORDINAL_CAPTURE_RE = /^(\d+)[.)][ \t]+/;
@@ -55,6 +56,13 @@ const sameFile = (a, b) => {
   const right = path.resolve(b);
   return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 };
+
+// An item's text without the metadata marks on its first line: the work a
+// turn is asked to do, as the turn's Task line gives it.
+function withoutMetadata(text) {
+  const [first, ...rest] = text.split("\n");
+  return [first.replace(METADATA_RE, "").replace(/[ \t]+$/, ""), ...rest].join("\n");
+}
 
 function marksOfLine(line) {
   const marks = [...line.matchAll(PAREN_MARK_RE)].map((match) => `(${match[1]}: ${match[2].replace(/\s+/g, " ")})`);
@@ -258,8 +266,15 @@ function holdsExactly(file, content) {
   }
 }
 
+const publishedFile = (inputFile, table) => path.join(path.dirname(path.resolve(inputFile)), `${table.plan}-task-sources.json`);
+
+function publishProblem(inputFile, table) {
+  const target = publishedFile(inputFile, table);
+  return !fs.existsSync(target) || holdsExactly(target, JSON.stringify(table) + "\n") ? null : `output file already exists: ${target}`;
+}
+
 function publish(inputFile, table) {
-  const target = path.join(path.dirname(path.resolve(inputFile)), `${table.plan}-task-sources.json`);
+  const target = publishedFile(inputFile, table);
   const content = JSON.stringify(table) + "\n";
   const reported = target.split(path.sep).join("/");
   let fd;
@@ -452,7 +467,8 @@ function initialTable(inputFile) {
   const steps = source.from !== undefined;
   if (steps && !fs.existsSync(source.file)) invalid(`the run directory holds no ${STEPS_FILE}: a ${STEPS_FILE} source names the file step_design.js reply writes`);
   const found = document ? extractDocument(source.file, source.heading_line) : extractTaskflow(source.file);
-  const original = steps ? extractDocument(source.from.file, source.from.heading_line) : null;
+  const original = !steps ? null
+    : source.from.taskflow === true ? extractTaskflow(source.from.file) : extractDocument(source.from.file, source.from.heading_line);
   if (found.bulleted) {
     const message = "the source has list lines but no numbered line: number the steps";
     const whole = "(a source with no list line at all is read as one step)";
@@ -594,7 +610,7 @@ function currentSha256(source) {
   }
 }
 
-module.exports = { interactive, marksOfLine, currentSha256, extractDocument, extractTaskflow, initialTable, publish };
+module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, initialTable, publish, publishProblem };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {

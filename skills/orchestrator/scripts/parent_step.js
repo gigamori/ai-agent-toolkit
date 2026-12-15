@@ -9,8 +9,9 @@
 // verbatim (null for context), and the absolute paths of files the parent
 // says it writes outside what git shows. `begin` saves the work tree's state
 // in <run dir>/.parent-step.json; `end` compares it with the state now and
-// appends one line to <run dir>/direct-actions.jsonl. Structures:
-// references/delegation-contract.md section 5.
+// appends one line to <run dir>/direct-actions.jsonl. When the parent wraps
+// its work in it: SKILL.md, Session invariant. A planned parent step is not
+// recorded here: the run's ledger records it (delegation_plan.js record).
 //
 // What git shows: tracked files and untracked files no ignore rule hides,
 // compared by git blob id, and HEAD. A declared path is compared by sha256.

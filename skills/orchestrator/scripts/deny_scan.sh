@@ -22,12 +22,11 @@
 #   DENIED <n>     exit 1 — n denial results found: the turn's status is
 #                  `blocked` regardless of what its reply said — unless
 #                  TaskStop was called for the attempt: a stop can leave a
-#                  trace that reads like a refusal, so the status is then
-#                  `needs-human` (references/harness-cc.md, "A stop is not a
-#                  denial")
+#                  trace that reads like a refusal, so the run's code reads
+#                  it then as `needs-human` (scripts/exec_state.js)
 #   NO-TRANSCRIPT  exit 2 — the description resolved no transcript, or an
-#                  empty one; the check could not run (fail-visible: say so
-#                  in the run index, do not silently treat it as CLEAN)
+#                  empty one; the check could not run (fail-visible: it is
+#                  recorded as NO-TRANSCRIPT, never treated as CLEAN)
 #
 # --out <file> writes the same verdict to <file> as its first line, followed
 # by the description, the transcript scanned and the scan time. The harness can
@@ -38,12 +37,13 @@
 # Resolution reuses the watchdog's key: the delegation call's description,
 # matched verbatim against agent-*.meta.json of the calling session only —
 # the one CLAUDE_CODE_SESSION_ID names, which Claude Code sets in its Bash
-# tool (the Step -1 probe in SKILL.md reads it). Descriptions repeat across
+# tool (the Start probe in SKILL.md reads it). Descriptions repeat across
 # sessions, so a machine-wide search can take another run's turn for this one. With
 # the variable empty or unset the search is machine-wide again, which is how
-# a transcript of another session is scanned on purpose (the canary). Within
-# one session descriptions are unique per delegation by contract (SKILL.md);
-# if several files match anyway, the most recently modified one is taken.
+# a transcript of another session is scanned on purpose (the canary below).
+# Within one session descriptions are unique per attempt (the run's code names
+# each `<attempt> <mode>`); if several files match anyway, the most recently
+# modified one is taken.
 
 set -u
 
@@ -73,7 +73,11 @@ set -u
 #      "toolDenialKind" field, so patterns 1-3 and the field do not match it.
 #
 # `deny_scan_test.sh` runs on fixed fixtures, so it cannot notice the real
-# format changing; the canary in harness-cc.md is the manual check.
+# format changing. The canary is the manual check, an obligation: after any
+# Claude Code upgrade, or whenever a turn is known to have been denied, scan a
+# transcript that holds a real denial and confirm DENIED (for a transcript of
+# another session, put CLAUDE_CODE_SESSION_ID= in front of the command). A
+# CLEAN there means the field or the phrases moved and need re-measuring.
 PATTERNS=(
   'Permission for this action was denied'
   "The user doesn't want to proceed"

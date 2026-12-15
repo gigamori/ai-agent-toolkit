@@ -38,6 +38,12 @@ function describeView(view) {
   return { attempt: view.id, turn: view.turn.key, phase: view.phase, ...(view.turn.mode === null ? { parent: true } : {}) };
 }
 
+function sentDeadline(st, view) {
+  const allowed = [...st.attempts.values()].map((attempt) => (attempt.turn === view.turn.key && attempt.n < view.n
+    ? attempt.observations.find((row) => row.what === "restart-judge" && row.verdict === "ALLOW") : undefined)).find((row) => row !== undefined);
+  return allowed !== undefined ? allowed.seconds : st.plan.turns.find((turn) => turn.key === view.turn.origin).deadline;
+}
+
 function publicAction(action, st) {
   if (action.action === "wait") return { action: "wait", attempts: action.attempts.map(describeView) };
   if (action.action === "deny-scan") {
@@ -51,7 +57,7 @@ function publicAction(action, st) {
       action: "stop-observe",
       attempts: action.attempts.map((view) => ({
         ...describeView(view), stem: stemOf(st.run, view), cause: stopCause(view), task_stop: view.phase === "responded" ? "completed" : "call",
-        desc: describe(view.id, view.turn.mode),
+        desc: describe(view.id, view.turn.mode), deadline: sentDeadline(st, view),
       })),
     };
   }
@@ -60,11 +66,17 @@ function publicAction(action, st) {
   }
   if (action.action === "decision-question") {
     const asked = decisionRequestOf(st.run, action.view);
-    return { action: "decision-question", attempt: action.view.id, turn: action.view.turn.key, request: asked.request, work_state: asked.workState };
+    return {
+      action: "decision-question", attempt: action.view.id, turn: action.view.turn.key, deliverable: deliverablePath(st.run, action.view.turn, action.view.n),
+      request: asked.request, work_state: asked.workState,
+    };
   }
   if (action.action === "gate-question") {
     const carried = carriedGate(st, action.gate);
-    return { action: "gate-question", gate: { ...action.gate, id: gateId(action.gate), ...(carried === null ? {} : { carried }) } };
+    return {
+      action: "gate-question", gate: { ...action.gate, id: gateId(action.gate), ...(carried === null ? {} : { carried }) },
+      deliverable: action.gate.target === null ? null : outputsOf(st, action, action.gate.target)[0],
+    };
   }
   if (action.action === "stop") return { action: "stop", causes: action.causes };
   if (action.action === "replan") return replanAction(st, action.recorded);
@@ -138,7 +150,7 @@ function buildCalls(st, decided, write) {
       ? deriveCall({ run: st.run, plan: st.planId, turn: entry.key, description, inputs: st.turns.get(entry.key).inputs.flatMap((key) => outputsOf(st, decided, key)), attempt: entry.n, approvals })
       : deriveInsertedCall({ run: st.run, plan: st.planId, insert: def, description, lastReply, attempt: entry.n, approvals });
     return {
-      attempt, turn: entry.key, mode: entry.mode, kind: planned ? "planned" : def.kind, last_reply: lastReply, args,
+      attempt, turn: entry.key, mode: entry.mode, kind: planned ? "planned" : def.kind, deliverable: deliverablePath(st.run, { key: entry.key, mode: entry.mode }, entry.n), last_reply: lastReply, args,
       deadline: entry.restart === undefined ? origin.deadline : entry.restart.seconds,
       ...(entry.restart === undefined ? {} : { restart_of: entry.restart.of }),
       ...(entry.relaunch === undefined ? {} : { relaunch_of: entry.relaunch.of }),

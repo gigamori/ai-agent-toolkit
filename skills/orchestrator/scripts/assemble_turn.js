@@ -102,7 +102,8 @@ function lastReplySentence(input) {
 }
 
 // The plan's source table that task_sources.js wrote: the block common to
-// every step, and the document a model wrote the steps from.
+// every step, the document a model wrote the steps from, and the document
+// every turn reads (that one, or the source file itself).
 function readSourceTable(file) {
   absolutePath(file, "sources");
   let table;
@@ -116,7 +117,9 @@ function readSourceTable(file) {
   if (table.common !== undefined && (typeof table.common !== "string" || !table.common.trim())) fail("sources: common must be non-empty text");
   const from = table.source.from;
   if (from !== undefined && (!isObject(from) || !absolute(from.file))) fail("sources: source.from.file must be an absolute path");
-  return { common: table.common, from: from === undefined ? null : from.file };
+  const document = from === undefined ? table.source.file : from.file;
+  if (!absolute(document)) fail("sources: source.file must be an absolute path");
+  return { common: table.common, from: from === undefined ? null : from.file, document: document.split(path.sep).join("/") };
 }
 
 function approvalSentence(input, from) {
@@ -161,7 +164,8 @@ function prompt(input, handoff) {
     if (inputs.length === 0) fail(`inputs: a ${kind} turn reads the earlier turn's file first`);
     pieces.push(kind === "recovery-debug" ? fragments.recoveryDebug : fragments.recoveryReexecute);
   }
-  if (inputs.length) pieces.push(`Context to read: ${inputs.join(", ")}`);
+  const context = inputs.includes(sourceTable.document) ? inputs : [...inputs, sourceTable.document];
+  pieces.push(`Context to read: ${context.join(", ")}`);
   if (handoff !== null && input.harness === "cc") pieces.push(handoff);
   if (project !== null) {
     if (!project || typeof project !== "object" || Array.isArray(project)) fail("project: expected resolved object or null");

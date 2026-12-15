@@ -21,10 +21,10 @@
 # verdict messages state whether it was written, because a hung tail presents
 # exactly as "deliverable written, then transcript idle".
 #
-# On TIMEOUT / STALL the orchestrator classifies the turn `aborted` unless a
-# well-formed reply is adopted at the restart gate's completion checks (see
-# SKILL.md, Execution step 4). This script never kills anything: stopping the
-# subagent is the orchestrator's call, made with the harness's own task tools.
+# On TIMEOUT / STALL the orchestrator records the turn's time bound, and the
+# run's code asks for the stop to be observed (references/harness-cc.md, Stop
+# and restart). This script never kills anything: stopping the subagent is the
+# orchestrator's call, made with the harness's own task tools.
 #
 # Harness facts this depends on — re-verify before relying on them elsewhere:
 #   - The session log directory does NOT exist when the turn starts; it appears
@@ -40,8 +40,8 @@
 #   - A legitimate long tool call idles the transcript for the whole duration of
 #     that call, so a call that holds the transcript idle for STALL seconds reads
 #     as a stall.
-#   - A re-run has its own deliverable path (SKILL.md, Execution step 4.6:
-#     `<turn key>-<mode>-attempt<n>.md`), so an earlier attempt's file is not
+#   - A re-run has its own deliverable path (`<turn key>-<mode>-attempt<n>.md`,
+#     scripts/turn_call.js deliverablePath), so an earlier attempt's file is not
 #     at it. A file already at the path still must not count as this turn's
 #     output: the freshness bound below (non-empty, newer than t0) is what
 #     makes the observation answerable for this turn, and therefore what the

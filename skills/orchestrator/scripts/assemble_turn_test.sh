@@ -446,6 +446,14 @@ if (process.argv[3] === '--negative-control') {
     fs.rmSync(path.join(copy, 'modes', 'execute.md'));
     checkDefect(generate({}, path.join(copy, 'scripts', 'assemble_turn.js')), /execute\.md/);
   });
+  test('every turn reads the plan\'s document last: the source file, or the document its steps.md was written from', () => {
+    const slashed = (p) => p.split(path.sep).join('/');
+    assert.ok(args({}).task.includes(`\n\nContext to read: ${base.inputs[0]}, ${slashed(tableSource.file)}\n\n`), 'planned turn');
+    assert.ok(args({inputs:[]}).task.includes(`\n\nContext to read: ${slashed(tableSource.file)}\n\n`), 'a turn with no input');
+    assert.ok(args({sources:stepsTable}).task.includes(`\n\nContext to read: ${base.inputs[0]}, ${slashed(documentPath)}\n\n`), 'steps.md source');
+    const debug = args({kind:'recovery-debug', mode:'debug', taskSource:undefined}).task;
+    assert.ok(debug.includes(`\n\nContext to read: ${base.inputs[0]}, ${slashed(tableSource.file)}\n\n`), 'the earlier turn\'s file stays first');
+  });
   test('a missing fragments file is a defect, not a crash of the module loader', () => {
     const copy = scratchCopy();
     fs.rmSync(path.join(copy, 'scripts', 'prompt_fragments.json'));
