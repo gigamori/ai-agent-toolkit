@@ -6,7 +6,8 @@ the todolist names it.
 
 ## Weak coupling
 
-The todolist is authoritative. A spec supplies guidance and failure-policy caps:
+The todolist is authoritative. A spec supplies guidance and changes no cap (the
+recovery and decision caps are the skill's own):
 
 - only the Step 0 gate rejects a missing or insufficient todolist; a follow-up
   run is the one exception, as "Building steps from a spec" below says;
@@ -21,7 +22,9 @@ The todolist is authoritative. A spec supplies guidance and failure-policy caps:
 1. **Target task type** — one line naming the work.
 2. **Recommended step sequence** — an ordered table with stable `id`, `mode`,
    `effort`, and `task` columns.
-3. **Failure policy** — recovery cap and optional llm-decision insertion cap.
+3. **Failure policy** — the recovery and decision caps as they apply to this
+   task type (the skill fixes both at two per planned turn; a spec states them
+   and cannot change them), and what does or does not count as a check failure.
 4. **Authoring guidance** — task-type-specific todolist rules.
 
 Each effort cell is exactly `(infer)`, `basic`, `pro`, or `ultra`. A spec must
@@ -33,7 +36,7 @@ classification or an explicit bound pin.
 
 A spec may carry sections beyond the four above that a turn must follow, as
 `research` does with its Turn policy. The orchestrator reads a spec only for its
-sequence, effort pins and failure-policy caps, and never injects spec text into a
+sequence and effort pins, and never injects spec text into a
 turn's prompt. Such a section therefore reaches a turn as spec text only when the todolist
 passes the spec file, or an artifact holding the section, to that turn as an
 input. A spec that relies on this says so in its Authoring guidance, and has
@@ -62,7 +65,8 @@ two steps only when they are next to each other and a reason sits between them.
 
 What a spec author owes this use:
 
-- The general rules are in `SKILL.md` (Follow-up runs, case 3, and Step design).
+- The general rules are in `references/continuing.md` (Follow-up runs, case 3)
+  and `references/step-design.md`.
   Where a spec needs more, it gives them in a section "Building a follow-up run's
   steps", as `dev` does (`implement` stays one step) and `research` does (the
   steps follow its rounds, not the table row by row).
@@ -92,27 +96,27 @@ active workflow, duplicate workflow row IDs, and a project that cannot be
 resolved are setup faults. Recognized metadata is removed before the
 instruction is classified and applies to every turn split from that numbered step.
 The step-design child may regroup a document's list into a `steps.md`
-(`SKILL.md`, Input and Step design). A `(model:)`, `(thinking:)`, `(pj:)`,
+(`SKILL.md`, Making the plan, 2; `references/step-design.md`). A `(model:)`, `(thinking:)`, `(pj:)`,
 `(agent:)`, `(workflow-step:)` or auto-* mark the document carries then stays in
 force only where the child copies it onto a step's first line (it may add none of
 those, except a `(workflow-step: ID)` for an ID an active spec lists; `(effort:)`
-remains open), and the plan table's `Ignored metadata:` line shows any of those
-marks it left out.
+remains open). A mark it leaves out is not in force, which the plan table shows
+only through each turn's Model, Agent and Project cells.
 
 A workflow effort pin applies only when exactly one row's `id` is named by
-`(workflow-step: ID)`. A bound `(infer)` row does not pin effort: the final turn
-is classified and records `inferred-effort`. An unbound row is guidance only;
+`(workflow-step: ID)`. A bound `(infer)` row does not pin effort: the session
+classifies the turn's effort itself. An unbound row is guidance only;
 position, matching mode, and semantic similarity never create a binding.
 
-1. `(effort: VALUE)` uses source `step-effort`.
-2. A bound pinned workflow row uses source `workflow-effort`.
-3. A bound `(infer)` row or no binding uses source `inferred-effort`.
+1. `(effort: VALUE)` on the step decides it.
+2. Otherwise a bound pinned workflow row decides it.
+3. Otherwise (a bound `(infer)` row, or no binding) the session classifies it.
 4. The model request is adopted separately, by priority: the execution-time
    prompt (a step's `(model: VALUE)` is one, normalized from the input
    document) → the environment's child-agent model setting → the mandatory
    default, `references/execution-profiles.md`, which resolves a selected
-   effort to the exact harness model. A resolved model makes the turn's
-   effort `null`.
+   effort to the exact harness model. An explicit model that makes effort
+   unnecessary leaves the turn's effort absent.
 5. Thinking is independent of effort and not a workflow-spec field. Use
    `(thinking: LEVEL)` on a numbered step for a Pi runtime request, and
    separate numbered steps when explicit levels differ. See `USER_GUIDE.md`
@@ -127,8 +131,8 @@ fallback, and a higher-priority source never hides a broken profile.
 1. Add `workflows/<name>.md` with the four sections above.
 2. Give every recommended-sequence row a stable unique `id` and a valid effort
    cell; duplicate IDs are a blocking invalid spec. Keep model routing out of the spec.
-3. Generate a turn plan and confirm explicit bindings, inferred rows, effort
-   sources, model-request sources, failure policy, and planned dispatches.
+3. Make a plan with the spec and check, in the table `init` prints, each
+   turn's model and the steps the spec's rows became.
 4. Read the spec once as the step-design child, which reads no deliverable of an
    earlier run, would (see Building steps from a spec) and settle the steps it
    cannot cover.
