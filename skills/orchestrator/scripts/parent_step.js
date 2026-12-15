@@ -158,6 +158,15 @@ function blobsAt(top, head, paths) {
   return result;
 }
 
+function filesChanged(top, state) {
+  const paths = [...new Set([...visiblePaths(top, state.head), ...Object.keys(state.files)])].sort();
+  const now = blobsNow(top, paths);
+  const known = paths.filter((name) => Object.hasOwn(state.files, name));
+  const atHead = blobsAt(top, state.head, paths.filter((name) => !Object.hasOwn(state.files, name)));
+  const before = { ...atHead, ...Object.fromEntries(known.map((name) => [name, state.files[name]])) };
+  return paths.filter((name) => before[name] !== now[name]).map((name) => ({ path: name, before: before[name], after: now[name] }));
+}
+
 function fileHash(file) {
   try {
     return fs.lstatSync(file).isFile() ? util.sha256Of(fs.readFileSync(file)) : null;
@@ -251,12 +260,7 @@ function opEnd(args) {
   if (state === null) throw new Refusal(`no open parent step in ${run}: run begin first`);
   const top = state.repo;
   const headAfter = headOf(top);
-  const paths = [...new Set([...visiblePaths(top, state.head), ...Object.keys(state.files)])].sort();
-  const now = blobsNow(top, paths);
-  const known = paths.filter((name) => Object.hasOwn(state.files, name));
-  const atHead = blobsAt(top, state.head, paths.filter((name) => !Object.hasOwn(state.files, name)));
-  const before = { ...atHead, ...Object.fromEntries(known.map((name) => [name, state.files[name]])) };
-  const files = paths.filter((name) => before[name] !== now[name]).map((name) => ({ path: name, before: before[name], after: now[name] }));
+  const files = filesChanged(top, state);
   const declared = Object.entries(state.declared).map(([file, hash]) => ({ path: file, before: hash, after: fileHash(file) }));
   const line = {
     record: "direct-action", began: state.began, ended: timestamp(), designation: state.designation, words: state.words,
@@ -287,7 +291,7 @@ const USAGE = [
   `       node ${SCRIPT}.js end --run <run dir>`,
 ];
 
-module.exports = { directActionProblems, DESIGNATIONS };
+module.exports = { directActionProblems, DESIGNATIONS, gitOut, headOf, visiblePaths, blobsNow, filesChanged };
 
 if (require.main === module) {
   runCli(SCRIPT, USAGE, function main(args) {

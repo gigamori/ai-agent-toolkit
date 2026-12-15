@@ -1,0 +1,722 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const { Refusal, foldPath } = require("./gate_util");
+const { delegationTranscripts } = require("./cc_transcripts");
+const { ccCommands, ccReply, ccUsage, piCommands, piReply, piUsage, writeRecord } = require("./child_record");
+const { FILE_LIMIT } = require("./work_tree");
+const { canonical, holds, planHash, readRecords, replay } = require("./run_state");
+const { deliverablePath } = require("./turn_call");
+
+const RESERVE_MS = 120 * 1000;
+const RECOVERY_CAP = 2;
+const DECISION_CAP = 2;
+const ADJUDICATION = /^adjudication: work-state=(complete|stopped); option=(listed|unlisted); plan=(unchanged|changed)$/;
+const DECISION_TURN_STATUSES = ["ok", "blocked", "needs-human"];
+const VERIFICATION_HEADING = "## Verification";
+const FAILURE_HEADING = "## Failure report";
+const DECISION_HEADING = "## Decision request";
+const KNOWN_STATUSES = ["ok", "failed", "blocked", "needs-human", "needs-decision"];
+const NON_EXECUTE_STATUSES = ["ok", "blocked", "needs-human", "needs-decision"];
+const PARENT_STATUSES = ["ok", "blocked", "needs-human"];
+const SCAN_VERDICTS = ["CLEAN", "DENIED", "NO-TRANSCRIPT"];
+const OBSERVATIONS = ["deny-scan", "steer-accepted", "child-session", "time-bound", "stop-observed", "restart-judge", "launch-refused"];
+const REFUSAL_REASONS = ["permission", "unavailable", "rejected", "stale"];
+const TIME_BOUND_CAUSES = ["deadline", "stall"];
+const STOP_VERDICTS = ["CONFIRMED", "UNCONFIRMED"];
+const JUDGE_VERDICTS = ["ALLOW", "REFUSED"];
+const IN_MEMORY = "none";
+const STATUS_LINE = /^status: ([a-z-]+); file: (\S.*)$/;
+const ATTEMPT_KEY = /^([0-9]{2,}[a-z]*)#([0-9]+)$/;
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+const SECTION_LIMIT = 4000;
+const HEADING_LIMIT = 60;
+const COMMAND_LIMIT = 30;
+const COMMAND_CHARS = 200;
+const LABEL = (word) => new RegExp(`^[\\s>*_-]*${word}`, "mi");
+const FAILURE_FIELDS = [
+  ["Error", /^[\s>*_-]*Error(?!\s+output)\b/mi], ["Reproduction", LABEL("Reproduction\\b")],
+  ["Error output", LABEL("Error output\\b")], ["Target file(s)", LABEL("Target file")], ["Context", LABEL("Context\\b")],
+];
+const DECISION_FIELDS = [["Question", LABEL("Question\\b")], ["Options", LABEL("Options\\b")], ["Impact on remaining steps", LABEL("Impact on remaining steps")]];
+const WORK_STATE = /^[\s>*_-]*Work state\W+(complete|stopped)\b/mi;
+
+const slashed = (p) => p.split(path.sep).join("/");
+const oneLine = (text) => String(text).replace(/\s+/g, " ").trim();
+const describe = (attemptId, mode) => `${attemptId} ${mode}`;
+const sameReply = (a, b) => a.replace(/\r\n/g, "\n").trimEnd() === b.replace(/\r\n/g, "\n").trimEnd();
+const baseOf = (mode) => {
+  const plain = mode.replace(/^auto-/, "");
+  return plain === "implement" ? "execute" : plain;
+};
+
+function parseReply(text) {
+  if (typeof text !== "string") return null;
+  const lines = text.replace(/\s+$/, "").split(/\r?\n/);
+  const last = lines[lines.length - 1];
+  const match = STATUS_LINE.exec(last);
+  if (match === null) return null;
+  return { status: match[1], file: match[2].trim(), gist: lines.slice(0, -1).join("\n").trim(), above: lines.length > 1 ? lines[lines.length - 2].trim() : null };
+}
+
+function adjudicationOf(reported) {
+  const match = reported === null || reported.above === null ? null : ADJUDICATION.exec(reported.above);
+  if (match === null) return null;
+  return { work_state: match[1], option: match[2], changes_plan: match[3] === "changed" };
+}
+
+function adoptAdjudications(st) {
+  for (const attempt of st.attempts.values()) {
+    const turn = st.turns.get(attempt.turn);
+    if (turn === undefined || turn.kind !== "decision-turn" || attempt.response === undefined || attempt.conflict) continue;
+    const scanned = attempt.observations.some((row) => row.what === "deny-scan");
+    if (attempt.claim.data.harness === "cc" && !scanned) continue;
+    const reported = parseReply(attempt.response.reply);
+    if (effectiveOf(attempt, turn, reported) !== "ok") continue;
+    const adjudged = adjudicationOf(reported);
+    const asker = st.attempts.get(turn.parent);
+    if (adjudged === null || asker === undefined || asker.decision !== undefined) continue;
+    const file = deliverablePath(st.run, turn, attempt.n);
+    asker.decision = { record: "decision", attempt: asker.id, answer: `adjudicated by turn ${turn.key}: ${file}`, ...adjudged, by: "llm", file, via: attempt.id };
+  }
+}
+
+function loadRun(run, given) {
+  const absolute = path.resolve(run);
+  const ledgerFile = path.join(absolute, "ledger.jsonl");
+  const entries = given ?? readRecords(ledgerFile);
+  const planRow = entries.map((entry) => entry.record).find((row) => row.record === "plan");
+  if (planRow === undefined) throw new Refusal(`${ledgerFile} holds no plan`);
+  if (planHash(planRow.plan) !== planRow.hash) throw new Refusal(`the stored plan ${planRow.id} no longer matches its own hash: it was altered after init`);
+  const replayed = replay(entries);
+  const turns = new Map(planRow.plan.turns.map((turn) => [turn.key, { ...turn, kind: "planned", role: "closing", origin: turn.key }]));
+  const attempts = new Map();
+  const answers = new Map();
+  let replanned = null;
+  let interrupted = null;
+  for (const { record: row } of entries) {
+    if (row.record === "interrupt") {
+      if (interrupted === null) interrupted = row;
+      continue;
+    }
+    if (row.record === "claim" && row.kind === "replan") {
+      if (replayed.valid.has(row.id) && replanned === null) replanned = row;
+      continue;
+    }
+    if (row.record === "claim" && row.kind === "attempt") {
+      if (!replayed.valid.has(row.id)) continue;
+      for (const key of row.keys) {
+        const match = ATTEMPT_KEY.exec(key);
+        if (match === null) throw new Refusal(`ledger: attempt key ${key} is not <turn>#<number>`);
+        const inserted = Array.isArray(row.data.inserts) ? row.data.inserts.find((entry) => entry.key === match[1]) : undefined;
+        if (inserted !== undefined && !turns.has(inserted.key)) turns.set(inserted.key, { ...inserted });
+        attempts.set(key, { id: key, turn: match[1], n: Number(match[2]), claim: row, observations: [], conflict: false });
+      }
+      continue;
+    }
+    if (row.record === "answer") {
+      if (!answers.has(row.gate)) answers.set(row.gate, row);
+      continue;
+    }
+    const target = typeof row.attempt === "string" ? attempts.get(row.attempt) : undefined;
+    if (target === undefined) continue;
+    if (row.record === "sent" && target.sent === undefined) target.sent = row;
+    else if (row.record === "cancel" && target.cancelled === undefined) target.cancelled = row;
+    else if (row.record === "abandon" && target.abandoned === undefined) target.abandoned = row;
+    else if (row.record === "response") {
+      if (target.response === undefined && !target.observations.some((entry) => entry.what === "stop-observed")) target.response = row;
+      else if (target.response === undefined) {
+        if (target.late === undefined) target.late = row;
+        else if (canonical(target.late.reply) !== canonical(row.reply)) target.conflict = true;
+      } else if (canonical(target.response.reply) !== canonical(row.reply)) target.conflict = true;
+    } else if (row.record === "observation") target.observations.push(row);
+    else if (row.record === "judgement" && target.judgement === undefined) target.judgement = row;
+    else if (row.record === "decision" && target.decision === undefined) target.decision = row;
+    else if (row.record === "conflict") target.conflict = true;
+  }
+  const st = {
+    run: absolute, ledgerFile, entries, replayed, plan: planRow.plan, planId: planRow.id, planRow,
+    started: holds(replayed, "start", planRow.id), attempts, answers, turns, replanned, interrupted,
+  };
+  adoptAdjudications(st);
+  return st;
+}
+
+function recordSource(attempt, turn) {
+  if (attempt.claim.data.harness === "cc") {
+    const found = delegationTranscripts(describe(attempt.id, turn.mode));
+    return found.transcripts.length === 0 ? { none: found.reason } : { file: found.transcripts[0], read: ccReply };
+  }
+  const named = attempt.observations.find((row) => row.what === "child-session");
+  if (named === undefined) return null;
+  if (named.path === IN_MEMORY) return { none: "the child session was in memory only" };
+  return { file: named.path, read: piReply };
+}
+
+function readRecordReply(source) {
+  try {
+    if (!fs.statSync(source.file).isFile()) return { none: `${slashed(source.file)} is not a file` };
+    const reply = source.read(source.file);
+    return reply === null || reply.empty ? { none: `${slashed(source.file)} holds no reply` } : { reply };
+  } catch (error) {
+    return { none: `${slashed(source.file)} does not read (${(error && error.code) || "malformed"})` };
+  }
+}
+
+function checkRecordReply(attempt, turn) {
+  if (attempt.response === undefined) return null;
+  const source = recordSource(attempt, turn);
+  if (source === null) return null;
+  if (source.none !== undefined) return { verdict: "none", detail: source.none };
+  const read = readRecordReply(source);
+  if (read.none !== undefined) return { verdict: "none", detail: read.none };
+  return { verdict: sameReply(read.reply.text, attempt.response.reply) ? "match" : "mismatch", source: slashed(source.file) };
+}
+
+function lastReplyPath(run, turn, n) {
+  return slashed(deliverablePath(run, turn).replace(/\.md$/, `${n > 1 ? `-attempt${n}` : ""}-last-reply.md`));
+}
+
+function lastReplyOf(st, askerId, write = true) {
+  const attempt = st.attempts.get(askerId);
+  const turn = st.turns.get(attempt.turn);
+  const out = lastReplyPath(st.run, turn, attempt.n);
+  if (fs.existsSync(out)) return out;
+  if (!write) return null;
+  const source = recordSource(attempt, turn);
+  if (source === null || source.none !== undefined) return null;
+  const read = readRecordReply(source);
+  if (read.none !== undefined) return null;
+  writeRecord({ out: path.resolve(out), source: source.file, reply: read.reply, deliverable: path.resolve(deliverablePath(st.run, turn, attempt.n)) });
+  return out;
+}
+
+function effectiveOf(attempt, turn, reported) {
+  const scan = attempt.observations.find((row) => row.what === "deny-scan");
+  if (scan !== undefined && scan.verdict === "DENIED") return attempt.observations.some((row) => row.what === "time-bound") ? "needs-human" : "blocked";
+  if (attempt.observations.some((row) => row.what === "record-reply" && row.verdict === "mismatch")) return "needs-human";
+  let status;
+  if (reported === null || !KNOWN_STATUSES.includes(reported.status)) status = "aborted";
+  else if (turn.kind === "decision-turn" && !DECISION_TURN_STATUSES.includes(reported.status)) status = "needs-human";
+  else if (turn.mode === null) status = PARENT_STATUSES.includes(reported.status) ? reported.status : "needs-human";
+  else if (baseOf(turn.mode) !== "execute" && !NON_EXECUTE_STATUSES.includes(reported.status)) status = "needs-human";
+  else status = reported.status;
+  if (attempt.observations.some((row) => row.what === "report-incomplete") && ["ok", "failed", "needs-decision"].includes(status)) return "needs-human";
+  const answer = attempt.decision;
+  if (status === "needs-decision" && answer !== undefined && answer.option === "listed" && answer.changes_plan === false && answer.work_state === "complete") status = "ok";
+  if (attempt.observations.some((row) => row.what === "steer-accepted") && ["ok", "failed", "needs-decision"].includes(status)) return "needs-human";
+  return status;
+}
+
+function viewOf(st, attempt, now) {
+  const turn = st.turns.get(attempt.turn);
+  if (turn === undefined) throw new Refusal(`ledger: attempt ${attempt.id} names turn ${attempt.turn}, which neither the plan nor an insertion defines`);
+  let phase = "reserved";
+  if (attempt.cancelled !== undefined) phase = "cancelled";
+  else if (attempt.abandoned !== undefined) phase = "abandoned";
+  else if (attempt.response !== undefined) phase = "responded";
+  else if (attempt.observations.some((row) => row.what === "launch-refused")) phase = "refused";
+  else if (attempt.sent !== undefined) phase = "sent";
+  const view = {
+    id: attempt.id, turn, n: attempt.n, phase, attempt, conflict: attempt.conflict,
+    harness: attempt.claim.data.harness, group: attempt.claim.data.group,
+    expired: phase === "reserved" && now - attempt.claim.data.at > RESERVE_MS,
+    reported: null, effective: null, needsScan: attempt.claim.data.harness === "cc", judgement: attempt.judgement ?? null, decision: attempt.decision ?? null,
+    scan: attempt.observations.find((row) => row.what === "deny-scan") ?? null,
+    timeBound: attempt.observations.find((row) => row.what === "time-bound") ?? null,
+    stop: attempt.observations.find((row) => row.what === "stop-observed") ?? null,
+    restartJudge: attempt.observations.find((row) => row.what === "restart-judge") ?? null,
+    refusal: attempt.observations.find((row) => row.what === "launch-refused") ?? null,
+    late: attempt.late !== undefined,
+    record: (attempt.observations.find((row) => row.what === "record-reply") ?? { verdict: null }).verdict,
+  };
+  if (phase === "responded") {
+    view.reported = parseReply(attempt.response.reply);
+    view.effective = effectiveOf(attempt, turn, view.reported);
+  }
+  return view;
+}
+
+const stemOf = (run, view) => slashed(path.join(run, `${view.turn.key}-${view.n}`));
+const stopCause = (view) => (view.timeBound !== null && view.timeBound.cause === "deadline" ? "deadline" : "ended");
+
+const closing = (view) => view.turn.role === "closing";
+const awaitingScan = (view) => !view.conflict && !view.late && view.needsScan && view.scan === null
+  && (view.phase === "responded" || (view.phase === "sent" && view.timeBound !== null && view.stop !== null));
+const judgeable = (view) => view.effective === "ok"
+  || (view.effective === "needs-decision" && view.decision !== null && view.decision.changes_plan === true && view.decision.work_state === "complete");
+const awaitingJudgement = (view) => view.phase === "responded" && !view.conflict && view.turn.mode !== null && closing(view) && judgeable(view) && (!view.needsScan || view.scan !== null) && view.judgement === null;
+
+const decisionFile = (run, view) => path.join(run, `${view.turn.key}-decision-${view.n}.md`);
+
+function seriesOf(st, origin) {
+  return [...st.turns.values()].filter((turn) => turn.origin === origin).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function nextKey(st, origin) {
+  const inserted = seriesOf(st, origin).length - 1;
+  if (inserted >= LETTERS.length) throw new Refusal(`turn ${origin} has used every insertion letter`);
+  return `${origin}${LETTERS[inserted]}`;
+}
+
+function refusalGate(lv, cause) {
+  if (lv.conflict) return cause("conflicting-results", "needs-human", lv);
+  const { reason, detail } = lv.refusal;
+  if (reason === "stale") return { state: "stale-plan", view: lv };
+  if (reason === "rejected") return lv.n === 1 ? { state: "need", need: { type: "relaunch", refused: lv } } : cause("relaunch-cap", "needs-human", lv);
+  const stopped = cause("launch-refused", "blocked", lv);
+  stopped.cause.reason = reason;
+  stopped.cause.detail = detail;
+  return stopped;
+}
+
+function restartGate(lv, cause) {
+  if (lv.harness !== "cc") return cause("stop-unconfirmable", "needs-human", lv);
+  if (lv.stop === null) return { state: "need-stop", view: lv };
+  if (lv.stop.verdict !== "CONFIRMED") return cause("stop-unconfirmed", "needs-human", lv);
+  if (stopCause(lv) === "deadline") return cause("deadline", "needs-human", lv);
+  if (lv.n !== 1) return cause("restart-cap", "needs-human", lv);
+  if (lv.restartJudge === null) return { state: "need-judge", view: lv };
+  if (lv.restartJudge.verdict !== "ALLOW") return cause("restart-refused", "needs-human", lv);
+  return { state: "need", need: { type: "restart", aborted: lv, seconds: lv.restartJudge.seconds } };
+}
+
+function frontierOf(st, views, origin) {
+  const series = seriesOf(st, origin);
+  const last = series[series.length - 1];
+  const mine = views.filter((view) => view.turn.key === last.key).filter((view) => view.phase !== "cancelled").sort((a, b) => a.n - b.n);
+  let lv = mine.length === 0 ? null : mine[mine.length - 1];
+  const originTurn = st.turns.get(origin);
+  const cause = (why, effective, view) => ({
+    state: "cause",
+    cause: { attempt: view === null ? null : view.id, turn: view === null ? last.key : view.turn.key, effective, reported: view === null || view.reported === null ? null : view.reported.status, why },
+  });
+  if (lv === null) return last.kind === "planned" ? { state: "unstarted" } : { state: "need", need: { type: "reissue", def: last } };
+  const late = mine.find((view) => view.late);
+  if (late !== undefined) return cause("late-reply", "needs-human", late);
+  if (lv.phase === "abandoned") return cause("abandoned", "needs-human", lv);
+  if (lv.expired) return cause("reservation-expired", "needs-human", lv);
+  if (lv.phase === "refused") return refusalGate(lv, cause);
+  if (lv.phase === "reserved" || (lv.phase === "sent" && lv.timeBound === null)) return { state: "live" };
+  if (lv.conflict) return cause("conflicting-results", "needs-human", lv);
+  if (lv.record === "mismatch" && lv.effective !== "blocked") return cause("record-mismatch", "needs-human", lv);
+  if (awaitingScan(lv)) return { state: "pending" };
+  if (lv.timeBound !== null && lv.scan !== null && lv.scan.verdict === "DENIED") return cause("stop-not-denial", "needs-human", lv);
+  if (lv.phase === "sent" || lv.effective === "aborted") return restartGate(lv, cause);
+  if (lv.turn.kind === "decision-turn") {
+    if (lv.effective !== "ok") return cause("reported", lv.effective, lv);
+    const asker = views.find((view) => view.id === lv.turn.parent);
+    if (asker === undefined || asker.decision === null) return cause("no-adjudication", "needs-human", lv);
+    lv = asker;
+  }
+  if (awaitingJudgement(lv)) return { state: "pending" };
+  const effective = lv.effective;
+  const recover = (reason) => {
+    if (baseOf(originTurn.mode) !== "execute") return cause(reason === "failed" ? "reported" : "rejected", reason === "failed" ? effective : "rejected", lv);
+    if (series.filter((turn) => turn.kind === "recovery-debug").length >= RECOVERY_CAP) return cause("recovery-cap", "blocked", lv);
+    return { state: "need", need: { type: "debug", closing: lv, reason } };
+  };
+  if (effective === "needs-decision") {
+    if (lv.decision === null) {
+      if (st.plan.decider !== "llm") return { state: "question", view: lv };
+      if (series.filter((turn) => turn.kind === "decision-turn").length >= DECISION_CAP) return cause("decision-cap", "needs-human", lv);
+      return { state: "need", need: { type: "decision-turn", asker: lv } };
+    }
+    if (lv.decision.changes_plan === true) return { state: "replan", view: lv, accepted: lv.judgement !== null && lv.judgement.accept === true };
+    return { state: "need", need: { type: "rerun", asker: lv } };
+  }
+  if (effective === "ok") {
+    if (lv.turn.mode === null) return { state: "complete", view: lv };
+    if (!closing(lv)) return { state: "need", need: { type: "reexecute", debug: lv } };
+    if (lv.judgement !== null && lv.judgement.accept === true) return { state: "complete", view: lv };
+    return recover("rejected");
+  }
+  if (effective === "failed") return recover("failed");
+  return cause("reported", effective, lv);
+}
+
+const gateId = (gate) => gate.target ?? `carried:${gate.carries}`;
+
+function gateStates(st, completeKeys) {
+  return st.plan.gates.map((gate) => {
+    const answer = st.answers.get(gateId(gate)) ?? null;
+    const targetDone = gate.target === null || completeKeys.has(gate.target);
+    let state = "waiting";
+    if (targetDone && answer === null) state = "question";
+    else if (answer !== null && answer.answer === "reject") state = "rejected";
+    else if (answer !== null && targetDone) state = "released";
+    return { gate, answer, state };
+  });
+}
+
+function decisionFilesOf(st, views, origin) {
+  return views.filter((view) => view.turn.origin === origin && view.decision !== null).sort((a, b) => (a.id < b.id ? -1 : 1)).map((view) => slashed(view.decision.file));
+}
+
+function outputsOf(st, summary, origin) {
+  const final = summary.frontiers.get(origin);
+  return [slashed(deliverablePath(st.run, final.view.turn, final.view.n)), ...decisionFilesOf(st, summary.views, origin)];
+}
+
+function insertionFor(st, summary, origin, need) {
+  const views = summary.views;
+  const series = seriesOf(st, origin);
+  const originTurn = st.turns.get(origin);
+  const key = nextKey(st, origin);
+  const decisions = decisionFilesOf(st, views, origin);
+  if (need.type === "reissue") return { def: need.def, write: null };
+  if (need.type === "debug") {
+    const failed = need.closing;
+    const reasonFile = slashed(path.join(st.run, `${key}-reason.md`));
+    const inputs = [slashed(deliverablePath(st.run, failed.turn, failed.n))];
+    let write = null;
+    if (need.reason === "rejected") {
+      const why = failed.judgement === null ? "no reason recorded" : failed.judgement.reason;
+      write = { path: reasonFile, text: `The parent did not accept the work of turn ${failed.turn.key} (${failed.judgement && failed.judgement.by === "code" ? "found by the code" : "judged by the parent"}).\nReason: ${why}\n` };
+      inputs.push(reasonFile);
+    }
+    inputs.push(...decisions);
+    return { def: { key, kind: "recovery-debug", role: "debug", origin, mode: "debug", parent: failed.id, inherits: null, inputs, cause: need.reason }, write };
+  }
+  if (need.type === "reexecute") {
+    const closingTurn = [...series].reverse().find((turn) => turn.role === "closing" && turn.key < need.debug.turn.key);
+    const debugOut = slashed(deliverablePath(st.run, need.debug.turn, need.debug.n));
+    return { def: { key, kind: "recovery-reexecute", role: "closing", origin, mode: originTurn.mode, parent: need.debug.id, inherits: closingTurn.key, inputs: [debugOut, ...decisions] }, write: null };
+  }
+  const asker = need.asker;
+  if (need.type === "decision-turn") {
+    const remainingFile = slashed(path.join(st.run, `${key}-remaining.md`));
+    const remaining = remainingOf(st, summary, { decision: asker.id });
+    return {
+      def: { key, kind: "decision-turn", role: "decider", origin, mode: "review-dev", parent: asker.id, inherits: null, inputs: [slashed(deliverablePath(st.run, asker.turn, asker.n)), ...decisions], remaining: remainingFile },
+      write: { path: remainingFile, text: renderRemaining(st.run, remaining, null) },
+    };
+  }
+  return {
+    def: {
+      key, kind: "decision-rerun", role: asker.turn.role, origin, mode: asker.turn.mode, parent: asker.decision.via ?? asker.id, inherits: asker.turn.key, asker: asker.id,
+      inputs: [slashed(deliverablePath(st.run, asker.turn, asker.n)), ...decisions],
+    },
+    write: null,
+  };
+}
+
+function decide(st, now = Date.now()) {
+  const views = [...st.attempts.values()].sort((a, b) => (a.turn === b.turn ? a.n - b.n : a.turn < b.turn ? -1 : 1)).map((attempt) => viewOf(st, attempt, now));
+  const origins = st.plan.turns.map((turn) => turn.key);
+  const frontiers = new Map(origins.map((origin) => [origin, frontierOf(st, views, origin)]));
+  const completeKeys = new Set(origins.filter((origin) => frontiers.get(origin).state === "complete" || frontiers.get(origin).accepted === true));
+  const summary = { views, frontiers, completeKeys, gates: gateStates(st, completeKeys) };
+  const scanning = views.filter(awaitingScan);
+  if (scanning.length > 0) return { ...summary, action: "deny-scan", attempts: scanning };
+  const judging = views.filter(awaitingJudgement);
+  if (judging.length > 0) return { ...summary, action: "judge", attempts: judging };
+  const stopping = origins.map((origin) => frontiers.get(origin)).filter((entry) => entry.state === "need-stop").map((entry) => entry.view);
+  if (stopping.length > 0) return { ...summary, action: "stop-observe", attempts: stopping };
+  const asking = origins.map((origin) => frontiers.get(origin)).filter((entry) => entry.state === "need-judge").map((entry) => entry.view);
+  if (asking.length > 0) return { ...summary, action: "restart-judge", attempts: asking };
+  const outstanding = views.filter((view) => (view.phase === "reserved" && !view.expired) || (view.phase === "sent" && view.timeBound === null));
+  if (outstanding.length > 0) return { ...summary, action: "wait", attempts: outstanding };
+  const states = origins.map((origin) => ({ origin, ...frontiers.get(origin) }));
+  const causes = states.filter((entry) => entry.state === "cause").map((entry) => entry.cause);
+  if (causes.length > 0) return { ...summary, action: "stop", causes };
+  if (st.replanned !== null) return { ...summary, action: "replan", cause: st.replanned.data.cause, recorded: st.replanned };
+  if (st.interrupted !== null) return { ...summary, action: "replan", cause: { interrupt: st.interrupted.evidence } };
+  const rejected = summary.gates.find((entry) => entry.state === "rejected");
+  if (rejected !== undefined) return { ...summary, action: "replan", cause: { gate: rejected.gate.target, evidence: rejected.answer.evidence } };
+  const changed = states.find((entry) => entry.state === "replan");
+  if (changed !== undefined) return { ...summary, action: "replan", cause: { attempt: changed.view.id, answer: changed.view.decision.answer } };
+  const stale = states.find((entry) => entry.state === "stale-plan");
+  if (stale !== undefined) return { ...summary, action: "replan", cause: { stale_plan: stale.view.id, detail: stale.view.refusal.detail } };
+  const asked = states.find((entry) => entry.state === "question");
+  if (asked !== undefined) return { ...summary, action: "decision-question", view: asked.view };
+  const question = summary.gates.find((entry) => entry.state === "question");
+  if (question !== undefined) return { ...summary, action: "gate-question", gate: question.gate };
+  const needs = states.filter((entry) => entry.state === "need");
+  if (needs.length > 0) {
+    const turns = needs.map((entry) => {
+      if (entry.need.type === "restart" || entry.need.type === "relaunch") {
+        const again = entry.need.type === "restart" ? entry.need.aborted : entry.need.refused;
+        const latest = Math.max(0, ...views.filter((view) => view.turn.key === again.turn.key).map((view) => view.n));
+        const base = { key: again.turn.key, n: latest + 1, mode: again.turn.mode };
+        return entry.need.type === "restart" ? { ...base, restart: { of: again.id, seconds: entry.need.seconds } } : { ...base, relaunch: { of: again.id } };
+      }
+      const { def, write } = insertionFor(st, summary, entry.origin, entry.need);
+      const highest = Math.max(0, ...views.filter((view) => view.turn.key === def.key).map((view) => view.n));
+      return { key: def.key, n: highest + 1, mode: def.mode, insert: def, write };
+    });
+    return { ...summary, action: "dispatch", group: null, turns };
+  }
+  const started = new Set(views.filter((view) => view.phase !== "cancelled").map((view) => view.turn.origin));
+  for (const [position, group] of st.plan.groups.entries()) {
+    if (group.every((key) => completeKeys.has(key))) continue;
+    const candidates = group.filter((key) => !completeKeys.has(key) && !started.has(key));
+    if (candidates.length === 0) return { ...summary, action: "stop", causes: [{ attempt: null, turn: null, effective: "needs-human", reported: null, why: "no-eligible-turn" }] };
+    const parent = candidates.find((key) => st.turns.get(key).mode === null);
+    if (parent !== undefined) {
+      const highest = Math.max(0, ...views.filter((view) => view.turn.key === parent).map((view) => view.n));
+      return { ...summary, action: "parent-step", group: position + 1, turns: [{ key: parent, n: highest + 1, mode: null }] };
+    }
+    const turns = candidates.map((key) => {
+      const highest = Math.max(0, ...views.filter((view) => view.turn.key === key).map((view) => view.n));
+      return { key, n: highest + 1, mode: st.turns.get(key).mode };
+    });
+    return { ...summary, action: "dispatch", group: position + 1, turns };
+  }
+  return { ...summary, action: "done" };
+}
+
+function answersOf(st) {
+  const found = [];
+  for (const [gate, row] of st.answers) {
+    found.push({ token: `gate:${gate}`, kind: "gate", by: "human", answer: row.answer, evidence: row.evidence, changes_plan: row.answer === "reject" });
+  }
+  for (const attempt of st.attempts.values()) {
+    const row = attempt.decision;
+    if (row !== undefined) found.push({ token: `decision:${attempt.id}`, kind: "decision", by: row.by, answer: row.answer, evidence: slashed(row.file), changes_plan: row.changes_plan === true });
+  }
+  if (st.interrupted !== null) found.push({ token: "interrupt", kind: "interrupt", by: "human", answer: null, evidence: st.interrupted.evidence, changes_plan: true });
+  return found;
+}
+
+function remainingOf(st, summary, cause) {
+  const done = [];
+  const open = [];
+  for (const turn of st.plan.turns) {
+    const origin = turn.key;
+    const item = st.plan.items.find((row) => row.turns.includes(origin)).item;
+    const base = { turn: origin, item, mode: turn.mode, part: turn.part };
+    if (summary.completeKeys.has(origin)) {
+      done.push({ ...base, outputs: outputsOf(st, summary, origin) });
+      continue;
+    }
+    const tried = summary.views.filter((view) => view.turn.origin === origin && view.phase !== "cancelled" && view.phase !== "refused");
+    const evidence = [...new Set(tried.filter((view) => view.phase === "responded").map((view) => deliverablePath(st.run, view.turn, view.n)).filter((file) => fs.existsSync(file)).map(slashed))];
+    evidence.push(...decisionFilesOf(st, summary.views, origin));
+    const frontier = summary.frontiers.get(origin);
+    if (frontier.state === "replan") {
+      const asker = frontier.view;
+      open.push({ ...base, state: asker.turn.role === "debug" ? "in-recovery" : "asked", answer: asker.decision.answer, work_state: asker.decision.work_state, evidence });
+      continue;
+    }
+    open.push({ ...base, state: tried.length === 0 ? "not-started" : "incomplete", evidence });
+  }
+  const gates = summary.gates.filter((entry) => entry.state !== "released").map((entry) => ({
+    id: gateId(entry.gate), target: entry.gate.target, ...(entry.gate.carries === undefined ? {} : { carries: entry.gate.carries }),
+    holds: entry.gate.holds, state: entry.state,
+    ...(entry.answer === null ? {} : { answer: entry.answer.answer, evidence: entry.answer.evidence }),
+    outputs: targetOutputs(st, summary, entry.gate),
+  }));
+  return { cause, done, open, gates, answers: answersOf(st) };
+}
+
+function carriedGate(st, gate) {
+  if (gate.carries === undefined || (st.plan.continues ?? null) === null) return null;
+  return st.plan.continues.gates.find((entry) => entry.id === gate.carries) ?? null;
+}
+
+function targetOutputs(st, summary, gate) {
+  if (gate.target !== null) return summary.completeKeys.has(gate.target) ? outputsOf(st, summary, gate.target) : [];
+  const carried = carriedGate(st, gate);
+  return carried === null ? [] : carried.outputs;
+}
+
+function renderRemaining(run, remaining, auto) {
+  const lines = [`# Remaining work of ${slashed(run)}`, "", `Cause: ${JSON.stringify(remaining.cause)}`];
+  if (auto !== null) lines.push(`Automatic: limit ${auto.limit}, used ${auto.used}, ${auto.granted ? "the next plan may start unapproved" : "the next plan waits for the user's approval"}`);
+  lines.push("", "## Done");
+  for (const entry of remaining.done) lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.outputs.join(", ")}`);
+  lines.push("", "## Open");
+  for (const entry of remaining.open) {
+    const answer = entry.answer === undefined ? "" : `; answer: ${entry.answer}; work: ${entry.work_state}`;
+    const evidence = entry.evidence.length === 0 ? "" : `; evidence: ${entry.evidence.join(", ")}`;
+    lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.state}${answer}${evidence}`);
+  }
+  lines.push("", "## Unresolved human gates");
+  for (const gate of remaining.gates) lines.push(`- gate ${gate.id}, holding ${gate.holds.join(", ")}: ${gate.state}${gate.answer === undefined ? "" : `; answer: ${gate.answer}; evidence: ${gate.evidence}`}`);
+  lines.push("", "## Answers");
+  for (const entry of remaining.answers) {
+    lines.push(`- ${entry.token}: by ${entry.by}; ${entry.answer === null ? "" : `answer: ${oneLine(entry.answer)}; `}changes the remaining steps: ${entry.changes_plan ? "yes" : "no"}; evidence: ${oneLine(entry.evidence)}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function readDeliverable(run, turn, n = 1) {
+  try {
+    return fs.readFileSync(deliverablePath(run, turn, n), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function deliverableProblem(run, turn, n = 1) {
+  let stat;
+  try {
+    stat = fs.statSync(deliverablePath(run, turn, n));
+  } catch {
+    return "the deliverable file does not exist";
+  }
+  if (!stat.isFile() || stat.size === 0) return "the deliverable file is empty";
+  return null;
+}
+
+function headingsOf(text) {
+  const found = [];
+  let fenced = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) fenced = !fenced;
+    else if (!fenced && /^#{1,6}\s/.test(line)) found.push(line.trimEnd());
+    if (found.length >= HEADING_LIMIT) break;
+  }
+  return found;
+}
+
+function sectionOf(text, heading) {
+  const level = /^#+/.exec(heading)[0].length;
+  const lines = text.split(/\r?\n/);
+  let fenced = false;
+  let collected = null;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) fenced = !fenced;
+    if (collected === null) {
+      if (!fenced && line.trimEnd() === heading) collected = [];
+      continue;
+    }
+    const match = !fenced && /^(#{1,6})\s/.exec(line);
+    if (match && match[1].length <= level) break;
+    collected.push(line);
+  }
+  if (collected === null) return null;
+  return collected.join("\n").trim().slice(0, SECTION_LIMIT);
+}
+
+function reportProblem(run, turn, status, n = 1) {
+  if (status !== "failed" && status !== "needs-decision") return null;
+  const text = readDeliverable(run, turn, n);
+  if (text === null) return "the deliverable file does not exist";
+  const failed = status === "failed";
+  const section = sectionOf(text, failed ? FAILURE_HEADING : DECISION_HEADING);
+  if (section === null || section === "") return `no ${failed ? FAILURE_HEADING : DECISION_HEADING} section`;
+  const missing = (failed ? FAILURE_FIELDS : DECISION_FIELDS).filter(([, pattern]) => !pattern.test(section)).map(([name]) => name);
+  if (!failed && !WORK_STATE.test(section)) missing.push("Work state");
+  return missing.length === 0 ? null : `the ${failed ? "Failure report" : "Decision request"} lacks: ${missing.join(", ")}`;
+}
+
+function decisionRequestOf(run, view) {
+  const text = readDeliverable(run, view.turn, view.n);
+  const section = text === null ? null : sectionOf(text, DECISION_HEADING);
+  const state = section === null ? null : WORK_STATE.exec(section);
+  return { request: section, workState: state === null ? null : state[1].toLowerCase() };
+}
+
+const editsTree = (mode) => mode === null || baseOf(mode) === "execute";
+
+function treeFile(run, turn, n) {
+  return slashed(deliverablePath(run, turn).replace(/\.md$/, `${n > 1 ? `-attempt${n}` : ""}-tree-before.json`));
+}
+
+function changedFilesOf(st, view) {
+  if (!editsTree(view.turn.mode)) return { applies: false };
+  const before = view.attempt.observations.find((row) => row.what === "tree-before");
+  if (before === undefined) return { applies: true, note: "no work tree snapshot was taken when this attempt was reserved" };
+  if (before.unavailable !== undefined) return { applies: true, note: before.unavailable };
+  const afterOf = (id) => {
+    const attempt = st.attempts.get(id);
+    return attempt === undefined ? undefined : attempt.observations.find((row) => row.what === "tree-after");
+  };
+  const own = afterOf(view.id);
+  if (own === undefined) return { applies: true, note: "the work tree was not compared after this attempt's response" };
+  if (own.unavailable !== undefined) return { applies: true, note: own.unavailable };
+  const usable = before.members.map(afterOf).filter((row) => row !== undefined && row.unavailable === undefined);
+  if (before.members.length === 1) {
+    return { applies: true, changed: { scope: "attempt", repo: own.repo, files: own.files, omitted: own.omitted, head_moved: own.head_moved } };
+  }
+  const merged = new Map();
+  for (const row of usable.sort((a, b) => a.at - b.at)) for (const entry of row.files) merged.set(entry.path, entry);
+  const all = [...merged.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const shown = all.slice(0, FILE_LIMIT);
+  return {
+    applies: true,
+    changed: {
+      scope: "group", repo: own.repo, files: shown, head_moved: usable.some((row) => row.head_moved),
+      omitted: Math.max(...usable.map((row) => row.omitted)) + (all.length - shown.length),
+    },
+  };
+}
+
+function commandsOf(st, view) {
+  if (view.record !== "match") return null;
+  const source = recordSource(view.attempt, view.turn);
+  if (source === null || source.file === undefined) return null;
+  let rows;
+  try {
+    rows = (view.harness === "cc" ? ccCommands : piCommands)(source.file);
+  } catch {
+    return null;
+  }
+  const clip = (command) => (command.length > COMMAND_CHARS ? command.slice(0, COMMAND_CHARS) : command);
+  const shown = rows.slice(-COMMAND_LIMIT).map((row) => ({ ...row, command: clip(row.command) }));
+  return { calls: shown, omitted: rows.length - shown.length };
+}
+
+function usageOf(st, view) {
+  if (view.record !== "match") return null;
+  const source = recordSource(view.attempt, view.turn);
+  if (source === null || source.file === undefined) return null;
+  try {
+    return (view.harness === "cc" ? ccUsage : piUsage)(source.file);
+  } catch {
+    return null;
+  }
+}
+
+function materialOf(st, view) {
+  const item = st.plan.items.find((row) => row.turns.includes(view.turn.origin));
+  const file = deliverablePath(st.run, view.turn, view.n);
+  let text = "";
+  let bytes = 0;
+  let exists = false;
+  try {
+    bytes = fs.statSync(file).size;
+    text = fs.readFileSync(file, "utf8");
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  const section = exists ? sectionOf(text, VERIFICATION_HEADING) : null;
+  const commands = commandsOf(st, view);
+  const tree = changedFilesOf(st, view);
+  const material = {
+    attempt: view.id,
+    turn: view.turn.key,
+    kind: view.turn.kind,
+    item: { item: item.item, text: item.text },
+    reply: {
+      status: view.reported.status,
+      file: view.reported.file,
+      gist: view.reported.gist,
+      file_matches_plan: foldPath(view.reported.file) === foldPath(file),
+      record: view.record,
+    },
+    deliverable: { path: slashed(file), exists, bytes, headings: exists ? headingsOf(text) : [] },
+    verification: section === null || section === "" ? null : section,
+    deny_scan: view.scan === null ? null : view.scan.verdict,
+    self_reported: ["reply", "verification"],
+    commands,
+    changed_files: tree.changed ?? null,
+    ...(tree.note === undefined ? {} : { changed_files_note: tree.note }),
+    observed: ["deliverable", ...(view.scan === null ? [] : ["deny-scan"]), ...(view.record === "match" ? ["child-record"] : []), ...(commands === null ? [] : ["commands"]), ...(tree.changed === undefined ? [] : ["changed-files"])],
+    unknown: [...(tree.applies && tree.changed === undefined ? ["changed-files"] : []), ...(commands === null ? ["commands"] : [])],
+  };
+  if (view.decision !== null) material.decision = { answer: view.decision.answer, option: view.decision.option, by: view.decision.by, path: slashed(view.decision.file) };
+  return material;
+}
+
+module.exports = {
+  RESERVE_MS, SCAN_VERDICTS, OBSERVATIONS, VERIFICATION_HEADING,
+  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, remainingOf, renderRemaining,
+  decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, REFUSAL_REASONS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
+  describe, checkRecordReply, lastReplyOf, IN_MEMORY,
+};

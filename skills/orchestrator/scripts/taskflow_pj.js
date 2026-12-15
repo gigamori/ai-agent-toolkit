@@ -226,7 +226,7 @@ function norm(p) {
   return p.replace(/\\/g, "/").toLowerCase();
 }
 
-function priorRuns(ws, task, sha256) {
+function priorRuns(ws, task) {
   const runsDir = path.join(path.resolve(ws), "tmp", "runs");
   let names;
   try {
@@ -252,7 +252,7 @@ function priorRuns(ws, task, sha256) {
         const kv = /^(file|sha256):\s*(.*?)\s*$/.exec(part);
         if (kv) fields[kv[1]] = kv[2];
       }
-      return fields.file !== undefined && norm(fields.file) === want && fields.sha256 === sha256;
+      return fields.file !== undefined && norm(fields.file) === want;
     });
     if (hit) out.push(slashed(runDir));
   }
@@ -280,7 +280,7 @@ function nextSteps(root, ws, sid, name) {
     linked_at: chosen.link.text,
     sha256,
     items,
-    prior_runs: priorRuns(ws, task, sha256),
+    prior_runs: priorRuns(ws, task),
   }) + "\n");
 }
 
@@ -363,5 +363,11 @@ function main() {
   process.stdout.write(found.join("\n") + "\n");
 }
 
-module.exports = { readText, stepsOf };
+function resolveProject(ws, name) {
+  const checked = checkName(findStateRoot(ws), name);
+  if (checked.failure) return { failure: checked.failure };
+  return { name, dir: slashed(checked.dir), index: slashed(checked.index), rules: checked.rules === null ? null : slashed(checked.rules) };
+}
+
+module.exports = { readText, stepsOf, resolveProject };
 if (require.main === module) main();

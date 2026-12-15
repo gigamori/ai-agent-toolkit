@@ -211,8 +211,8 @@ made the same case pass and the same suite report 95 of 95, with no judge-code
 changes. Observed 2026-11-26 by running the suite under both configurations.
 `cygpath -u` returns `/tmp/...` for a file under that mount, and the path
 helpers (`gate_util.js::nativePath`) translate only the drive form
-(`/c/...`). Since 2026-11-27 `judge_gate_test.sh` and `delegation_plan_test.sh`
-build the drive form from `cygpath -m` instead, so both pass under the default
+(`/c/...`). Since 2026-11-27 `judge_gate_test.sh`
+builds the drive form from `cygpath -m` instead, so it passes under the default
 `TMPDIR` (observed 2026-11-27 under Git Bash with `TMPDIR` unset). Paths under
 MSYS virtual mounts remain unsupported.
 

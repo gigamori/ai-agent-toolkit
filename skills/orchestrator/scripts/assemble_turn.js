@@ -197,7 +197,6 @@ function prompt(input, handoff) {
   return pieces.join("\n\n");
 }
 function main() {
-  fragments = require("./prompt_fragments.json");
   if (process.argv.length !== 3) fail("usage: node assemble_turn.js <input.json>");
   let input;
   try {
@@ -205,6 +204,11 @@ function main() {
   } catch (error) {
     fail(`cannot read input: ${error.code ?? "not valid JSON"}`);
   }
+  process.stdout.write(JSON.stringify(buildCall(input)) + "\n");
+}
+
+function buildCall(input) {
+  fragments = require("./prompt_fragments.json");
   const handoff = input && typeof input === "object" && !Array.isArray(input) ? lastReplySentence(input) : null;
   const task = prompt(input, handoff);
   let result;
@@ -227,10 +231,11 @@ function main() {
     const type = text(input.agent, "agent");
     result = { description: input.description, prompt: task, subagent_type: type, model: input.model, run_in_background: true };
   } else fail("harness: expected pi or cc");
-  process.stdout.write(JSON.stringify(result) + "\n");
+  return result;
 }
+module.exports = { buildCall };
 const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
-try { main(); } catch (error) {
+if (require.main === module) try { main(); } catch (error) {
   if (error instanceof UsageError) {
     process.stderr.write(`assemble_turn: ${oneLine(error.message)}\n`);
     process.exitCode = EXIT_USAGE;

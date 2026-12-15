@@ -7,6 +7,7 @@ execution spec is `SKILL.md` under `skills/orchestrator/` (not here).
 |---|---|---|
 | [USER_GUIDE.md](USER_GUIDE.md) | End users | How to use the skill: flags, modes, effort, model and thinking selection, explicit workflow-step binding, optional taskflow project context, canonical index JSONL, failure loop, decision loop (`needs-decision` and `--decider`), turn watchdog and its thresholds, workflow specs, artifacts. |
 | [USER_GUIDE_ja.md](USER_GUIDE_ja.md) | End users (JA) | Japanese version of the user guide. |
+| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | End users | Issues the skill leaves open on purpose: when each occurs, what you see, and the workaround. |
 | [WORKFLOW_SPEC_AUTHORING.md](WORKFLOW_SPEC_AUTHORING.md) | Spec authors | How to author a `workflows/<name>.md` spec: required sections, optional turn-facing policy, explicit workflow-step binding, effort precedence, and adding a task type. |
 | [AUTHORING_CONTRACT.md](AUTHORING_CONTRACT.md) | Skill maintainers | Dual-harness (Claude Code / Pi) integrity obligations, execution-profile and external adaptive-audit gates, relationship to xml-wf (including the restart gate the two skills align), the Pi CLI launch contract (this skill's alone), `modes/` propagation pointer, the optional taskflow project dependency and the reasons for its prompt conditions, and how to actually pin the skill version when measuring a prompt change on Pi. |
 

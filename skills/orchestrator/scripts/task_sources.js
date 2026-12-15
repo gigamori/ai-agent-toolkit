@@ -21,7 +21,7 @@ const REFUSED_FIELDS = ["next", "text", "prior", "remaining"];
 const INPUT_FIELDS = ["plan", "approvalRef", "origin", "source", "items", "userEdited", "workflowSpec"];
 const ROW_FIELDS = ["mode", "turns"];
 const DOCUMENT_FIELDS = ["kind", "file", "heading_line", "from"];
-const FROM_FIELDS = ["file", "heading_line"];
+const FROM_FIELDS = ["file", "heading_line", "taskflow"];
 const TASKFLOW_FIELDS = ["kind", "file"];
 const STEPS_FILE = "steps.md";
 const PAREN_MARK_RE = /\(\s*(model|thinking|pj|agent|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
@@ -39,6 +39,9 @@ const SPLIT_REASONS_FILE = "split-reasons.md";
 const COMMON_MARK = "Common to every step:";
 const SPLIT_REASONS = ["deliverable", "context", "parallel", "deadline", "user"];
 const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
+const FROM_MARK_RE = /[ \t]*\(\s*from\s*:\s*([^)]*?)\s*\)/;
+const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
+const BASIS_TOKEN_RE = /^(?:interrupt|(?:gate|decision):[^\s,()]+)$/;
 const SPLIT_REASON_RE = /^[ \t]*split-reason:[ \t]*(.*?)[ \t]*$/;
 const EXPLICIT_RE = /\(\s*(model|thinking|agent|effort|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
 const DELIVERABLE_RE = /^new:\s*(.+?)\s*;\s*previous:\s*(.+?)\s*$/i;
@@ -191,6 +194,7 @@ function checkFrom(from) {
   if (!(Number.isSafeInteger(from.heading_line) && from.heading_line >= 0)) {
     invalid("source.from heading_line must be an integer of 0 or more");
   }
+  if (from.taskflow !== undefined && typeof from.taskflow !== "boolean") invalid("source.from taskflow must be true or false");
 }
 
 function checkSource(source, inputFile) {
@@ -405,6 +409,25 @@ function judgeSplit({ label, number, count, previous, current, split, carriedEff
   return { reason, text };
 }
 
+function readOrigins(list, itemCount, label) {
+  const numbers = list.split(",").map((part) => part.trim());
+  const bad = numbers.length === 0 || numbers.some((part) => !/^[1-9][0-9]*$/.test(part));
+  const values = bad ? [] : numbers.map(Number);
+  const ordered = values.every((value, index) => index === 0 || value > values[index - 1]);
+  if (bad || !ordered || values.some((value) => value > itemCount)) {
+    invalid(`${label} (from: ...) must list document item numbers, ascending, each from 1 to ${itemCount}`);
+  }
+  return values;
+}
+
+function readBases(list, label) {
+  const tokens = list.split(",").map((part) => part.trim());
+  if (tokens.some((token) => !BASIS_TOKEN_RE.test(token)) || new Set(tokens).size !== tokens.length) {
+    invalid(`${label} (basis: ...) must list answer tokens (interrupt, gate:<id> or decision:<attempt>), each once`);
+  }
+  return tokens;
+}
+
 function initialTable(inputFile) {
   let input;
   try {
@@ -472,6 +495,8 @@ function initialTable(inputFile) {
   const requestFile = path.join(inputDir, REQUEST_FILE);
   const texts = found.items.slice();
   const splits = new Array(count).fill(null);
+  const origins = new Array(count).fill(null);
+  const bases = new Array(count).fill(null);
   const common = document ? readCommon(found.preamble, steps ? STEPS_FILE : "the source document", steps) : null;
   const judge = (index, split, label, carriedEfforts) => judgeSplit({
     label, number: index + 1, count, previous: found.items[index - 1].split("\n", 1)[0],
@@ -507,6 +532,24 @@ function initialTable(inputFile) {
         seen.set(id, index);
       });
     }
+    found.items.forEach((text, index) => {
+      const label = `${STEPS_FILE} step ${index + 1}`;
+      const first = text.split("\n", 1)[0];
+      const given = FROM_MARK_RE.exec(first);
+      if (given !== null) origins[index] = readOrigins(given[1], original.items.length, label);
+      const based = BASIS_MARK_RE.exec(first);
+      if (based !== null) bases[index] = readBases(based[1], label);
+      const rowsOfText = texts[index].split("\n");
+      rowsOfText[0] = rowsOfText[0].replace(FROM_MARK_RE, "").replace(BASIS_MARK_RE, "");
+      texts[index] = rowsOfText.join("\n");
+      const autos = marksOfLine(first).filter((mark) => mark.startsWith("mode auto-"));
+      if (autos.length === 0) return;
+      if (origins[index] === null) invalid(`${label} carries ${autos[0]} but names no origin: add (from: <numbers of the document items it comes from>)`);
+      for (const mark of autos) {
+        const missing = origins[index].find((number) => !marksOfLine(original.items[number - 1].split("\n", 1)[0]).includes(mark));
+        if (missing !== undefined) invalid(`${label} carries ${mark}, which document item ${missing} does not`);
+      }
+    });
   } else if (count > 1 && fs.existsSync(path.join(inputDir, SPLIT_REASONS_FILE))) {
     const entries = readSplitReasons(path.join(inputDir, SPLIT_REASONS_FILE));
     for (const ordinal of entries.keys()) {
@@ -527,6 +570,8 @@ function initialTable(inputFile) {
       item: index + 1, text, mode: rows[index].mode, turns: rows[index].turns,
       source: "user", evidence: { approvalRef: input.approvalRef },
       ...(splits[index] === null ? {} : { split: splits[index] }),
+      ...(origins[index] === null ? {} : { origins: origins[index] }),
+      ...(bases[index] === null ? {} : { bases: bases[index] }),
     })),
     ...(common === null ? {} : { common }),
   };
@@ -534,6 +579,7 @@ function initialTable(inputFile) {
     table.source.from = {
       file: source.from.file, heading_line: source.from.heading_line, sha256: original.sha256, items: original.items.length,
       marks: original.items.flatMap((text, index) => marksOfLine(text.split("\n", 1)[0]).map((mark) => ({ item: index + 1, mark }))),
+      ...(source.from.taskflow === true ? { taskflow: true } : {}),
     };
   }
   return table;
@@ -548,7 +594,7 @@ function currentSha256(source) {
   }
 }
 
-module.exports = { interactive, marksOfLine, currentSha256, extractDocument, extractTaskflow };
+module.exports = { interactive, marksOfLine, currentSha256, extractDocument, extractTaskflow, initialTable, publish };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {

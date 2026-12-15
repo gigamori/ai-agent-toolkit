@@ -54,10 +54,14 @@ bash skills/orchestrator/scripts/pi_launch_test.sh
 bash skills/orchestrator/scripts/execution_profiles_test.sh
 bash skills/orchestrator/scripts/stop_observe_test.sh
 bash skills/orchestrator/scripts/judge_gate_test.sh
-bash skills/orchestrator/scripts/delegation_plan_test.sh
+bash skills/orchestrator/scripts/audit_ops_test.sh
 bash skills/orchestrator/scripts/taskflow_pj_test.sh
 bash skills/orchestrator/scripts/task_sources_test.sh
 bash skills/orchestrator/scripts/assemble_turn_test.sh
+bash skills/orchestrator/scripts/run_state_test.sh
+bash skills/orchestrator/scripts/plan_ops_test.sh
+bash skills/orchestrator/scripts/turn_call_test.sh
+bash skills/orchestrator/scripts/exec_ops_test.sh
 ```
 
 `execution_profiles_test.sh` is the profile gate for

@@ -774,6 +774,22 @@ test('a steps.md with its from document is accepted and records the document it 
   assert.deepEqual(Object.keys(t.source.from), ['file', 'heading_line', 'sha256', 'items', 'marks']);
 });
 
+test('from.taskflow marks the original as a task file and is recorded only when given', () => {
+  const marked = stageSteps(original, written, { from: { file: path.join(workdir(), 'unused.md'), heading_line: 1, taskflow: true } });
+  marked.payload.source.from.file = marked.docFile;
+  const t = ok(execute(marked.dir, marked.payload));
+  assert.equal(t.source.from.taskflow, true);
+  assert.deepEqual(Object.keys(t.source.from), ['file', 'heading_line', 'sha256', 'items', 'marks', 'taskflow']);
+  const plain = ok(driveSteps(original, written));
+  assert.equal('taskflow' in plain.source.from, false);
+  const off = stageSteps(original, written);
+  off.payload.source.from.taskflow = false;
+  assert.equal('taskflow' in ok(execute(off.dir, off.payload)).source.from, false);
+  const bad = stageSteps(original, written);
+  bad.payload.source.from.taskflow = 'yes';
+  reject(execute(bad.dir, bad.payload), /source\.from taskflow must be true or false/);
+});
+
 test('from.sha256 equals the sha256 the same document gives as the source itself', () => {
   const layeredDoc = lf('# Top', '## Plan', '1. a', '2. b', '## Other', '3. c');
   const plain = ok(drive(layeredDoc, { heading: 2, count: 2 }));
@@ -817,9 +833,77 @@ test('the marks of the original first lines are recorded in order with their ite
 });
 
 test('a step may carry any mark the document carries, whatever the spacing, and on any number of steps', () => {
-  const steps = lf('# S', '1. (model:  opus) one', '2. (model: opus) again and ( pj : proj ) too (split: context)', '   split-reason: reads other files', '3. auto-plan three');
+  const steps = lf('# S', '1. (model:  opus) one', '2. (model: opus) again and ( pj : proj ) too (split: context)', '   split-reason: reads other files', '3. auto-plan three (from: 3)');
   const t = ok(driveSteps(markedOriginal, steps, { count: 3 }));
   assert.equal(t.items.length, 3);
+});
+
+const autoOriginal = lf('# Plan', '1. auto-execute fix a', '2. review b');
+const autoSteps = (...steps) => lf('# S', ...steps);
+const splitTwo = ['   split-reason: reads other files'];
+
+test('a step that carries an auto mode must name the document items it comes from', () => {
+  reject(driveSteps(autoOriginal, autoSteps('1. fix a', '2. auto-execute review b (split: context)', ...splitTwo), { count: 2 }), /steps\.md step 2 carries mode auto-execute but names no origin/);
+});
+
+test('a step may not carry an auto mode that the item it comes from does not carry', () => {
+  reject(driveSteps(autoOriginal, autoSteps('1. fix a', '2. auto-execute review b (from: 2) (split: context)', ...splitTwo), { count: 2 }), /steps\.md step 2 carries mode auto-execute, which document item 2 does not/);
+});
+
+test('an auto mode is accepted on the step whose origin carries it, and the origin is recorded without the mark in the text', () => {
+  const t = ok(driveSteps(autoOriginal, autoSteps('1. auto-execute fix a (from: 1)', '2. review b (from: 2) (split: context)', ...splitTwo), { count: 2 }));
+  assert.deepEqual(t.items.map((row) => row.origins), [[1], [2]]);
+  assert.deepEqual(texts(t), ['auto-execute fix a', 'review b']);
+});
+
+test('a step that merges items needs every one of them to carry its auto mode', () => {
+  reject(driveSteps(autoOriginal, autoSteps('1. auto-execute fix a and b (from: 1, 2)'), { count: 1 }), /carries mode auto-execute, which document item 2 does not/);
+});
+
+const badOrigins = [
+  ['an item number past the document', '(from: 3)'], ['item number zero', '(from: 0)'], ['numbers out of order', '(from: 2, 1)'],
+  ['a number twice', '(from: 1, 1)'], ['an empty list', '(from: )'], ['a word', '(from: first)'],
+];
+for (const [label, mark] of badOrigins) {
+  test(`a step with ${label} in its origin is rejected`, () => {
+    reject(driveSteps(autoOriginal, autoSteps(`1. fix a ${mark}`), { count: 1 }), /steps\.md step 1 \(from: \.\.\.\) must list document item numbers/);
+  });
+}
+
+test('an origin on a step without any mark is recorded too, and a step with neither gets no origins field', () => {
+  const t = ok(driveSteps(lf('# Plan', '1. one', '2. two'), lf('# S', '1. one (from: 1)', '2. two (split: context)', '   split-reason: reads other files'), { count: 2 }));
+  assert.deepEqual(t.items[0].origins, [1]);
+  assert.equal('origins' in t.items[1], false);
+});
+
+const basisOriginal = lf('# Plan', '1. one', '2. two');
+const basisSplit = ['   split-reason: reads other files'];
+
+test('a basis on a step is recorded as answer tokens beside the origin and is not part of the step text', () => {
+  const t = ok(driveSteps(basisOriginal, lf('# S', '1. redo one (basis: gate:carried:02, decision:02a#1) (from: 1)', '2. two (basis: interrupt) (split: context)', ...basisSplit), { count: 2 }));
+  assert.deepEqual(t.items[0].bases, ['gate:carried:02', 'decision:02a#1']);
+  assert.deepEqual(t.items[0].origins, [1]);
+  assert.deepEqual(t.items[1].bases, ['interrupt']);
+  assert.equal('origins' in t.items[1], false);
+  assert.deepEqual(texts(t), ['redo one', 'two']);
+  const plain = ok(driveSteps(basisOriginal, lf('# S', '1. one (from: 1)', '2. two (from: 2) (split: context)', ...basisSplit), { count: 2 }));
+  assert.equal('bases' in plain.items[0], false);
+});
+
+const badBases = [
+  ['an empty list', '(basis: )'], ['a word', '(basis: first)'], ['a gate with no id', '(basis: gate:)'], ['a decision with no attempt', '(basis: decision:)'],
+  ['a token twice', '(basis: interrupt, interrupt)'], ['an empty entry', '(basis: interrupt,)'], ['a space inside a token', '(basis: gate: 02)'],
+];
+for (const [label, mark] of badBases) {
+  test(`a step with ${label} in its basis is rejected`, () => {
+    reject(driveSteps(basisOriginal, lf('# S', `1. one ${mark}`), { count: 1 }), /steps\.md step 1 \(basis: \.\.\.\) must list answer tokens/);
+  });
+}
+
+test('control: without the origin mark check a step takes an auto mode from an item that lacks it', () => {
+  const bin = mutantScript('if (missing !== undefined) invalid(`${label} carries ${mark}, which document item', 'if (false) invalid(`${label} carries ${mark}, which document item');
+  const staged = stageSteps(autoOriginal, autoSteps('1. fix a', '2. auto-execute review b (from: 2) (split: context)', ...splitTwo), { count: 2 });
+  assert.equal(ok(execute(staged.dir, staged.payload, { bin })).items.length, 2);
 });
 
 const addedMarks = [

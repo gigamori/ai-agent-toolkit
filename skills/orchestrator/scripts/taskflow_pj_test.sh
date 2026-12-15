@@ -482,8 +482,8 @@ printf '%s\n' "taskflow-task: pr; file: ${backslashed^^}; section: Next Steps; i
 printf '%s\n' "taskflow-task: pr; file: $f; section: Next Steps; items: 1; sha256: $(sha_of different)" > "$runs/2026-11-04_delta/index.md"
 printf '%s\n' "taskflow-task: pr; file: $r5/other.md; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-05_eps/index.md"
 printf '%s\n' "note: taskflow-task: pr; file: $f; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-06_zeta/index.md"
-prior=$(printf '["%s","%s","%s"]' "$runs/2026-11-01_alpha" "$runs/2026-11-02_beta" "$runs/2026-11-03_gamma")
-expect_ok "next-steps: prior runs are the run directories whose index records this file with this sha256, with or without a list marker, any slash style and letter case, in ascending order" "$(want_simple pr "$f" 2026-11-10T10:00:00+09:00 "$prior")" --ws "$r5" --next-steps "$sid" pr
+prior=$(printf '["%s","%s","%s","%s"]' "$runs/2026-11-01_alpha" "$runs/2026-11-02_beta" "$runs/2026-11-03_gamma" "$runs/2026-11-04_delta")
+expect_ok "next-steps: prior runs are the run directories whose index records this file, whatever sha256 its Next Steps had, with or without a list marker, any slash style and letter case, in ascending order" "$(want_simple pr "$f" 2026-11-10T10:00:00+09:00 "$prior")" --ws "$r5" --next-steps "$sid" pr
 
 r6="$base/r6"
 mkroot "$r6"

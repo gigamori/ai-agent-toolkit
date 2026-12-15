@@ -83,11 +83,11 @@ test('need is not an operation', () => {
 });
 test('a launch names exactly one situation', () => {
   const dir = runDir();
-  usage(launch(dir, [...piArgs, ...doc(three, 1)]), /exactly one of --plan, --decision, --draft and --revision/);
-  usage(launch(dir, [...piArgs, ...doc(one)]), /exactly one of --plan, --decision, --draft and --revision/);
-  usage(launch(dir, [...piArgs, ...doc(three, 1), '--plan', '--revision']), /exactly one of --plan, --decision, --draft and --revision/);
-  usage(launch(dir, [...piArgs, ...doc(three, 1), '--plan', '--decision', decision]), /exactly one of --plan, --decision, --draft and --revision/);
-  usage(launch(dir, [...piArgs, ...doc(path.join(dir, 'request.md')), '--draft', '--revision', '--workflow-spec', spec]), /exactly one of --plan, --decision, --draft and --revision/);
+  usage(launch(dir, [...piArgs, ...doc(three, 1)]), /exactly one of --plan, --decision, --draft, --revision and --continue/);
+  usage(launch(dir, [...piArgs, ...doc(one)]), /exactly one of --plan, --decision, --draft, --revision and --continue/);
+  usage(launch(dir, [...piArgs, ...doc(three, 1), '--plan', '--revision']), /exactly one of --plan, --decision, --draft, --revision and --continue/);
+  usage(launch(dir, [...piArgs, ...doc(three, 1), '--plan', '--decision', decision]), /exactly one of --plan, --decision, --draft, --revision and --continue/);
+  usage(launch(dir, [...piArgs, ...doc(path.join(dir, 'request.md')), '--draft', '--revision', '--workflow-spec', spec]), /exactly one of --plan, --decision, --draft, --revision and --continue/);
   usage(launch(dir, [...piArgs, ...doc(three, 1), '--plan', '--plan']), /given twice/);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['request.md']);
 });
@@ -113,7 +113,7 @@ test('a document an earlier run delivered is launched like any other document', 
   assert.ok(!call.task.includes('deliverable a model wrote in an earlier run'));
   assert.ok(!('earlier' in JSON.parse(fs.readFileSync(path.join(dir, 'step-design-1.json'), 'utf8'))));
   assert.deepEqual(Object.keys(fragments).filter((key) => key.startsWith('stepDesign')).sort(),
-    ['stepDesignChange', 'stepDesignCriteria', 'stepDesignDraft', 'stepDesignReply', 'stepDesignRetry', 'stepDesignStep', 'stepDesignSteps', 'stepDesignTask', 'stepDesignWorkflow']);
+    ['stepDesignChange', 'stepDesignContinue', 'stepDesignCriteria', 'stepDesignDraft', 'stepDesignReply', 'stepDesignRetry', 'stepDesignStep', 'stepDesignSteps', 'stepDesignTask', 'stepDesignWorkflow']);
 });
 test('launch rejects a malformed document and refuses an empty section', () => {
   const dir = runDir();
@@ -145,7 +145,7 @@ test('a Pi launch inherits the conversation, nests nothing, and holds the fixed 
   assert.ok(call.task.includes(`- the document: ${slash(three)} (the section under the heading on line 1)`));
   const order = ['Task: decide', 'Inputs, read by path:', 'Draw a boundary', 'Write the steps', 'End your reply'].map((text) => call.task.indexOf(text));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
-  for (const key of ['stepDesignChange', 'stepDesignDraft', 'stepDesignWorkflow']) assert.ok(!call.task.includes(fixedLead(key)), key);
+  for (const key of ['stepDesignChange', 'stepDesignContinue', 'stepDesignDraft', 'stepDesignWorkflow']) assert.ok(!call.task.includes(fixedLead(key)), key);
   assert.ok(!call.task.includes('Your previous reply was not taken'));
   const record = JSON.parse(fs.readFileSync(path.join(dir, 'step-design-1.json'), 'utf8'));
   assert.deepEqual(record.call, call);
@@ -186,6 +186,40 @@ test('the situation and the extra inputs change only their own paragraphs', () =
   assert.ok(context.includes(`- also: ${slash(note)}\n- also: ${slash(decision)}\n`));
   const tasked = launched(runDir(), [...piArgs, '--next-steps', task, '--plan']).task;
   assert.ok(tasked.includes(`- the document: ${slash(task)} (the Next Steps section of the task file)`));
+});
+const remainingFile = write(path.join(docs, 'remaining.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 02 (item 2): incomplete\n');
+const otherRemaining = write(path.join(docs, 'remaining-2.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 03 (item 3): not-started\n');
+test('a continuing launch adds the remaining-work input and its paragraph, and records the situation continue', () => {
+  const dir = runDir();
+  const call = launched(dir, [...piArgs, ...doc(three, 1), '--continue', remainingFile]).task;
+  assert.ok(call.includes(fragments.stepDesignContinue.replace('<remaining path>', slash(remainingFile))));
+  assert.ok(call.includes(`- the remaining work of the run this plan continues: ${slash(remainingFile)}`));
+  const record = JSON.parse(fs.readFileSync(path.join(dir, 'step-design-1.json'), 'utf8'));
+  assert.equal(record.situation, 'continue');
+  assert.equal(slash(record.remaining), slash(remainingFile));
+  const plain = launched(runDir(), [...piArgs, ...doc(three, 1), '--plan']).task;
+  assert.equal(plain.includes('the remaining work of the run this plan continues'), false);
+  assert.equal(plain.includes(fixedLead('stepDesignContinue')), false);
+});
+test('a continuing launch tells the child to name the answer behind work the document does not ask for', () => {
+  const call = launched(runDir(), [...piArgs, ...doc(three, 1), '--continue', remainingFile]).task;
+  assert.ok(call.includes('(basis: <token>)'));
+  assert.ok(call.includes('## Answers'));
+  assert.ok(call.includes('waits for the user'));
+});
+test('a continuing launch names a readable file and no other situation', () => {
+  const dir = runDir();
+  refused(launch(dir, [...piArgs, ...doc(three, 1), '--continue', path.join(docs, 'absent.md')]), /--continue names no readable file/);
+  usage(launch(dir, [...piArgs, ...doc(three, 1), '--plan', '--continue', remainingFile]), /exactly one of/);
+  usage(launch(dir, [...piArgs, ...doc(three, 1), '--decision', decision, '--continue', remainingFile]), /exactly one of/);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['request.md']);
+});
+test('the launch again repeats the remaining-work file, and a continuing plan needs the steps block', () => {
+  const dir = prepared(doc(three, 1), ['--continue', remainingFile]);
+  refused(reply(dir, piRecord({text:'no block'})), /not taken, launch again: /);
+  usage(launch(dir, [...piArgs, ...doc(three, 1), '--continue', otherRemaining, '--retry', 'no block']), /its remaining-work file differs/);
+  launched(dir, [...piArgs, ...doc(three, 1), '--continue', remainingFile, '--retry', 'no block']);
+  refused(reply(prepared(doc(three, 1), ['--continue', remainingFile]), piRecord({text:listReply})), /a continuing plan needs the steps block/);
 });
 test('launch rejects a malformed command line and refuses a run without the user\'s words', () => {
   const dir = runDir();
@@ -293,10 +327,10 @@ test('the child is not launched again before the reply of its first launch is re
   launched(dir, [...piArgs, ...doc(three, 1), '--plan', '--retry', 'no block']);
   assert.deepEqual(files(dir), ['request.md', 'step-design-1-reply.md', 'step-design-1.json', 'step-design-2.json']);
 });
-test('the launch again repeats the first launch\'s document, situation, decision file and workflow spec', () => {
+test('the launch again repeats the first launch\'s document, situation, decision file, remaining-work file and workflow spec', () => {
   const dir = prepared();
   refused(reply(dir, piRecord({text:'no block'})), /not taken, launch again: /);
-  const repeat = /the launch again must repeat launch 1's document, situation, decision file and workflow spec: /;
+  const repeat = /the launch again must repeat launch 1's document, situation, decision file, remaining-work file and workflow spec: /;
   const changes = [
     [[...doc(one), '--plan'], 'document'],
     [['--next-steps', task, '--plan'], 'document'],

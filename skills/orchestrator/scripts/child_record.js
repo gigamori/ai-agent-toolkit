@@ -40,7 +40,8 @@
 // piReply / ccReply (the last reply, as above) and piTools / ccTools (the
 // names of the tools the host gave the child: on Pi the `toolsAdded` of every
 // system message, on Claude Code the `shape.tools` of every api-request-shape
-// entry; null when the record holds none).
+// entry; null when the record holds none), and writeRecord, which writes the
+// file `extract` writes from a reply already read.
 //
 // Node's standard library only.
 
@@ -59,6 +60,10 @@ const MARKER = "--- last reply (verbatim, to the end of this file) ---";
 const NO_REPLY = "(no reply)";
 const PI_CLEAN_STOP = "stop";
 const CC_CLEAN_STOP = "end_turn";
+const PI_SHELL = "bash";
+const CC_SHELL = "Bash";
+const PI_EXIT = /Command exited with code (\d+)\s*$/;
+const CC_EXIT = /^Exit code (\d+)/;
 const DECISION_HEADING = /^## Decision request[ \t]*$/;
 const SECTION_END = /^#{1,2}[ \t]/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
@@ -162,6 +167,100 @@ function ccTools(file) {
   return toolNames(jsonLines(file).map(({ entry }) => (entry.type === "api-request-shape" && entry.shape ? entry.shape.tools : undefined)));
 }
 
+function resultText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map(textOf).filter((text) => text !== null).join("\n");
+}
+
+function commandRows(calls, results, exitOf) {
+  return calls.map(({ id, command }) => {
+    const result = results.get(id);
+    if (result === undefined || typeof result.error !== "boolean") return { command, outcome: "unknown", exit: null };
+    if (!result.error) return { command, outcome: "ok", exit: null };
+    const found = exitOf.exec(result.text);
+    return { command, outcome: "failed", exit: found === null ? null : Number(found[1]) };
+  });
+}
+
+function piCommands(file) {
+  const calls = [];
+  const results = new Map();
+  for (const entry of piBranch(jsonLines(file))) {
+    const message = entry.type === "message" ? entry.message : null;
+    if (!message) continue;
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block && block.type === "toolCall" && block.name === PI_SHELL && typeof block.id === "string" && block.arguments && typeof block.arguments.command === "string") {
+          calls.push({ id: block.id, command: block.arguments.command });
+        }
+      }
+    } else if (message.role === "toolResult" && message.toolName === PI_SHELL && typeof message.toolCallId === "string") {
+      results.set(message.toolCallId, { error: message.isError, text: resultText(message.content) });
+    }
+  }
+  return commandRows(calls, results, PI_EXIT);
+}
+
+function ccCommands(file) {
+  const calls = [];
+  const results = new Map();
+  for (const { entry } of jsonLines(file)) {
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "tool_use" && block.name === CC_SHELL && typeof block.id === "string" && block.input && typeof block.input.command === "string") {
+        calls.push({ id: block.id, command: block.input.command });
+      } else if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
+        results.set(block.tool_use_id, { error: block.is_error, text: resultText(block.content) });
+      }
+    }
+  }
+  return commandRows(calls, results, CC_EXIT);
+}
+
+const counted = (rows, key) => rows.reduce((total, row) => total + (Number.isFinite(row[key]) ? row[key] : 0), 0);
+
+function piUsage(file) {
+  const found = [];
+  for (const entry of piBranch(jsonLines(file))) {
+    const message = entry.type === "message" ? entry.message : null;
+    if (message && message.role === "assistant" && message.usage && typeof message.usage === "object") found.push(message.usage);
+  }
+  if (found.length === 0) return null;
+  const fees = found.map((usage) => (usage.cost && Number.isFinite(usage.cost.total) ? usage.cost.total : null)).filter((fee) => fee !== null);
+  return {
+    messages: found.length, partial: 0,
+    input: counted(found, "input"), output: counted(found, "output"), cache_read: counted(found, "cacheRead"), cache_write: counted(found, "cacheWrite"),
+    cost_usd: fees.length === 0 ? null : fees.reduce((total, fee) => total + fee, 0),
+  };
+}
+
+function ccUsage(file) {
+  const messages = new Map();
+  for (const { entry } of jsonLines(file)) {
+    const message = entry.message;
+    if (entry.type !== "assistant" || !message || !message.usage || typeof message.usage !== "object") continue;
+    const id = typeof message.id === "string" ? message.id : `line-${messages.size}`;
+    const held = messages.get(id) ?? { usage: message.usage, final: null, output: 0 };
+    held.usage = message.usage;
+    held.output = Math.max(held.output, Number.isFinite(message.usage.output_tokens) ? message.usage.output_tokens : 0);
+    if (typeof message.stop_reason === "string") held.final = message.usage;
+    messages.set(id, held);
+  }
+  if (messages.size === 0) return null;
+  const list = [...messages.values()];
+  return {
+    messages: list.length, partial: list.filter((held) => held.final === null).length,
+    input: counted(list.map((held) => held.usage), "input_tokens"),
+    output: list.reduce((total, held) => total + (held.final !== null && Number.isFinite(held.final.output_tokens) ? held.final.output_tokens : held.output), 0),
+    cache_read: counted(list.map((held) => held.usage), "cache_read_input_tokens"),
+    cache_write: counted(list.map((held) => held.usage), "cache_creation_input_tokens"),
+    cost_usd: null,
+  };
+}
+
 function decisionRequest(file) {
   let text;
   try {
@@ -225,11 +324,18 @@ function opExtract(args) {
     source = found.transcripts[0];
   }
   const reply = pi !== undefined ? piReply(source) : ccReply(source);
+  const deliverable = flags.deliverable === undefined ? undefined : util.absolutePath(flags.deliverable);
+  const { state, request } = writeRecord({ out, source, reply, deliverable });
+  process.stdout.write(`OK child-record file=${out.split(path.sep).join("/")} source=${source.split(path.sep).join("/")} reply=${state} decision-request=${request}\n`);
+  if (label !== undefined) process.stdout.write(`child-record: ${label}; file: ${out.split(path.sep).join("/")}; reply: ${state}\n`);
+  return 0;
+}
 
+function writeRecord({ out, source, reply, deliverable }) {
   let request = "-";
   let section = null;
-  if (flags.deliverable !== undefined) {
-    section = decisionRequest(util.absolutePath(flags.deliverable));
+  if (deliverable !== undefined) {
+    section = decisionRequest(deliverable);
     request = section === null ? "none" : "copied";
   }
 
@@ -241,8 +347,8 @@ function opExtract(args) {
     `stop-reason: ${reply === null ? "-" : reply.stopReason}`,
     `reply: ${state}`,
   ];
-  if (flags.deliverable !== undefined) {
-    head.push(`decision-request: ${request === "copied" ? `copied from ${util.absolutePath(flags.deliverable).split(path.sep).join("/")}` : "none"}`);
+  if (deliverable !== undefined) {
+    head.push(`decision-request: ${request === "copied" ? `copied from ${deliverable.split(path.sep).join("/")}` : "none"}`);
   }
   const parts = [head.join("\n")];
   if (section !== null) parts.push(section);
@@ -253,16 +359,14 @@ function opExtract(args) {
   } catch (err) {
     throw new Refusal(`cannot create ${out} (${(err && err.code) || "IO"})`);
   }
-  process.stdout.write(`OK child-record file=${out.split(path.sep).join("/")} source=${source.split(path.sep).join("/")} reply=${state} decision-request=${request}\n`);
-  if (label !== undefined) process.stdout.write(`child-record: ${label}; file: ${out.split(path.sep).join("/")}; reply: ${state}\n`);
-  return 0;
+  return { state, request };
 }
 
 const USAGE = [
   `usage: node ${SCRIPT}.js extract --out <file.md> (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>]) [--deliverable <file.md>] [--label <text>]`,
 ];
 
-module.exports = { piReply, ccReply, piTools, ccTools };
+module.exports = { piReply, ccReply, piTools, ccTools, piCommands, ccCommands, piUsage, ccUsage, writeRecord };
 
 if (require.main === module) {
   runCli(SCRIPT, USAGE, function main(args) {
