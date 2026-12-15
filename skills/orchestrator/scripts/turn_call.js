@@ -91,7 +91,7 @@ function deriveInsertedCall({ run, plan, insert, description, lastReply = null, 
   const { absolute, found, start, sources } = startedPlan(run, plan);
   const origin = found.plan.turns.find((candidate) => candidate.key === insert.origin);
   if (origin === undefined) throw new Refusal(`plan ${plan} has no turn ${insert.origin}`);
-  const diagnosis = insert.kind === "recovery-debug" || insert.kind === "decision-turn";
+  const diagnosis = insert.kind === "recovery-debug" || insert.kind === "decision-turn" || (insert.kind === "decision-rerun" && insert.role === "debug");
   const row = found.plan.items.find((item) => item.turns.includes(origin.key));
   return buildCall({
     ...insertedFields(found.plan, origin, diagnosis, description),

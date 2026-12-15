@@ -714,8 +714,8 @@ test('the replan says whether the next plan may start unapproved: none without -
   }
 });
 
-test('a diagnosis that asks a decision is run again as a diagnosis and then re-executes', () => {
-  const staged = stage();
+test('a diagnosis that asks a decision is run again as a diagnosis and then re-executes as the implementer', () => {
+  const staged = stage({ turns: [SERIAL[0], { ...SERIAL[1], agent: 'builder' }, SERIAL[2]] });
   failAt(staged);
   const action = dispatchOne(staged);
   const [debug] = sendAndReply(staged, action, { status: 'needs-decision', body: DECISION('stopped') });
@@ -723,8 +723,11 @@ test('a diagnosis that asks a decision is run again as a diagnosis and then re-e
   const rerun = dispatchOne(staged);
   assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['02b#1']);
   assert.equal(rerun.calls[0].mode, 'debug');
+  assert.equal(rerun.calls[0].args.agent, pi.agent, 'a re-run of the diagnosis runs as the agent the diagnosis ran as');
   sendAndReply(staged, rerun);
-  assert.deepEqual(dispatchOne(staged).calls.map((entry) => entry.attempt), ['02c#1']);
+  const reexecute = dispatchOne(staged);
+  assert.deepEqual(reexecute.calls.map((entry) => entry.attempt), ['02c#1']);
+  assert.equal(reexecute.calls[0].args.agent, 'builder');
 });
 
 test('a decision is only taken for an attempt that asked one, once', () => {
