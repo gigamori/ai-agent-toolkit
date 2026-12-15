@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "sqlalchemy",
+#   "sqlalchemy>=2.0,<2.1",  # snowflake-sqlalchemy 1.x は SQLAlchemy 2.1 で import に失敗するため上限を付ける
 #   "psycopg2-binary",       # PostgreSQL
 #   "PyMySQL",               # MySQL
 #   # "mariadb",             # MariaDB。既定で無効化している。
@@ -16,7 +16,7 @@
 #                            # libmariadb-dev 等を入れた上でこの行を有効化する。
 #   "sqlalchemy-redshift",   # Redshift（dialect）
 #   "redshift-connector",    # Redshift（driver）
-#   "snowflake-sqlalchemy",  # Snowflake
+#   "snowflake-sqlalchemy<2",  # Snowflake（1.x 系。2.x 系は接続未検証のため除外）
 #   "sqlalchemy-bigquery",   # BigQuery
 #   "duckdb-engine",         # DuckDB
 #   "databricks-sqlalchemy", # Databricks（dialect。databricks-sql-connector を推移取得）
