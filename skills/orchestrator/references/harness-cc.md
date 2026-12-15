@@ -98,6 +98,6 @@ The judge is not a turn: nothing else about it is recorded, and it is never issu
 
 - **Its check**, once per invocation before its first launch, from the same listing, writing no agent record: the `orchestrator-step-design` line must show `(Tools: Read, Grep, Glob)`. No line (give its link command above) or other tools: `blocked` before plan approval.
 - **Its call**: the object `step_design.js launch` printed, unchanged, as one background `Agent` call, with no ledger record. In the same message its watchdog, with `--deliv -`, `--desc` the call's description and `--deadline` the `deadline` recorded in `step-design-<n>.json`.
-- **Its end**: on its completion notification, or on a `TIMEOUT` or `STALL` verdict after you TaskStopped it (it only reads, so it needs no stop observation and no judge), stop the watchdog and run `node <scripts>/step_design.js reply --run <run dir>`. Its record lists the server-side `advisor` this host adds besides `Read`, `Grep` and `Glob`; the helper accepts it.
+- **Its end**: on its completion notification, or on a `TIMEOUT` or `STALL` verdict after you TaskStopped it (it only reads, so it needs no stop observation and no judge), stop the watchdog and run `node <scripts>/step_design.js reply --run <run dir>`. Its record lists the server-side `advisor` and the `SubagentHandback` this host adds besides `Read`, `Grep` and `Glob`; the helper accepts both.
 
 Running this skill under `claude -p` needs permission settings the user guide gives: without them the probe or the watchdog's `exec` is refused, and the run stops.

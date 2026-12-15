@@ -124,6 +124,40 @@ test('cc: several text blocks in the last message give only the last block, as t
   assert.match(head, /^entry: m2$/m);
 });
 
+test('cc: a reply handed back through SubagentHandback is the reply the Agent tool returns', () => {
+  const handback = 'Gist line.\nstatus: ok; file: /w/out.md';
+  const {state, head, reply} = ccExtract([
+    {type:'user', message:{role:'user', content:'task'}},
+    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'Running the check now.'}], stop_reason:'tool_use'}},
+    {type:'assistant', message:{id:'m2', role:'assistant', content:[{type:'thinking', thinking:''}], stop_reason:null}},
+    {type:'assistant', message:{id:'m2', role:'assistant', content:[{type:'tool_use', id:'h1', name:'SubagentHandback', input:{message:handback}}], stop_reason:'tool_use'}},
+    {type:'user', message:{role:'user', content:[{type:'tool_result', tool_use_id:'h1', content:[{type:'text', text:'{"success":true}'}]}]}},
+  ]);
+  assert.equal(state, 'complete');
+  assert.equal(reply, handback, 'the reply is the handback message, not the earlier text of the child');
+  assert.match(head, /^entry: m2$/m);
+});
+
+test('cc: a Bash call that the record also repeats in an api-request-blob entry is one command', () => {
+  const call = {type:'tool_use', id:'b1', name:'Bash', input:{command:'ls /w'}};
+  const result = {type:'tool_result', tool_use_id:'b1', is_error:false, content:'a.txt'};
+  const file = jsonl(fresh('blob.jsonl'), [
+    {type:'assistant', message:{id:'m1', role:'assistant', content:[call], stop_reason:'tool_use'}},
+    {type:'api-request-blob', message:{id:'m1', role:'assistant', content:[call]}},
+    {type:'user', message:{role:'user', content:[result]}},
+    {type:'api-request-blob', message:{role:'user', content:[result]}},
+  ]);
+  assert.deepEqual(record.ccCommands(file), [{command:'ls /w', outcome:'ok', exit:null}]);
+});
+
+test('cc: a SubagentHandback without a text message is not a reply', () => {
+  const {state} = ccExtract([
+    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'tool_use', id:'h1', name:'SubagentHandback', input:{}}], stop_reason:'tool_use'}},
+    {type:'assistant', message:{id:'m2', role:'assistant', content:[{type:'tool_use', id:'h2', name:'SubagentHandback', input:{message:7}}], stop_reason:'tool_use'}},
+  ]);
+  assert.equal(state, 'none');
+});
+
 test('cc: a stop_reason other than end_turn stays cut', () => {
   const {state, head} = ccExtract([
     {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'half'}], stop_reason:'max_tokens'}},

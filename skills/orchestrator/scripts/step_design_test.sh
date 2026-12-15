@@ -378,12 +378,28 @@ function ccRecord(dir, {tools = ['Read', 'Grep', 'Glob'], shape = true, text = s
   entries.push({type:'assistant', message:{role:'assistant', id:'msg1', content:[{type:'text', text}], stop_reason:'end_turn'}});
   write(`${base}.jsonl`, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
 }
+function ccHandbackRecord(dir, text) {
+  const base = path.join(ccRoot, 'project', 'sess-1', 'subagents', `agent-a${++ccSeq}`);
+  write(`${base}.meta.json`, JSON.stringify({description:`step design 1 ${path.basename(dir)}`}));
+  const entries = [
+    {type:'user', message:{role:'user', content:'Task: decide the steps'}},
+    {type:'api-request-shape', shape:{system:[], tools:['Read', 'Grep', 'Glob', 'SubagentHandback', 'advisor'].map((name) => ({name}))}},
+    {type:'assistant', message:{role:'assistant', id:'msg1', content:[{type:'tool_use', id:'h1', name:'SubagentHandback', input:{message:text}}], stop_reason:'tool_use'}},
+  ];
+  write(`${base}.jsonl`, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+}
 function ccPrepared() {
   const dir = runDir();
   launched(dir, [...ccArgs, ...doc(three, 1), '--plan']);
   return dir;
 }
 const ccReply = (dir) => run(['reply', '--run', dir, '--cc-root', ccRoot], {env:ccEnv});
+test('a Claude Code child that holds the host\'s hand-back tool and returns its steps through it is taken', () => {
+  const dir = ccPrepared();
+  ccHandbackRecord(dir, stepsReply);
+  ok(ccReply(dir));
+  assert.ok(fs.existsSync(path.join(dir, 'steps.md')), 'the steps handed back are written to steps.md');
+});
 test('a Claude Code child that held Agent or whose tools are not recorded gives nothing', () => {
   const agent = ccPrepared();
   ccRecord(agent, {tools:['Read', 'Grep', 'Glob', 'Agent']});

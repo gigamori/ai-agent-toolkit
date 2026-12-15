@@ -36,7 +36,8 @@
 // read again and the child is not launched again.
 // On Claude Code the server-side `advisor` the host adds whatever the agent's
 // allowlist says is taken as well: it consults another model and can run,
-// delegate or write nothing on this machine.
+// delegate or write nothing on this machine. So is `SubagentHandback`, the
+// host's tool for handing a child's report back to its caller.
 // Otherwise it writes <run dir>/step-design-<n>-reply.md with the reply,
 // reads the one block that ends the reply, and writes steps.md (the steps
 // block) or split-reasons.md (the document-list block for a list of two or
@@ -71,7 +72,7 @@ const AGENT = "orchestrator-step-design";
 const DEADLINE_SECONDS = 1200;
 const MAX_ATTEMPTS = 2;
 const CC_MODELS = ["sonnet", "opus", "haiku", "fable"];
-const READ_TOOLS = { pi: ["read", "grep", "find"], cc: ["Read", "Grep", "Glob", "advisor"] };
+const READ_TOOLS = { pi: ["read", "grep", "find"], cc: ["Read", "Grep", "Glob", "advisor", "SubagentHandback"] };
 const REQUEST_FILE = "request.md";
 const STEPS_FILE = "steps.md";
 const SPLIT_REASONS_FILE = "split-reasons.md";

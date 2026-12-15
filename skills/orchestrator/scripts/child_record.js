@@ -11,6 +11,8 @@
 // the first text block of the last assistant message that has a text block
 // (Pi: getFinalOutput of the subagent tool), or the last text block of the
 // last message id that has one (Claude Code: what the Agent tool returns).
+// A Claude Code child that ends by calling its `SubagentHandback` tool has that
+// call's `message` as its reply: it counts as a text block and as a clean end.
 // writeRecord writes it byte for byte after a fixed marker line, up to the end
 // of the file, with nothing added. `reply:` says whether that message ended cleanly
 // (`complete`), did not (`cut`), or the host's reply is empty or no assistant
@@ -43,6 +45,7 @@ const MARKER = "--- last reply (verbatim, to the end of this file) ---";
 const NO_REPLY = "(no reply)";
 const PI_CLEAN_STOP = "stop";
 const CC_CLEAN_STOP = "end_turn";
+const CC_HANDBACK = "SubagentHandback";
 const PI_SHELL = "bash";
 const CC_SHELL = "Bash";
 const PI_EXIT = /Command exited with code (\d+)\s*$/;
@@ -59,6 +62,11 @@ function textOf(block) {
 
 // The entries on the branch that ends at the last entry carrying an id, in
 // order from the root. A chain that breaks falls back to file order.
+function handbackOf(block) {
+  return block && typeof block === "object" && block.type === "tool_use" && block.name === CC_HANDBACK
+    && block.input && typeof block.input.message === "string" ? block.input.message : null;
+}
+
 function piBranch(entries) {
   const byId = new Map();
   let leaf = null;
@@ -107,12 +115,15 @@ function ccReply(file) {
     const id = typeof message.id === "string" ? message.id : null;
     let group = groups.length > 0 ? groups[groups.length - 1] : null;
     if (group === null || id === null || group.id !== id) {
-      group = { id, last: null, stopReason: null };
+      group = { id, last: null, stopReason: null, handed: false };
       groups.push(group);
     }
     for (const block of Array.isArray(message.content) ? message.content : []) {
-      const text = textOf(block);
-      if (text !== null) group.last = text;
+      const text = textOf(block) ?? handbackOf(block);
+      if (text !== null) {
+        group.last = text;
+        group.handed = textOf(block) === null;
+      }
     }
     if (typeof message.stop_reason === "string") group.stopReason = message.stop_reason;
   }
@@ -124,7 +135,7 @@ function ccReply(file) {
       empty: group.last.trim() === "",
       entry: group.id || "-",
       stopReason: group.stopReason || "-",
-      clean: group.stopReason === null || group.stopReason === CC_CLEAN_STOP,
+      clean: group.handed || group.stopReason === null || group.stopReason === CC_CLEAN_STOP,
     };
   }
   return null;
@@ -189,6 +200,7 @@ function ccCommands(file) {
   const calls = [];
   const results = new Map();
   for (const { entry } of jsonLines(file)) {
+    if (entry.type !== "assistant" && entry.type !== "user") continue;
     const content = entry.message && entry.message.content;
     if (!Array.isArray(content)) continue;
     for (const block of content) {
