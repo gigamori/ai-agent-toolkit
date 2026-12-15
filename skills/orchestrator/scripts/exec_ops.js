@@ -133,9 +133,10 @@ function buildCalls(st, decided, write) {
     const origin = st.plan.turns.find((turn) => turn.key === (planned ? entry.key : def.origin));
     if (write && entry.write !== undefined && entry.write !== null) fs.writeFileSync(entry.write.path, entry.write.text);
     const lastReply = def !== undefined && def.kind === "decision-rerun" ? lastReplyOf(st, def.asker, write) : null;
+    const approvals = st.plan.gates.filter((gate) => gate.holds.includes(origin.key)).map((gate) => (gate.target === null ? null : outputsOf(st, decided, gate.target)[0]));
     const args = planned
-      ? deriveCall({ run: st.run, plan: st.planId, turn: entry.key, description, inputs: st.turns.get(entry.key).inputs.flatMap((key) => outputsOf(st, decided, key)), attempt: entry.n })
-      : deriveInsertedCall({ run: st.run, plan: st.planId, insert: def, description, lastReply, attempt: entry.n });
+      ? deriveCall({ run: st.run, plan: st.planId, turn: entry.key, description, inputs: st.turns.get(entry.key).inputs.flatMap((key) => outputsOf(st, decided, key)), attempt: entry.n, approvals })
+      : deriveInsertedCall({ run: st.run, plan: st.planId, insert: def, description, lastReply, attempt: entry.n, approvals });
     return {
       attempt, turn: entry.key, mode: entry.mode, kind: planned ? "planned" : def.kind, last_reply: lastReply, args,
       deadline: entry.restart === undefined ? origin.deadline : entry.restart.seconds,

@@ -58,7 +58,7 @@ function projectOf(found, turn) {
   return turn.project === null ? null : { name: turn.project, ...found.plan.projects[turn.project] };
 }
 
-function deriveCall({ run, plan, turn: turnKey, description, inputs: given, attempt = 1 }) {
+function deriveCall({ run, plan, turn: turnKey, description, inputs: given, attempt = 1, approvals = [] }) {
   const { absolute, found, start, sources } = startedPlan(run, plan);
   const turn = found.plan.turns.find((candidate) => candidate.key === turnKey);
   if (turn === undefined) throw new Refusal(`plan ${plan} has no turn ${turnKey}`);
@@ -82,10 +82,11 @@ function deriveCall({ run, plan, turn: turnKey, description, inputs: given, atte
     sources,
     taskSource: "user",
     approval: start.data.approval,
+    ...(approvals.length === 0 ? {} : { approvals }),
   });
 }
 
-function deriveInsertedCall({ run, plan, insert, description, lastReply = null, attempt = 1 }) {
+function deriveInsertedCall({ run, plan, insert, description, lastReply = null, attempt = 1, approvals = [] }) {
   const { absolute, found, start, sources } = startedPlan(run, plan);
   const origin = found.plan.turns.find((candidate) => candidate.key === insert.origin);
   if (origin === undefined) throw new Refusal(`plan ${plan} has no turn ${insert.origin}`);
@@ -106,6 +107,7 @@ function deriveInsertedCall({ run, plan, insert, description, lastReply = null, 
     sources,
     taskSource: "user",
     approval: start.data.approval,
+    ...(approvals.length === 0 ? {} : { approvals }),
   });
 }
 

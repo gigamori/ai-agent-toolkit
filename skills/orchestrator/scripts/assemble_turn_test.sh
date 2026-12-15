@@ -52,21 +52,27 @@ const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', a
   inputs:[path.join(other, 'rules.md')], project, deliverable:path.join(ws,'01-execute.md'),
   agent:'general-purpose', expectedResolution:binding, timeout:1800};
 let count = 0;
+function build(script, input) {
+  const dir = path.dirname(script);
+  for (const key of Object.keys(require.cache)) if (path.dirname(key) === dir) delete require.cache[key];
+  const {UsageError, Refusal} = require(path.join(dir, 'gate_util.js'));
+  const oneLine = (text) => String(text).replace(/[\r\n]+/g, ' ');
+  try {
+    return {status:0, stdout:JSON.stringify(require(script).buildCall(input)) + '\n', stderr:''};
+  } catch (error) {
+    if (error instanceof UsageError) return {status:64, stdout:'', stderr:`assemble_turn: ${oneLine(error.message)}\n`};
+    if (error instanceof Refusal) return {status:1, stdout:'', stderr:`assemble_turn: ${oneLine(error.message)}\n`};
+    return {status:70, stdout:'', stderr:`assemble_turn: internal error: ${oneLine(error && error.stack ? error.stack : error)}\n`};
+  }
+}
 function generate(overrides, script = generator) {
-  const file = path.join(scratch, `${++count}.json`);
-  fs.writeFileSync(file, JSON.stringify({...base, ...overrides}));
-  return run(script, [file]);
+  return build(script, {...base, ...overrides});
 }
 function args(overrides) {
   const r = generate(overrides);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stderr, '');
   return JSON.parse(r.stdout);
-}
-function raw(content, script = generator) {
-  const file = path.join(scratch, `${++count}.json`);
-  fs.writeFileSync(file, content);
-  return run(script, [file]);
 }
 function checkRefused(r, diagnostic) {
   assert.equal(r.status, 1, `expected preflight refusal; got ${r.status}; emitted ${r.stdout.slice(0, 80)}; stderr ${r.stderr}`);
@@ -218,7 +224,7 @@ if (process.argv[3] === '--negative-control') {
       assert.equal(prompt.includes('Use `failed` only'),mode.endsWith('execute'));
       assert.equal(prompt.includes('your mode\'s own change-report'),mode.endsWith('execute'));
       assert.equal(prompt.includes('equivalent results and effects'),mode === 'execute');
-      assert.equal(prompt.includes('When your mode\'s rules have you ask, ask through this reply'),!['debug','review-dev'].includes(mode));
+      assert.equal(prompt.includes('When your mode\'s rules have you ask, or escalate to the human, do it through this reply'),mode !== 'review-dev');
       assert.ok(prompt.includes('For `blocked`, put `Reason:'));
     }
   });
@@ -270,7 +276,7 @@ if (process.argv[3] === '--negative-control') {
         assert.notEqual(at, -1, `no common block for ${JSON.stringify(overrides)}`);
         assert.equal(paragraphs.filter((paragraph) => paragraph.startsWith('Common to every step:')).length, 1);
         assert.equal(paragraphs[at - 1], 'Part: Own this split.');
-        assert.ok(paragraphs[at + 1].startsWith('Approval in this run:') || paragraphs[at + 1].startsWith('Context to read:'));
+        assert.ok(['Approval in this run:', 'Your Task line is the work of an earlier turn', 'Context to read:'].some((head) => paragraphs[at + 1].startsWith(head)));
       }
     }
   });
@@ -393,20 +399,47 @@ if (process.argv[3] === '--negative-control') {
     ['a missing Claude Code model', {harness:'cc', description:'d'}, /model: invalid Claude Code binding/],
   ];
   for (const [name, overrides, diagnostic] of shapeCases) {
-    test(`rejects ${name} with exit 64 and no launch arguments`, () => checkRejected(generate(overrides), diagnostic));
+    test(`rejects ${name} as a usage error with no launch arguments`, () => checkRejected(generate(overrides), diagnostic));
   }
-  test('rejects a call without any argument', () => checkRejected(run(generator, []), /usage: node assemble_turn\.js/));
-  test('rejects a call with two arguments', () => {
-    const file = path.join(scratch, 'two-arguments.json');
-    fs.writeFileSync(file, JSON.stringify(base));
-    checkRejected(run(generator, [file, file]), /usage: node assemble_turn\.js/);
+  test('rejects an input that is not an object', () => {
+    for (const value of [[], [{}], null, 'x', 3, true]) checkRejected(build(generator, value), /input: expected object/);
   });
-  test('rejects an input file that does not exist', () => checkRejected(run(generator, [path.join(scratch, 'absent.json')]), /cannot read input: ENOENT/));
-  test('rejects an input path that is a directory', () => checkRejected(run(generator, [scratch]), /cannot read input: EISDIR/));
-  test('rejects an input that is not JSON', () => checkRejected(raw('{not json'), /cannot read input: not valid JSON/));
-  test('rejects an empty input file', () => checkRejected(raw(''), /cannot read input: not valid JSON/));
-  test('rejects an input that is JSON but not an object', () => {
-    for (const content of ['[]', '[{}]', 'null', '"x"', '3', 'true']) checkRejected(raw(content), /input: expected object/);
+  const paragraphsOf = (prompt) => prompt.split('\n\n');
+  const contextAt = (paragraphs) => paragraphs.findIndex((paragraph) => paragraph.startsWith('Context to read:'));
+  test('a debug turn, planned or inserted, asks or escalates through its reply', () => {
+    for (const overrides of [{mode:'debug', taskSource:undefined}, {mode:'debug', kind:'recovery-debug', taskSource:undefined}]) {
+      assert.ok(paragraphsOf(args(overrides).task).includes(fragmentText.askRouting));
+    }
+  });
+  test('a recovery turn is told what it does, right before the files it reads', () => {
+    const cases = [[{kind:'recovery-debug', mode:'debug', taskSource:undefined}, fragmentText.recoveryDebug], [{kind:'recovery-reexecute'}, fragmentText.recoveryReexecute]];
+    for (const [overrides, sentence] of cases) {
+      const paragraphs = paragraphsOf(args(overrides).task);
+      assert.equal(paragraphs.indexOf(sentence), contextAt(paragraphs) - 1, `${overrides.kind}: sentence not right before Context to read`);
+      checkRejected(generate({...overrides, inputs:[]}), new RegExp(`inputs: a ${overrides.kind} turn reads the earlier turn's file first`));
+    }
+    for (const overrides of [{}, {mode:'debug', taskSource:undefined}, {kind:'decision-rerun', mode:'review-dev', taskSource:undefined}]) {
+      const prompt = args(overrides).task;
+      assert.ok(!prompt.includes(fragmentText.recoveryDebug) && !prompt.includes(fragmentText.recoveryReexecute));
+    }
+  });
+  test('a turn a human gate held says a person approved the gate\'s work, by path or as carried', () => {
+    const target = path.join(ws, '01-plan $&.md');
+    const held = paragraphsOf(args({approvals:[target, null]}).task);
+    const sentence = fragmentText.gateApproved.replace('<deliverable path>', () => target);
+    assert.ok(sentence.includes(target));
+    assert.equal(held.indexOf(sentence), contextAt(held) - 2);
+    assert.equal(held.indexOf(fragmentText.gateApprovedCarried), contextAt(held) - 1);
+    assert.ok(held.indexOf(fragmentText.approvedTask) < held.indexOf(sentence));
+    const plain = args({}).task;
+    assert.ok(!plain.includes('A person approved'));
+    assert.deepEqual(args({approvals:[]}).task, plain);
+    checkRejected(generate({approvals:['01-plan.md']}), /approvals\[0\]: expected absolute path/);
+    checkRejected(generate({approvals:target}), /approvals: expected an array/);
+  });
+  test('an execute turn records its checks under a Verification heading; other modes are not asked to', () => {
+    for (const mode of ['execute', 'auto-execute']) assert.ok(args({mode}).task.includes('record under a `## Verification`\nheading'));
+    for (const mode of ['review-doc', 'plan']) assert.ok(!args({mode}).task.includes('## Verification'));
   });
   test('an unreadable mode file is a defect, not a refusal', () => {
     const copy = scratchCopy();

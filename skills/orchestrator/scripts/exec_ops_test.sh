@@ -1898,6 +1898,17 @@ test('only an approving answer to that gate releases the held turn', () => {
   assert.equal(action.calls[0].attempt, '03#1');
 });
 
+test('the turn a gate held is told that a person approved the gate\'s accepted deliverable; the target is not', () => {
+  const staged = stage(GATED);
+  runTurn(staged);
+  const target = runTurn(staged).calls[0].args.task;
+  assert.ok(!target.includes('A person approved'), 'the target turn itself says it was approved');
+  const written = /^Write your deliverable to: (.+)$/m.exec(target)[1];
+  record(staged, { kind: 'answer', gate: '02', answer: 'approve', evidence: 'user message: approved the design' });
+  const held = dispatchOne(staged).calls[0].args.task;
+  assert.ok(held.includes(`\n\nA person approved the work in ${written} before this turn was sent.\n\n`), held);
+});
+
 test('a gate whose target is not yet accepted cannot be answered', () => {
   const staged = stage(GATED);
   runTurn(staged);

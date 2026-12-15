@@ -1,13 +1,10 @@
-#!/usr/bin/env node
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
-const { EXIT_REFUSED, Refusal, UsageError } = require("./gate_util");
+const { Refusal, UsageError } = require("./gate_util");
 
-const EXIT_USAGE = 64;
-const EXIT_INTERNAL = 70;
-// Loaded in main() so that a load failure is reported as an internal error.
+// Loaded by buildCall, not at require time.
 let fragments;
 const COMMON_MARK = "Common to every step:";
 
@@ -159,6 +156,11 @@ function prompt(input, handoff) {
   if (part != null) pieces.push(`Part: ${part}`);
   if (sourceTable.common !== undefined) pieces.push(`${COMMON_MARK}\n${sourceTable.common}`);
   if (hasAsk) pieces.push(approvalSentence(input, sourceTable.from));
+  for (const sentence of gateSentences(input.approvals)) pieces.push(sentence);
+  if (kind === "recovery-debug" || kind === "recovery-reexecute") {
+    if (inputs.length === 0) fail(`inputs: a ${kind} turn reads the earlier turn's file first`);
+    pieces.push(kind === "recovery-debug" ? fragments.recoveryDebug : fragments.recoveryReexecute);
+  }
   if (inputs.length) pieces.push(`Context to read: ${inputs.join(", ")}`);
   if (handoff !== null && input.harness === "cc") pieces.push(handoff);
   if (project !== null) {
@@ -189,22 +191,25 @@ function prompt(input, handoff) {
     pieces.push("Any finding that leaves more than one acceptable option open must name exactly one recommended option, with the reason.");
   }
   if (mode === "execute") pieces.push(fragments.equivalentReadings);
-  if (hasAsk) pieces.push(fragments.askRouting);
+  if (hasAsk || base === "debug") pieces.push(fragments.askRouting);
   let reply = kind === "decision-turn" ? fragments.inserted : base === "execute" ? fragments.execute : fragments.other;
   reply = reply.replace("<the `## Decision request` clause above, verbatim>", fragments.decisionRequest)
     .replace("<the placement rules above, verbatim>", fragments.placement);
   pieces.push(reply);
   return pieces.join("\n\n");
 }
-function main() {
-  if (process.argv.length !== 3) fail("usage: node assemble_turn.js <input.json>");
-  let input;
-  try {
-    input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-  } catch (error) {
-    fail(`cannot read input: ${error.code ?? "not valid JSON"}`);
-  }
-  process.stdout.write(JSON.stringify(buildCall(input)) + "\n");
+// One sentence per human gate that held this turn: a person approved the
+// gate's target before the turn could be sent. null stands for a gate carried
+// from the run this plan continues, whose work has no path here.
+function gateSentences(approvals) {
+  if (approvals == null) return [];
+  if (!Array.isArray(approvals)) fail("approvals: expected an array");
+  return approvals.map((entry, index) => {
+    if (entry === null) return fragments.gateApprovedCarried;
+    const sentence = fragments.gateApproved.replaceAll("<deliverable path>", () => absolutePath(entry, `approvals[${index}]`));
+    checkBody(sentence, "approvals", false);
+    return sentence;
+  });
 }
 
 function buildCall(input) {
@@ -234,16 +239,3 @@ function buildCall(input) {
   return result;
 }
 module.exports = { buildCall };
-const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
-if (require.main === module) try { main(); } catch (error) {
-  if (error instanceof UsageError) {
-    process.stderr.write(`assemble_turn: ${oneLine(error.message)}\n`);
-    process.exitCode = EXIT_USAGE;
-  } else if (error instanceof Refusal) {
-    process.stderr.write(`assemble_turn: ${oneLine(error.message)}\n`);
-    process.exitCode = EXIT_REFUSED;
-  } else {
-    process.stderr.write(`assemble_turn: internal error: ${oneLine(error && error.stack ? error.stack : error)}\n`);
-    process.exitCode = EXIT_INTERNAL;
-  }
-}
