@@ -9,6 +9,7 @@
 
 1. First failure → diagnose and output minimal fix proposal/diff; applying edits requires execute.
 2. Iterative debugging needed (multiple hypotheses, large error output, root cause investigation independent of primary task) → isolate in a new session:
+   - If this session is already that isolated session (it was started as a delegated debug task) → diagnose here with the tools it has; do not delegate again and do not hand a prompt to the human.
    - If SubAgent is available → delegate to a dedicated debug SubAgent.
    - Otherwise → output a completed debug prompt (template below) for the human to run in a new session. Pause and wait for the result.
 3. Unresolvable by agent → escalate to the human.
