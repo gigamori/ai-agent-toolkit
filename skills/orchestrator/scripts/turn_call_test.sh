@@ -26,10 +26,11 @@ const slashed = (p) => p.split(path.sep).join('/');
 const cc = { harness: 'cc', agent: 'general-purpose', model: 'sonnet' };
 const pi = { harness: 'pi', agent: 'general-purpose', expectedResolution: 'host-ref-x', timeout: 1800 };
 const SELECTION = {
-  pi: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, grounds: 'profile pro' },
-  cc: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
+  pi: { source: 'skill', effort: 'pro', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, grounds: 'profile pro' },
+  cc: { source: 'skill', effort: 'pro', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
 };
 
+const ENV_ABSENT = { basic: { state: 'absent' }, pro: { state: 'absent' }, ultra: { state: 'absent' } };
 const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
 
 function agentRecords(turns, host) {
@@ -46,11 +47,11 @@ function bound(input, host) {
   const selection = host.harness === 'pi' ? { ...SELECTION.pi, resolutionRef: host.expectedResolution } : { ...SELECTION.cc, model: host.model };
   return {
     ...input,
-    host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800 },
+    host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800, ...(host.harness === 'pi' ? { environment: ENV_ABSENT } : {}) },
     selections: { pro: selection, ...(input.selections ?? {}) },
     route: ROUTE,
     agents: input.agents ?? agentRecords(input.turns, host),
-    turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
+    turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro', effort: 'effort' in turn ? turn.effort : 'pro' })),
   };
 }
 
@@ -122,13 +123,13 @@ test('the agent of a call is the turn\'s own agent, or the plan\'s default agent
 });
 
 test('each turn carries the model of the selection it names and the deadline it names', () => {
-  const deep = { ...SELECTION.pi, model: 'pi-claude-agent-sdk/opus', thinking: { state: 'fixed', value: 'xhigh' }, resolutionRef: 'host-ref-deep', grounds: 'profile ultra' };
+  const deep = { ...SELECTION.pi, effort: 'ultra', model: 'pi-claude-agent-sdk/opus', thinking: { state: 'fixed', value: 'xhigh' }, resolutionRef: 'host-ref-deep', grounds: 'profile ultra' };
   const staged = stage({
     host: pi,
     selections: { deep },
     turns: [
       { key: '01', mode: 'survey', inputs: [] },
-      { key: '02', mode: 'execute', inputs: ['01'], selection: 'deep', deadline: 900 },
+      { key: '02', mode: 'execute', inputs: ['01'], selection: 'deep', effort: 'ultra', deadline: 900 },
       { key: '03', mode: 'review-dev', inputs: ['02'] },
     ],
   });
@@ -139,12 +140,12 @@ test('each turn carries the model of the selection it names and the deadline it 
 });
 
 test('an inserted call keeps the binding, the deadline and the agent of the turn it follows, and a diagnosis runs as the default agent', () => {
-  const deep = { ...SELECTION.cc, model: 'opus', grounds: 'profile ultra' };
+  const deep = { ...SELECTION.cc, effort: 'ultra', model: 'opus', grounds: 'profile ultra' };
   const staged = stage({
     selections: { deep },
     turns: [
       { key: '01', mode: 'survey', inputs: [] },
-      { key: '02', mode: 'execute', inputs: ['01'], agent: 'builder', selection: 'deep', deadline: 900 },
+      { key: '02', mode: 'execute', inputs: ['01'], agent: 'builder', selection: 'deep', effort: 'ultra', deadline: 900 },
       { key: '03', mode: 'review-dev', inputs: ['02'] },
     ],
   });

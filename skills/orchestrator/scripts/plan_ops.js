@@ -10,7 +10,7 @@ const { deliverablePath } = require("./turn_call");
 const { editsTree, loadRun } = require("./exec_state");
 const { workTree } = require("./work_tree");
 const { resolveProject } = require("./taskflow_pj");
-const { agentLine, agentWarnings, bindTurns, checkAgents, inexactSelections, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections, selectionCell } = require("./binding");
+const { agentLine, agentWarnings, bindTurns, checkAgents, checkEnvironment, environmentLine, inexactSelections, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections, selectionCell } = require("./binding");
 
 const LEDGER = "ledger.jsonl";
 const TURN_KEY = /^[0-9]{2,}$/;
@@ -260,6 +260,8 @@ function planTable(id, hash, plan, run, scan) {
   const lines = [`Plan ${id} (hash ${hash})`, "", `| ${header.join(" | ")} |`, `| ${header.map(() => "---").join(" | ")} |`,
     ...rows.map((row) => `| ${row.map(cell).join(" | ")} |`), ""];
   lines.push(`Route: native subagent on ${plan.host.harness === "pi" ? "Pi" : "Claude Code"} (${plan.route.state}); default agent ${plan.host.agent}`);
+  const environment = environmentLine(plan);
+  if (environment !== null) lines.push(environment);
   for (const record of plan.agents) lines.push(agentLine(record));
   for (const warning of agentWarnings(plan)) lines.push(`Warning: ${warning.text}${warning.autoStops ? ": --auto cannot start this plan" : ""}`);
   for (const name of Object.keys(plan.selections)) {
@@ -452,6 +454,7 @@ function opInit(args) {
   const route = normalizeRoute(input.route);
   const records = normalizeAgents(input.agents);
   const turns = bindTurns(defaultDeadline, input.turns.map(normalizeTurn));
+  checkEnvironment(host, selections, turns);
   const agents = checkAgents(host, records, turns);
   const gates = (input.gates ?? []).map(normalizeGate);
   const ledgerFile = path.join(run, LEDGER);

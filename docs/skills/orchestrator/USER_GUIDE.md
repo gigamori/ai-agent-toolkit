@@ -42,6 +42,7 @@ Without `--plan` your numbered list is used as written, except in the cases unde
 - **`node`** on both hosts. On Claude Code, also `bash` (the watchdog and the denial check).
 - **`git`** where the turns work. Without it, the files a turn changed cannot be observed, and the plan table warns.
 - **On Pi**, the skill under the agent directory: `~/.pi/agent/skills/orchestrator/`, or under `$PI_CODING_AGENT_DIR` when that variable is set. The session looks for its scripts there.
+- **On Pi**, model settings for the three efforts are recommended: `pi.childSession.model.<basic|pro|ultra>Provider`, `…Model` and `…Thinking`, nine settings in all. A turn of an effort whose setting is complete runs on it and ignores the skill's profile for that effort. Without them, a turn runs on the profile's model, which Pi takes only while `pi.subagent.explicitModels` is open (closed by default); otherwise the run stops `blocked` before approval and says what to set. The same channel is needed whenever you name a model or a thinking level yourself.
 - **On Claude Code**, the commands below assume `~/.claude/skills/orchestrator/`.
 
 ### Linking the bundled agents
@@ -215,7 +216,7 @@ File count, tool-call count, mode name and deliverable length do not raise effor
 **The model** comes from the first source that decides it (`references/delegation-contract.md`):
 
 1. **Runtime**: your request in the launch message (whole run, per step, per effort), `--model=`, or a step's `(model:)`. The launch message outranks the document. Two conflicting requests from one source are put to you. A request that settles the model leaves the effort empty.
-2. **Environment**: the host's child-model setting, which Pi publishes per effort and Claude Code does not have. A setting that exists but is unusable (invalid, ambiguous, unobservable) stops the run `blocked`; only an absent or unset one falls through.
+2. **Environment**: the host's child-model setting (`pi.childSession.model.*`), which Pi publishes per effort and Claude Code does not have. A configured setting for the turn's effort is used, and the profile is not. A setting that exists but is unusable (invalid, ambiguous, unobservable) stops the run `blocked`; only an absent or unset one falls through. A plan whose selection breaks this order (the profile where the setting is configured, the setting where it is not) is refused.
 3. **Skill**: the effort's cell in `references/execution-profiles.md`, with no fallback to another effort:
 
    | Effort | Claude Code | Pi | Pi thinking |
@@ -230,6 +231,8 @@ File count, tool-call count, mode name and deliverable length do not raise effor
 - `alias`, `prefix`, `series` or `nl-interpret` (plain words): these get a `Warning:` and need your approval.
 
 On Claude Code a call carries `sonnet`, `opus`, `haiku` or `fable`. A name only another host knows is not translated: it stops the run `blocked`. Turns riding the same request share one named **selection**.
+
+**When the winning source cannot run.** Pi takes a model name, or a thinking request, only through the explicit model channel (`pi.subagent.explicitModels`, closed by default); a request by effort alone needs no channel. If the source that won needs the channel and it is closed, the run stops `blocked` before approval and says so. It never moves to another source: your request is not dropped, and the parent's own model is not used instead. For the profile, the message names two ways out in order of precedence: set the effort's `pi.childSession.model.<effort>Provider` and `…Model` (the environment then wins, and the plan is made again), or open the channel.
 
 ### Thinking
 
@@ -306,6 +309,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 | `Route: native subagent on <host> (available); default agent <name>` | Turns use the host's own subagent tool; an unavailable route refuses the plan. |
 | `Agent <name>: <state>, <source>, <tools>[, without …]` | One per agent used: do its tools fit the work? |
 | `Warning: …` on an agent | Unknown tools, another scope, or a differing declared model; only the last ends `--auto cannot start this plan`. |
+| `Environment: basic <state>; pro <state>; ultra <state>` | Pi only: each effort's child-model setting as observed when the plan was made (`configured` with its model and thinking, `absent`, `unset`, …). A configured effort's turns should show an `environment` selection, not `skill`. |
 | `Selection <name>: …; <source> request "<words>"; …` | Where each model came from (`runtime`, `environment`, `skill`), in your words. |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | Is that the model you meant? |
 | `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | Steps written from your document lost a `(model:)`, `(thinking:)`, `(agent:)`, `(pj:)`, `(workflow-step:)` or auto-* mark you wrote (in a continuing plan, on the items its steps come from). Approve only if the steps should run without it. |

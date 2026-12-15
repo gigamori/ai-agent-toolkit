@@ -6,6 +6,9 @@ const THINKING_STATES = ["fixed", "host-inherited", "undisclosed"];
 const CC_MODELS = ["sonnet", "opus", "haiku", "fable"];
 const WRITE_TOOLS = ["write", "edit", "multiedit", "notebookedit", "bash", "powershell"];
 const GENERAL = "general-purpose";
+const EFFORTS = ["basic", "pro", "ultra"];
+const SOURCES = ["runtime", "environment", "skill"];
+const SETTING_STATES = ["configured", "absent", "unset", "invalid", "unobservable", "ambiguous", "unresolved"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value) => typeof value === "string" && value.trim() !== "";
@@ -16,8 +19,25 @@ function onlyFields(object, allowed, label) {
   }
 }
 
+function normalizeEnvironment(harness, environment) {
+  if (harness !== "pi") {
+    if (environment !== undefined && environment !== null) throw new UsageError("Claude Code publishes no environment setting: host.environment is for Pi only");
+    return null;
+  }
+  if (!isObject(environment)) throw new UsageError("host.environment is needed on Pi: the settings of the observe answer, as returned");
+  if (!EFFORTS.every((effort) => isObject(environment[effort]))) throw new UsageError("host.environment needs basic, pro and ultra, each an object with a state");
+  const found = {};
+  for (const effort of EFFORTS) {
+    const entry = environment[effort];
+    if (!SETTING_STATES.includes(entry.state)) throw new UsageError(`host.environment ${effort} state must be configured, absent, unset, invalid, unobservable, ambiguous or unresolved`);
+    if (entry.state === "configured" && !isObject(entry.candidates) && !Array.isArray(entry.candidates)) throw new UsageError(`host.environment ${effort} is configured but gives no candidates`);
+    found[effort] = entry;
+  }
+  return found;
+}
+
 function normalizeHost(host) {
-  return { host: { harness: host.harness, agent: host.agent }, defaultDeadline: host.deadline ?? null };
+  return { host: { harness: host.harness, agent: host.agent, environment: normalizeEnvironment(host.harness, host.environment) }, defaultDeadline: host.deadline ?? null };
 }
 
 function normalizeThinking(thinking, label) {
@@ -31,13 +51,19 @@ function normalizeThinking(thinking, label) {
 function normalizeSelection(name, selection, harness) {
   const label = `selection ${name}`;
   if (!isObject(selection)) throw new UsageError(`${label} must be an object`);
+  if (!SOURCES.includes(selection.source)) throw new UsageError(`${label} source must be runtime, environment or skill`);
+  if (selection.source === "runtime") {
+    if (selection.effort !== undefined && !EFFORTS.includes(selection.effort)) throw new UsageError(`${label} effort must be basic, pro or ultra`);
+  } else if (!EFFORTS.includes(selection.effort)) {
+    throw new UsageError(`${label} needs effort basic, pro or ultra: the effort whose ${selection.source} setting it binds`);
+  }
   const thinking = normalizeThinking(selection.thinking, label);
   if (harness === "cc") {
     if (!CC_MODELS.includes(selection.model)) throw new UsageError(`${label} model must be ${CC_MODELS.join(", ")} on Claude Code`);
     if (thinking.state !== "undisclosed") throw new Refusal(`${label} asks for thinking ${thinking.state}: a Claude Code call publishes no per-call thinking, so the plan cannot be approved`);
   }
   return {
-    source: selection.source, request: selection.request, match: selection.match, granularity: selection.granularity,
+    source: selection.source, effort: selection.effort ?? null, request: selection.request, match: selection.match, granularity: selection.granularity,
     model: selection.model, thinking, resolutionRef: harness === "pi" ? selection.resolutionRef : null, grounds: selection.grounds,
   };
 }
@@ -59,6 +85,41 @@ function bindTurns(defaultDeadline, turns) {
     if (deadline === null) throw new UsageError(`turn ${turn.key} needs a deadline, or host.deadline for every turn`);
     return { ...turn, deadline };
   });
+}
+
+function checkEnvironment(host, selections, turns) {
+  for (const turn of turns) {
+    if (turn.mode === null) continue;
+    const name = turn.selection;
+    const selection = selections[name];
+    if (selection === undefined) throw new UsageError(`turn ${turn.key} names selection ${name}, which the init input does not define`);
+    if (selection.source === "runtime") continue;
+    const { effort } = selection;
+    if (turn.effort !== effort) throw new UsageError(`turn ${turn.key} runs selection ${name}, bound to effort ${effort}, but its effort is ${turn.effort ?? "not set"}`);
+    const here = host.environment === null ? "absent" : host.environment[effort].state;
+    if (selection.source === "environment") {
+      if (here !== "configured") throw new Refusal(`selection ${name} binds the environment setting for ${effort}, whose state is ${here}: only a configured setting is the environment source; bind the skill profile where it is absent or unset`);
+    } else if (here === "configured") {
+      throw new Refusal(`selection ${name} is the skill's profile for ${effort}, but the environment configures ${effort}: the environment wins; resolve {effort} and bind it as source environment`);
+    } else if (here !== "absent" && here !== "unset") {
+      throw new Refusal(`blocked: the environment setting for ${effort} is ${here}: it is never replaced by a lower source; the user fixes the setting`);
+    }
+  }
+}
+
+function candidateText(entry) {
+  const list = Array.isArray(entry.candidates) ? entry.candidates : entry.candidates.candidates;
+  if (!Array.isArray(list) || list.length === 0) return "candidates not readable";
+  return list.map((candidate) => `${nonempty(candidate.provider) ? `${candidate.provider}/` : ""}${candidate.model} thinking ${candidate.thinking}`).join(", ");
+}
+
+function environmentLine(plan) {
+  if (plan.host.environment === null) return null;
+  const parts = EFFORTS.map((effort) => {
+    const entry = plan.host.environment[effort];
+    return entry.state === "configured" ? `${effort} configured (${candidateText(entry)})` : `${effort} ${entry.state}`;
+  });
+  return `Environment: ${parts.join("; ")}`;
 }
 
 function normalizeRoute(route) {
@@ -200,6 +261,6 @@ function inexactSelections(plan) {
 }
 
 module.exports = {
-  agentLine, agentWarnings, bindTurns, callFields, checkAgents, inexactSelections, insertedFields, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections,
+  agentLine, agentWarnings, bindTurns, callFields, checkAgents, checkEnvironment, environmentLine, inexactSelections, insertedFields, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections,
   selectionCell, thinkingText,
 };

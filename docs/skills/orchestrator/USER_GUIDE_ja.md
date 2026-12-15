@@ -42,6 +42,7 @@
 - **`node`**: 両方のホストで要る。Claude Code ではさらに `bash`（watchdog と拒否検査に使う）。
 - **`git`**: ターンが作業する場所に要る。無いと、ターンが変更したファイルを観測できず、plan の表が警告する。
 - **Pi では**、スキルを agent ディレクトリの下に置く: `~/.pi/agent/skills/orchestrator/`、または `$PI_CODING_AGENT_DIR` が設定されていればその下。セッションはスクリプトをそこで探す。
+- **Pi では**、3 つの effort それぞれの model 設定を推奨する: `pi.childSession.model.<basic|pro|ultra>Provider`、`…Model`、`…Thinking`（計 9 つ）。設定がそろった effort のターンはその設定で動き、その effort のスキルの profile は使わない。設定が無いと、ターンは profile の model で動く。Pi がそれを受け取るのは `pi.subagent.explicitModels` が開いている間だけ（既定は閉）で、閉じていれば run は承認の前に `blocked` で止まり、何を設定すればよいかを示す。あなた自身が model や thinking の level を指定するときも、同じ経路が要る。
 - **Claude Code では**、以下のコマンドは `~/.claude/skills/orchestrator/` を前提にしている。
 
 ### 同梱 agent のリンク
@@ -215,7 +216,7 @@ metadata はステップの**最初の行**の、番号の後に置く。各キ�
 **model** は、それを決める最初の出所から取る（`references/delegation-contract.md`）:
 
 1. **実行時（runtime）**: 起動メッセージでの要求（run 全体、ステップごと、effort ごと）、`--model=`、ステップの `(model:)`。起動メッセージは文書より優先する。1 つの出所からの食い違う 2 つの要求は、あなたに尋ねる。model を決めてしまう要求は、effort を空のままにする。
-2. **実行環境（environment）**: ホストの子 model 設定。Pi は effort ごとに公開し、Claude Code にはこの設定が無い。存在するが使えない設定（不正、曖昧、観測できない）は run を `blocked` で止める。次へ落ちるのは、設定が無いか未設定のときだけ。
+2. **実行環境（environment）**: ホストの子 model 設定（`pi.childSession.model.*`）。Pi は effort ごとに公開し、Claude Code にはこの設定が無い。そのターンの effort に設定があれば（configured）それを使い、profile は使わない。存在するが使えない設定（不正、曖昧、観測できない）は run を `blocked` で止める。次へ落ちるのは、設定が無いか未設定のときだけ。この順序に反する selection（設定があるのに profile、設定が無いのに設定を指す）を持つ plan は拒否される。
 3. **スキル（skill）**: `references/execution-profiles.md` のその effort の cell。別の effort へのフォールバックは無い:
 
    | Effort | Claude Code | Pi | Pi thinking |
@@ -230,6 +231,8 @@ metadata はステップの**最初の行**の、番号の後に置く。各キ�
 - `alias`、`prefix`、`series`、`nl-interpret`（普通の言葉）: `Warning:` が付き、あなたの承認が要る
 
 Claude Code では、呼出しが運ぶのは `sonnet`、`opus`、`haiku`、`fable` のいずれか。別のホストだけが知る名前は変換せず、run を `blocked` で止める。同じ要求に乗るターンは、名前の付いた 1 つの **selection** を共有する。
+
+**勝った出所が動かせないとき。** Pi が model 名や thinking の要求を受け取るのは、明示モデルの経路（`pi.subagent.explicitModels`、既定は閉）を通すときだけで、effort だけで頼む要求に経路は要らない。勝った出所が経路を要し、それが閉じていれば、run は承認の前に `blocked` で止まり、そう伝える。別の出所へ移ることはない: あなたの要求を捨てることも、代わりに親自身の model を使うこともしない。profile の場合、メッセージは出所の優先順に 2 つの手を示す: その effort の `pi.childSession.model.<effort>Provider` と `…Model` を設定する（すると環境が勝ち、plan は作り直す）、または経路を開く。
 
 ### thinking
 
@@ -306,6 +309,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 | `Route: native subagent on <host> (available); default agent <name>` | ターンはホスト自身の subagent ツールを使う。経路が使えなければ plan は拒否される。 |
 | `Agent <name>: <state>, <source>, <tools>[, without …]` | 使う agent ごとに 1 行。そのツールは作業に合っているか。 |
 | agent の `Warning: …` | 未知のツール、別の scope、または違う model の宣言。`--auto cannot start this plan` で終わるのは最後のものだけ。 |
+| `Environment: basic <state>; pro <state>; ultra <state>` | Pi のみ: plan を作った時点で観測した、effort ごとの子 model 設定（`configured` は model と thinking つき、`absent`、`unset` など）。設定がある effort のターンは、`skill` ではなく `environment` の selection を示しているはず。 |
 | `Selection <name>: …; <source> request "<words>"; …` | 各 model の出所（`runtime`、`environment`、`skill`）を、あなたの言葉で示す。 |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | それは意図した model か。 |
 | `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | あなたの文書から書かれたステップが、あなたが書いた `(model:)`、`(thinking:)`、`(agent:)`、`(pj:)`、`(workflow-step:)`、auto-* の印を落とした（継続 plan では、そのステップが元にする項目の印）。その印なしで走らせてよいときだけ承認する。 |

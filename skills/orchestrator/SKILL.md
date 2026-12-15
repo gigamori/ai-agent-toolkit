@@ -133,7 +133,7 @@ For each step, read at most one each of `(model: VALUE)`, `(effort: VALUE)`, `(t
 
 ### 4. Model, thinking and agent
 
-Each delegated turn names a `selection`: a named record of the model request it rides, what that request resolved to, and how exactly. Read `references/delegation-contract.md` for where a request comes from and which wins (the launch prompt and `--model`, the step's metadata, the environment, the profile cell of the turn's effort), how a thinking request is read, and which agent a turn runs as. The harness reference says how to observe each fact `init` needs on this host: the route's availability, each resolution, each agent's definition. Turns that ride the same request share one selection. A resolution that is not an `exact` match is shown with a warning and needs the user's approval: under `--auto` such a plan is presented instead of starting, and a non-interactive run stops `needs-human` there.
+Each delegated turn names a `selection`: a named record of the model request it rides, what that request resolved to, and how exactly. Read `references/delegation-contract.md` for where a request comes from and which wins (the launch prompt and `--model`, the step's metadata, the environment, the profile cell of the turn's effort), how a thinking request is read, and which agent a turn runs as. The harness reference says how to observe each fact `init` needs on this host: the route's availability, each resolution, each agent's definition. Turns that ride the same request share one selection; one that rides the environment or the profile names its `effort` and is used only by turns of that effort. The order of the sources (the user's request, then the environment's setting, then the profile) is checked by `init` against the settings the plan records, and a source that wins and that the host cannot realize stops the plan `blocked`, never giving way to a lower one. A resolution that is not an `exact` match is shown with a warning and needs the user's approval: under `--auto` such a plan is presented instead of starting, and a non-interactive run stops `needs-human` there.
 
 ### 5. Groups and human gates
 
@@ -151,12 +151,12 @@ Write `<run dir>/init-input.json` (UTF-8) and run `node <scripts>/delegation_pla
 | `approvalRef` | the name its approval will carry, `ap1` |
 | `source` | where the steps are (below) |
 | `items` | one `{"mode": <mode or null>, "turns": [<keys>]}` per step of the source, in order; an interactive step has `"turns": []`. Never the step text: the code reads it from the source |
-| `turns` | one `{"key", "mode", "inputs", "selection", …}` per turn; optional `role`, `part`, `effort`, `agent`, `agentScope` (Pi), `project` (`references/taskflow-pj.md`), `deadline`. A parent step has `mode: null` and no `selection` or `deadline` |
+| `turns` | one `{"key", "mode", "inputs", "selection", …}` per turn; optional `role`, `part`, `effort`, `agent`, `agentScope` (Pi), `project` (`references/taskflow-pj.md`), `deadline`; `effort` is required where the turn's selection is bound to the environment or the profile. A parent step has `mode: null` and no `selection` or `deadline` |
 | `groups`, `gates` | step 5 |
 | `ws` | the directory the turns work in: `<ws>`, or the worktree the plan names. The code observes the files an editing turn changes there; without it the table warns that it cannot |
 | `auto` | `N` of `--auto[=N]`; absent without `--auto` |
 | `decider` | `human` or `llm`; absent means `human` |
-| `host`, `selections`, `route`, `agents` | the harness reference's observations (step 4) |
+| `host`, `selections`, `route`, `agents` | the harness reference's observations (step 4); on Pi `host` carries the environment's settings |
 | `workflowSpec` | the active spec's absolute path, for a `steps.md` source only |
 | `userEdited` | `true` for a `steps.md` the user edited (step 7) |
 | `continues` | the run a continuing plan continues (`references/continuing.md`) |

@@ -13,7 +13,7 @@ Read this when Start resolved the harness to Claude Code. It says where the help
 **`selections`.** A Claude Code call carries a model reference name and nothing for thinking.
 - `model`: `sonnet`, `opus`, `haiku` or `fable` — the profile's `CC` cell for the turn's effort, or what a runtime request resolves to among those names. A name only another host resolves is not translated; a request this host cannot resolve is `blocked` before approval.
 - `granularity`: `harness-ref`; `thinking`: `{"state": "undisclosed"}`; no `resolutionRef`.
-- `source`: `runtime` or `skill`. Claude Code publishes no environment child-agent model setting, so that source is `absent` and falls through.
+- `source`: `runtime` or `skill`. Claude Code publishes no environment child-agent model setting, so that source is `absent` and falls through: `host` carries no `environment`, and `init` refuses a selection bound to it. A `skill` selection names its `effort` (the profile row's), and the turns that use it carry the same effort.
 - `request`: a runtime request's wording, verbatim, or `profile <effort>`; `match`: `exact` for a profile cell or a request that names the model exactly; `grounds`: the profile row, or where the request was made.
 - A runtime thinking request, including a model request that ends in `:<level>`, is `blocked` before approval: Claude Code's `Agent` call publishes no per-call thinking. Do not drop the request. Ignore the `Pi thinking` cells.
 

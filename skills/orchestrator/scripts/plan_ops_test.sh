@@ -48,7 +48,8 @@ function cli(scripts, args) {
   return { status: done.status, out: done.stdout, err: done.stderr };
 }
 
-const PI_SELECTION = { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, resolutionRef: 'host-ref-x', grounds: 'profile pro' };
+const ENV_ABSENT = { basic: { state: 'absent' }, pro: { state: 'absent' }, ultra: { state: 'absent' } };
+const PI_SELECTION = { source: 'skill', effort: 'pro', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, resolutionRef: 'host-ref-x', grounds: 'profile pro' };
 
 const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
 
@@ -64,13 +65,15 @@ function agentRecords(turns, host) {
 
 function bound(input) {
   const needsDefault = input.selections === undefined && input.turns.some((turn) => turn.mode !== null && turn.selection === undefined);
+  const given = input.host === undefined ? undefined : (input.host.harness !== 'pi' || 'environment' in input.host ? input.host : { ...input.host, environment: ENV_ABSENT });
   return {
-    host: { harness: 'pi', agent: 'general-purpose', deadline: 1800 },
+    host: { harness: 'pi', agent: 'general-purpose', deadline: 1800, environment: ENV_ABSENT },
     ...(needsDefault ? { selections: { pro: PI_SELECTION } } : {}),
     route: ROUTE,
     agents: agentRecords(input.turns, input.host ?? { harness: 'pi', agent: 'general-purpose' }),
     ...input,
-    turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
+    ...(given === undefined ? {} : { host: given }),
+    turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro', effort: 'effort' in turn ? turn.effort : 'pro' })),
   };
 }
 
@@ -839,7 +842,7 @@ test('added work in a mode the run it continues never planned waits for the user
 });
 
 const CC_HOST = { harness: 'cc', agent: 'orchestrator-turn', deadline: 1800 };
-const CC_SELECTION = { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' };
+const CC_SELECTION = { source: 'skill', effort: 'pro', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' };
 
 const badBindings = [
   ['no deadline on the turn or the host', (i) => { i.host = { harness: 'pi', agent: 'general-purpose' }; }, 64, /turn 01 needs a deadline, or host\.deadline for every turn/],
@@ -931,5 +934,104 @@ test('a diagnosis runs as the default agent, so the default agent needs its reco
   assert.match(result.err, /has no record for agent reviewer, which the plan uses/);
   staged.input.agents = [BUILDER, { ...BUILDER, name: 'reviewer', file: 'agents/reviewer.md' }];
   assert.equal(init(staged).status, 0);
+});
+
+const CONFIGURED = { state: 'configured', candidates: { candidates: [{ provider: 'pi-claude-agent-sdk', model: 'sonnet', thinking: 'high' }] } };
+const ENV_SELECTION = { ...PI_SELECTION, source: 'environment', request: 'environment pro', grounds: 'settings.pro.state is configured' };
+const RUNTIME_SELECTION = { ...PI_SELECTION, source: 'runtime', request: 'run everything with sonnet', effort: undefined };
+const environmentOf = (over) => ({ ...ENV_ABSENT, ...over });
+
+const orderCases = [
+  ['the skill profile while the effort is absent', { pro: { state: 'absent' } }, PI_SELECTION, 0, null],
+  ['the skill profile while the effort is unset', { pro: { state: 'unset' } }, PI_SELECTION, 0, null],
+  ['the skill profile while the environment configures the effort', { pro: CONFIGURED }, PI_SELECTION, 1, /selection pro is the skill's profile for pro, but the environment configures pro: the environment wins/],
+  ['the skill profile while the setting is invalid', { pro: { state: 'invalid' } }, PI_SELECTION, 1, /the environment setting for pro is invalid: it is never replaced by a lower source/],
+  ['the skill profile while the setting is unobservable', { pro: { state: 'unobservable' } }, PI_SELECTION, 1, /the environment setting for pro is unobservable/],
+  ['an environment selection while the effort is configured', { pro: CONFIGURED }, ENV_SELECTION, 0, null],
+  ['an environment selection while the effort is unset', { pro: { state: 'unset' } }, ENV_SELECTION, 1, /selection pro binds the environment setting for pro, whose state is unset/],
+  ['an environment selection while the effort is absent', {}, ENV_SELECTION, 1, /selection pro binds the environment setting for pro, whose state is absent/],
+  ['a runtime selection while the environment configures the effort', { pro: CONFIGURED }, RUNTIME_SELECTION, 0, null],
+  ['a runtime selection while the setting is invalid', { pro: { state: 'invalid' } }, RUNTIME_SELECTION, 0, null],
+];
+for (const [label, over, selection, status, pattern] of orderCases) {
+  test(`model order on Pi: ${label}`, () => {
+    const staged = stage();
+    staged.input.host = { harness: 'pi', agent: 'general-purpose', deadline: 1800, environment: environmentOf(over) };
+    staged.input.selections = { pro: selection };
+    const result = init(staged);
+    assert.equal(result.status, status, `${result.out}${result.err}`);
+    if (status === 0) return;
+    assert.match(result.err, pattern, label);
+    assert.equal(fs.existsSync(ledgerOf(staged)), false, 'a refused plan must leave no history');
+  });
+}
+
+test('the order is read per effort: another effort configured does not displace the profile', () => {
+  const staged = stage();
+  staged.input.host = { harness: 'pi', agent: 'general-purpose', deadline: 1800, environment: environmentOf({ ultra: CONFIGURED, basic: { state: 'invalid' } }) };
+  assert.equal(init(staged).status, 0);
+});
+
+const badEffort = [
+  ['a selection source outside runtime, environment and skill', (i) => { i.selections = { pro: { ...PI_SELECTION, source: 'profile' } }; }, /selection pro source must be runtime, environment or skill/],
+  ['a skill selection with no effort', (i) => { i.selections = { pro: { ...PI_SELECTION, effort: undefined } }; }, /selection pro needs effort basic, pro or ultra/],
+  ['an environment selection with an effort outside the vocabulary', (i) => { i.selections = { pro: { ...ENV_SELECTION, effort: 'high' } }; i.host.environment = environmentOf({ pro: CONFIGURED }); }, /selection pro needs effort basic, pro or ultra/],
+  ['a runtime selection with an effort outside the vocabulary', (i) => { i.selections = { pro: { ...RUNTIME_SELECTION, effort: 'high' } }; }, /selection pro effort must be basic, pro or ultra/],
+  ['a turn whose effort differs from its selection', (i) => { i.turns[1].effort = 'ultra'; }, /turn 02 runs selection pro, bound to effort pro, but its effort is ultra/],
+  ['a turn with no effort on a skill selection', (i) => { i.turns[1].effort = null; }, /turn 02 runs selection pro, bound to effort pro, but its effort is not set/],
+  ['a Pi host with no environment', (i) => { i.host = { harness: 'pi', agent: 'general-purpose', deadline: 1800, environment: undefined }; }, /host\.environment is needed on Pi: the settings of the observe answer/],
+  ['an environment that omits an effort', (i) => { i.host.environment = { basic: { state: 'absent' }, pro: { state: 'absent' } }; }, /host\.environment needs basic, pro and ultra/],
+  ['an environment state outside the vocabulary', (i) => { i.host.environment = environmentOf({ pro: { state: 'maybe' } }); }, /host\.environment pro state must be configured, absent, unset, invalid, unobservable, ambiguous or unresolved/],
+  ['an environment with a configured effort that gives no candidate', (i) => { i.host.environment = environmentOf({ pro: { state: 'configured' } }); i.selections = { pro: ENV_SELECTION }; }, /host\.environment pro is configured but gives no candidates/],
+  ['Claude Code with an environment', (i) => { i.host = { ...CC_HOST, environment: ENV_ABSENT }; i.selections = { pro: CC_SELECTION }; }, /Claude Code publishes no environment setting/],
+];
+for (const [label, mutate, pattern] of badEffort) {
+  test(`init refuses ${label} as a malformed input and writes no ledger`, () => {
+    const staged = stage();
+    staged.input.host = { harness: 'pi', agent: 'general-purpose', deadline: 1800, environment: ENV_ABSENT };
+    staged.input.selections = { pro: PI_SELECTION };
+    mutate(staged.input);
+    const result = init(staged);
+    assert.equal(result.status, 64, `${result.out}${result.err}`);
+    assert.match(result.err, pattern, label);
+    assert.equal(fs.existsSync(ledgerOf(staged)), false);
+  });
+}
+
+test('Claude Code reads every effort as absent: the skill profile runs and an environment selection is refused', () => {
+  const ok = stage();
+  ok.input.host = CC_HOST;
+  ok.input.selections = { pro: CC_SELECTION };
+  assert.equal(init(ok).status, 0);
+  const bad = stage();
+  bad.input.host = CC_HOST;
+  bad.input.selections = { pro: { ...CC_SELECTION, source: 'environment', request: 'environment pro' } };
+  refused(init(bad), /selection pro binds the environment setting for pro, whose state is absent/, 'a Claude Code environment selection');
+});
+
+test('the environment is fixed in the plan and the table shows each effort, with the candidate of a configured one', () => {
+  const staged = stage();
+  const environment = environmentOf({ pro: CONFIGURED, ultra: { state: 'unset' } });
+  staged.input.host = { harness: 'pi', agent: 'general-purpose', deadline: 1800, environment };
+  staged.input.selections = { pro: ENV_SELECTION };
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  const plan = state.readRecords(ledgerOf(staged))[0].record;
+  assert.deepEqual(plan.plan.host.environment, environment);
+  assert.equal(plan.hash, state.planHash(plan.plan));
+  const changed = JSON.parse(JSON.stringify(plan.plan));
+  changed.host.environment.pro = { state: 'absent' };
+  assert.notEqual(state.planHash(changed), plan.hash, 'the environment must enter the plan hash');
+  assert.match(result.out, /^Environment: basic absent; pro configured \(pi-claude-agent-sdk\/sonnet thinking high\); ultra unset$/m);
+});
+
+test('a Claude Code table shows no environment line', () => {
+  const staged = stage();
+  staged.input.host = CC_HOST;
+  staged.input.selections = { pro: CC_SELECTION };
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  assert.doesNotMatch(result.out, /^Environment:/m);
+  assert.equal(state.readRecords(ledgerOf(staged))[0].record.plan.host.environment, null);
 });
 NODE

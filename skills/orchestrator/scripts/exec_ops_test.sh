@@ -28,10 +28,11 @@ const slashed = (p) => p.split(path.sep).join('/');
 const cc = { harness: 'cc', agent: 'general-purpose', model: 'sonnet' };
 const pi = { harness: 'pi', agent: 'general-purpose', expectedResolution: 'host-ref-x', timeout: 1800 };
 const SELECTION = {
-  pi: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, grounds: 'profile pro' },
-  cc: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
+  pi: { source: 'skill', effort: 'pro', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, grounds: 'profile pro' },
+  cc: { source: 'skill', effort: 'pro', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
 };
 
+const ENV_ABSENT = { basic: { state: 'absent' }, pro: { state: 'absent' }, ultra: { state: 'absent' } };
 const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
 
 function agentRecords(turns, host) {
@@ -48,11 +49,11 @@ function bound(input, host, extra = {}) {
   const selection = host.harness === 'pi' ? { ...SELECTION.pi, resolutionRef: host.expectedResolution } : { ...SELECTION.cc, model: host.model };
   return {
     ...input,
-    host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800 },
+    host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800, ...(host.harness === 'pi' ? { environment: ENV_ABSENT } : {}) },
     selections: { pro: selection, ...extra },
     route: ROUTE,
     agents: input.agents ?? agentRecords(input.turns, host),
-    turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
+    turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro', effort: 'effort' in turn ? turn.effort : 'pro' })),
   };
 }
 
@@ -1679,8 +1680,8 @@ test('a stalled attempt in a parallel group is observed while its sibling still 
 });
 
 test('a restart of an inserted turn takes the binding of the turn it belongs to', () => {
-  const deep = { ...SELECTION.cc, model: 'opus', grounds: 'profile ultra' };
-  const turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'], selection: 'deep', deadline: 900 }, { key: '03', mode: 'review-dev', inputs: ['02'] }];
+  const deep = { ...SELECTION.cc, effort: 'ultra', model: 'opus', grounds: 'profile ultra' };
+  const turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'], selection: 'deep', effort: 'ultra', deadline: 900 }, { key: '03', mode: 'review-dev', inputs: ['02'] }];
   const staged = stage({ host: cc, turns, selections: { deep } });
   runTurn(staged, cc);
   const failed = dispatchOne(staged, cc);
@@ -1775,12 +1776,12 @@ test('an attempt that already hit its time bound started, so no launch refusal i
 });
 
 const DEEP = {
-  pi: { ...SELECTION.pi, model: 'pi-claude-agent-sdk/opus', thinking: { state: 'fixed', value: 'xhigh' }, resolutionRef: 'host-ref-deep', grounds: 'profile ultra' },
-  cc: { ...SELECTION.cc, model: 'opus', grounds: 'profile ultra' },
+  pi: { ...SELECTION.pi, effort: 'ultra', model: 'pi-claude-agent-sdk/opus', thinking: { state: 'fixed', value: 'xhigh' }, resolutionRef: 'host-ref-deep', grounds: 'profile ultra' },
+  cc: { ...SELECTION.cc, effort: 'ultra', model: 'opus', grounds: 'profile ultra' },
 };
 const DEEP_TURNS = (extra = {}) => [
   { key: '01', mode: 'survey', inputs: [] },
-  { key: '02', mode: 'execute', inputs: ['01'], selection: 'deep', deadline: 900, ...extra },
+  { key: '02', mode: 'execute', inputs: ['01'], selection: 'deep', effort: 'ultra', deadline: 900, ...extra },
   { key: '03', mode: 'review-dev', inputs: ['02'] },
 ];
 
