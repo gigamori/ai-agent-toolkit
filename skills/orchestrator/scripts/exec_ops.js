@@ -5,7 +5,7 @@ const path = require("path");
 
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { appendRecord, canonical, claim, holdsToken } = require("./run_state");
-const { IN_MEMORY, JUDGE_VERDICTS, OBSERVATIONS, PARENT_STATUSES, REFUSAL_REASONS, SCAN_VERDICTS, STOP_VERDICTS, TIME_BOUND_CAUSES, awaitingJudgement, changedFilesOf, checkRecordReply, describe, editsTree, lastReplyOf, treeFile, awaitingScan, carriedGate, decide, gateId, decisionFile, decisionRequestOf, deliverableProblem, loadRun, materialOf, outputsOf, parseReply, remainingOf, renderRemaining, reportProblem, stemOf, stopCause, viewOf } = require("./exec_state");
+const { JUDGE_VERDICTS, OBSERVATIONS, PARENT_STATUSES, SCAN_VERDICTS, STOP_VERDICTS, TIME_BOUND_CAUSES, awaitingJudgement, changedFilesOf, checkRecordReply, describe, editsTree, lastReplyOf, treeFile, awaitingScan, carriedGate, decide, gateId, decisionFile, decisionRequestOf, deliverableProblem, loadRun, materialOf, outputsOf, parseReply, remainingOf, renderRemaining, stemOf, stopCause, viewOf } = require("./exec_state");
 const { deliverablePath, deriveCall, deriveInsertedCall } = require("./turn_call");
 const { changedSince, snapshotTree } = require("./work_tree");
 const { costLines, costOf } = require("./run_cost");
@@ -214,30 +214,15 @@ function checkShape(input) {
   if (!isObject(input)) throw new UsageError("the record input must be a JSON object");
   const allowed = RECORD_FIELDS[input.kind];
   if (allowed === undefined) throw new UsageError(`kind must be one of ${Object.keys(RECORD_FIELDS).join(", ")}`);
-  for (const name of Object.keys(input)) {
-    if (!allowed.includes(name)) throw new UsageError(`${input.kind} has an unknown field "${name}"`);
-  }
   const text = (name) => { if (!nonempty(input[name])) throw new UsageError(`${input.kind} needs a non-empty ${name}`); };
   if (input.kind !== "answer" && input.kind !== "interrupt") text("attempt");
-  if (input.kind === "interrupt") text("evidence");
   if (input.kind === "sent") text("call_id");
   if (input.kind === "cancel") text("token");
   if (input.kind === "response" && typeof input.reply !== "string") throw new UsageError("response needs the reply text");
   if (input.kind === "observation") {
     text("what");
     if (!OBSERVATIONS.includes(input.what)) throw new UsageError(`observation what must be one of ${OBSERVATIONS.join(", ")}`);
-    const takes = { "deny-scan": ["verdict"], "child-session": ["path"], "time-bound": ["cause"], "stop-observed": ["verdict"], "restart-judge": ["verdict", "seconds"], "launch-refused": ["reason", "detail"], "steer-accepted": [] }[input.what];
-    for (const name of ["verdict", "path", "cause", "seconds", "reason", "detail"]) {
-      if (input[name] !== undefined && !takes.includes(name)) throw new UsageError(`${input.what} takes no ${name}`);
-    }
     if (input.what === "deny-scan" && !SCAN_VERDICTS.includes(input.verdict)) throw new UsageError(`a deny-scan observation needs a verdict of ${SCAN_VERDICTS.join(", ")}`);
-    if (input.what === "child-session" && !(input.path === IN_MEMORY || (nonempty(input.path) && path.isAbsolute(input.path)))) {
-      throw new UsageError(`a child-session observation needs path: the absolute path of the child's session file, or ${IN_MEMORY} for a session held in memory`);
-    }
-    if (input.what === "launch-refused") {
-      if (!REFUSAL_REASONS.includes(input.reason)) throw new UsageError(`a launch-refused observation needs a reason of ${REFUSAL_REASONS.join(", ")}`);
-      if (!nonempty(input.detail)) throw new UsageError("a launch-refused observation needs a non-empty detail: the host's reason in its own words");
-    }
     if (input.what === "time-bound" && !TIME_BOUND_CAUSES.includes(input.cause)) throw new UsageError(`a time-bound observation needs a cause of ${TIME_BOUND_CAUSES.join(" or ")}`);
     if (input.what === "stop-observed" && !STOP_VERDICTS.includes(input.verdict)) throw new UsageError(`a stop-observed observation needs a verdict of ${STOP_VERDICTS.join(" or ")}`);
     if (input.what === "restart-judge") {
@@ -254,7 +239,6 @@ function checkShape(input) {
   }
   if (input.kind === "decision") {
     text("answer");
-    if (input.option !== "listed" && input.option !== "unlisted") throw new UsageError("option must be listed or unlisted");
     if (typeof input.changes_plan !== "boolean") throw new UsageError("changes_plan must be true or false");
   }
   if (input.kind === "judgement") {
@@ -307,7 +291,6 @@ function recordRestartFact(st, view, attempt, input, append) {
   const stem = stemOf(st.run, view);
   const stopped = (view.phase === "sent" && view.timeBound !== null) || (view.phase === "responded" && view.effective === "aborted");
   if (input.what === "time-bound") {
-    if (view.phase === "responded") throw new Refusal(`attempt ${id} already replied: its reply classifies the turn, a time bound no longer applies`);
     if (view.phase !== "sent") throw new Refusal(`attempt ${id} is ${view.phase}: a time bound is recorded for a sent attempt`);
     append({ record: "observation", attempt: id, what: "time-bound", cause: input.cause });
     return "";
@@ -361,10 +344,7 @@ function opRecord(args) {
   const now = Date.now();
   const append = (row) => appendRecord(st.ledgerFile, { ...row, at: now });
   if (input.kind === "interrupt") {
-    if (!st.started) throw new Refusal(`plan ${st.planId} has not been started: there is nothing to interrupt`);
     if (st.interrupted !== null) return reply("interrupt", null, "duplicate ", st);
-    if (st.replanned !== null) throw new Refusal(`the run was re-planned already: its remaining work belongs to the next plan`);
-    if (decide(st).action === "done") throw new Refusal("the run has ended: no remaining step is left to change");
     append({ record: "interrupt", evidence: input.evidence });
     return reply("interrupt", null, "", st);
   }
@@ -459,9 +439,7 @@ function opRecord(args) {
     observeTreeAfter(st, input.attempt);
     const reported = parseReply(input.reply);
     if (reported !== null) {
-      const incomplete = reportProblem(st.run, view.turn, reported.status, view.n);
-      if (incomplete !== null) append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: incomplete, by: "code" });
-      else if (reported.status === "ok") {
+      if (reported.status === "ok") {
         const problem = deliverableProblem(st.run, view.turn, view.n);
         if (problem !== null && view.turn.role === "closing") append({ record: "judgement", attempt: input.attempt, accept: false, by: "code", reason: problem });
         else if (problem !== null) append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: problem, by: "code" });
@@ -485,17 +463,10 @@ function opRecord(args) {
         append({ record: "conflict", attempt: input.attempt, what: "deny-scan", verdict: input.verdict });
         return reply("observation", input.attempt, "conflict ", st);
       }
-    } else if (attempt.sent === undefined) {
-      throw new Refusal(`attempt ${input.attempt} was never recorded as sent: ${input.what} needs a sent attempt`);
     }
     if (input.what === "child-session") {
-      if (view.harness !== "pi") throw new Refusal(`attempt ${input.attempt} ran on Claude Code, where the code finds its transcript by the attempt description: record no child-session for it`);
       const earlier = attempt.observations.find((row) => row.what === "child-session");
-      if (earlier !== undefined) {
-        if (earlier.path === input.path) return reply("observation", input.attempt, "duplicate ", st);
-        append({ record: "conflict", attempt: input.attempt, what: "child-session", path: input.path });
-        return reply("observation", input.attempt, "conflict ", st);
-      }
+      if (earlier !== undefined && earlier.path === input.path) return reply("observation", input.attempt, "duplicate ", st);
     }
     const row = { record: "observation", attempt: input.attempt, what: input.what };
     if (input.what === "deny-scan") row.verdict = input.verdict;
@@ -506,9 +477,6 @@ function opRecord(args) {
   }
   if (input.kind === "decision") {
     if (st.plan.decider === "llm") throw new Refusal(`the run was launched with --decider=llm: a decision turn answers the Decision request of attempt ${input.attempt}, not the parent`);
-    if (view.phase !== "responded" || view.reported === null || view.reported.status !== "needs-decision" || view.effective === "needs-human") {
-      throw new Refusal(`attempt ${input.attempt} did not ask a decision`);
-    }
     if (view.decision !== null) {
       const given = view.decision;
       if (given.by === "human" && given.answer === input.answer && given.option === input.option && given.changes_plan === input.changes_plan) return reply("decision", input.attempt, "duplicate ", st);

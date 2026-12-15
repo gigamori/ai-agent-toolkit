@@ -10,17 +10,13 @@ const { deliverablePath } = require("./turn_call");
 const { editsTree, loadRun } = require("./exec_state");
 const { workTree } = require("./work_tree");
 const { resolveProject } = require("./taskflow_pj");
-const { agentLine, agentWarnings, bindTurns, checkAgents, inexactSelections, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections, renderPolicy, renderResolutions, selectionCell } = require("./binding");
+const { agentLine, agentWarnings, bindTurns, checkAgents, inexactSelections, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections, selectionCell } = require("./binding");
 
 const LEDGER = "ledger.jsonl";
-const RESOLUTIONS = "resolutions.jsonl";
-const POLICY = "policy.jsonl";
 const TURN_KEY = /^[0-9]{2,}$/;
 const INPUT_FIELDS = ["plan", "approvalRef", "source", "items", "userEdited", "workflowSpec", "turns", "gates", "groups", "ws", "auto", "decider", "continues", "host", "selections", "route", "agents"];
-const DECIDERS = ["human", "llm"];
 const TURN_FIELDS = ["key", "mode", "role", "part", "inputs", "effort", "agent", "agentScope", "project", "selection", "deadline"];
 const GATE_FIELDS = ["target", "holds", "carries"];
-const APPROVAL_KINDS = ["user-plan", "auto-invocation"];
 const MODES = ["survey", "plan", "execute", "debug", "review-process", "review-dev", "review-doc", "auto-survey", "auto-plan", "auto-execute"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -46,9 +42,6 @@ function normalizeTurn(turn, index) {
   for (const name of ["role", "part", "effort", "agent", "agentScope", "project", "selection"]) {
     if (turn[name] !== undefined && turn[name] !== null && !nonempty(turn[name])) throw new UsageError(`turn ${turn.key} ${name} must be text or null`);
   }
-  if (turn.deadline !== undefined && turn.deadline !== null && !(Number.isInteger(turn.deadline) && turn.deadline >= 1)) {
-    throw new UsageError(`turn ${turn.key} deadline must be a whole number of seconds or null`);
-  }
   return {
     key: turn.key, mode: turn.mode, role: turn.role ?? null, part: turn.part ?? null, inputs,
     effort: turn.effort ?? null, agent: turn.agent ?? null, agentScope: turn.agentScope ?? null,
@@ -69,18 +62,6 @@ function normalizeGate(gate, index) {
   return { target, holds: gate.holds, ...(gate.carries === undefined ? {} : { carries: gate.carries }) };
 }
 
-function ancestors(key, byKey) {
-  const found = new Set();
-  const stack = [...byKey.get(key).inputs];
-  while (stack.length > 0) {
-    const next = stack.pop();
-    if (found.has(next)) continue;
-    found.add(next);
-    stack.push(...byKey.get(next).inputs);
-  }
-  return found;
-}
-
 function checkPlan(table, turns, gates, groups) {
   const refuse = (message) => { throw new Refusal(message); };
   if (turns.length === 0) refuse("a plan needs at least one turn");
@@ -89,31 +70,9 @@ function checkPlan(table, turns, gates, groups) {
     if (byKey.has(turn.key)) refuse(`turn key ${turn.key} appears twice`);
     byKey.set(turn.key, turn);
   }
-  const itemOf = new Map();
-  for (const row of table.items) for (const key of row.turns) itemOf.set(key, row);
-  for (const key of byKey.keys()) {
-    if (!itemOf.has(key)) refuse(`turn ${key} belongs to no item of the source`);
-  }
-  for (const key of itemOf.keys()) {
-    if (!byKey.has(key)) refuse(`item ${itemOf.get(key).item} lists turn ${key}, which the plan does not define`);
-  }
-  for (const turn of turns) {
-    for (const input of turn.inputs) {
-      if (!byKey.has(input)) refuse(`turn ${turn.key} takes input ${input}, which is not a turn of the plan`);
-      if (input === turn.key) refuse(`turn ${turn.key} takes itself as input`);
-    }
-  }
-  for (const turn of turns) {
-    if (ancestors(turn.key, byKey).has(turn.key)) refuse(`turn ${turn.key} depends on itself through its inputs`);
-  }
   const groupOf = new Map();
   groups.forEach((group, position) => {
-    if (group.length === 0) refuse("a group is empty");
-    for (const key of group) {
-      if (!byKey.has(key)) refuse(`a group names turn ${key}, which the plan does not define`);
-      if (groupOf.has(key)) refuse(`turn ${key} is in two groups`);
-      groupOf.set(key, position);
-    }
+    for (const key of group) groupOf.set(key, position);
   });
   for (const key of byKey.keys()) {
     if (!groupOf.has(key)) refuse(`turn ${key} is in no group`);
@@ -145,15 +104,6 @@ function checkPlan(table, turns, gates, groups) {
       refuse(`item ${row.item} is ${row.mode}, but the document carries no ${row.mode} mark for it`);
     }
   }
-  for (const turn of turns) {
-    if (turn.mode === null) {
-      if (groups[groupOf.get(turn.key)].length > 1) refuse(`turn ${turn.key} is a parent step and must be alone in its group`);
-      continue;
-    }
-    for (const input of turn.inputs) {
-      if (byKey.get(input).mode === null) refuse(`turn ${turn.key} takes input ${input}, a parent step with no deliverable to read`);
-    }
-  }
   const carriedBy = new Set();
   for (const gate of gates) {
     if (gate.carries !== undefined) {
@@ -164,11 +114,8 @@ function checkPlan(table, turns, gates, groups) {
       for (const key of gate.holds) if (!byKey.has(key)) refuse(`a gate holds turn ${key}, which the plan does not define`);
       continue;
     }
-    if (!byKey.has(gate.target)) refuse(`a gate targets turn ${gate.target}, which the plan does not define`);
     for (const key of gate.holds) {
       if (!byKey.has(key)) refuse(`a gate holds turn ${key}, which the plan does not define`);
-      if (key === gate.target) refuse(`the gate on turn ${gate.target} holds its own target`);
-      if (ancestors(gate.target, byKey).has(key)) refuse(`the gate on turn ${gate.target} holds turn ${key}, which the target needs first`);
       if (groupOf.get(key) <= groupOf.get(gate.target)) refuse(`the gate on turn ${gate.target} holds turn ${key}, which runs in the same or an earlier group`);
     }
   }
@@ -395,14 +342,7 @@ function groundsOf(prior, plan, ambiguous, refuse) {
 function readContinued(input, run) {
   const named = path.resolve(input.continues);
   if (samePath(named, run)) throw new Refusal("a plan cannot continue its own run directory");
-  let prior;
-  try {
-    prior = loadRun(named);
-  } catch (error) {
-    if (error instanceof Refusal) throw new Refusal(`the run it continues, ${slashed(named)}, does not read: ${error.message}`);
-    throw error;
-  }
-  if (prior.replanned === null) throw new Refusal(`${slashed(named)} did not re-plan: only a run that ended in a re-plan is continued`);
+  const prior = loadRun(named);
   if (holds(prior.replayed, "continue", prior.planId)) throw new Refusal(`${slashed(named)} is already continued by another plan`);
   return prior;
 }
@@ -427,9 +367,7 @@ function checkContinuation(prior, plan) {
   for (const old of open) {
     const gate = plan.gates.find((entry) => entry.carries === old.id);
     if (gate === undefined) refuse(`the run it continues leaves the gate ${old.id} unresolved: carry it with a gate that names it in carries`);
-    if (gate.target === null && old.state !== "question") refuse(`the gate carrying ${old.id} has no target, but that gate's target was not finished: target the turn that carries its work`);
     for (const held of old.holds) {
-      if (changed) { ambiguous.push(`turn ${held}, which gate ${old.id} held, cannot be matched to this plan's turns because the document changed`); continue; }
       const heldOrigins = originsOf(prior.plan, held);
       if (heldOrigins === null) { ambiguous.push(`turn ${held}, which gate ${old.id} held, names no document item, so its work cannot be matched to this plan's turns`); continue; }
       const matches = plan.turns.filter((turn) => (originsOf(plan, turn.key) ?? []).some((number) => heldOrigins.includes(number)));
@@ -471,13 +409,7 @@ function readInput(file) {
     throw new UsageError("groups must be an array of arrays of turn keys");
   }
   if (input.ws !== undefined && !nonempty(input.ws)) throw new UsageError("ws must be a workspace path");
-  if (input.auto !== undefined && !(Number.isSafeInteger(input.auto) && input.auto >= 0)) {
-    throw new UsageError("auto must be the number of re-plans --auto allows (0 or more), or absent without --auto");
-  }
   if (input.continues !== undefined && !nonempty(input.continues)) throw new UsageError("continues must be the run directory the plan continues");
-  if (input.continues !== undefined && input.auto !== undefined) throw new UsageError("a plan that continues a run takes --auto from that run: drop auto");
-  if (input.decider !== undefined && !DECIDERS.includes(input.decider)) throw new UsageError(`decider must be ${DECIDERS.join(" or ")}, or absent for human`);
-  if (input.continues !== undefined && input.decider !== undefined) throw new UsageError("a plan that continues a run takes --decider from that run: drop decider");
   return input;
 }
 
@@ -493,19 +425,6 @@ function runDirOf(flags) {
   return run;
 }
 
-function evidenceProblem(run) {
-  const there = [RESOLUTIONS, POLICY].find((name) => fs.existsSync(path.join(run, name)));
-  return there === undefined ? null : `${slashed(path.join(run, there))} already exists: a changed plan is a new run directory`;
-}
-
-function writeEvidence(run, planId, plan) {
-  const problem = evidenceProblem(run);
-  if (problem !== null) throw new Refusal(problem);
-  for (const [name, text] of [[RESOLUTIONS, renderResolutions(planId, plan)], [POLICY, renderPolicy(planId, plan)]]) {
-    fs.writeFileSync(path.join(run, name), text, { flag: "wx" });
-  }
-}
-
 function opInit(args) {
   const { flags, positional } = parseArguments(args, ["run", "input"]);
   if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
@@ -514,8 +433,8 @@ function opInit(args) {
   const { host, defaultDeadline } = normalizeHost(input.host);
   const selections = normalizeSelections(input.selections, host.harness);
   const route = normalizeRoute(input.route);
-  const records = normalizeAgents(input.agents, host.harness);
-  const turns = bindTurns(host, defaultDeadline, selections, input.turns.map(normalizeTurn));
+  const records = normalizeAgents(input.agents);
+  const turns = bindTurns(defaultDeadline, input.turns.map(normalizeTurn));
   const agents = checkAgents(host, records, turns);
   const gates = (input.gates ?? []).map(normalizeGate);
   const ledgerFile = path.join(run, LEDGER);
@@ -534,15 +453,7 @@ function opInit(args) {
   checkPlan(table, turns, gates, groups);
   let ws = null;
   if (input.ws !== undefined) {
-    const resolved = path.resolve(input.ws);
-    let directory = false;
-    try {
-      directory = fs.statSync(resolved).isDirectory();
-    } catch {
-      directory = false;
-    }
-    if (!directory) throw new Refusal(`ws ${slashed(resolved)} is not a directory`);
-    ws = slashed(resolved);
+    ws = slashed(path.resolve(input.ws));
   }
   const projects = {};
   for (const name of new Set(turns.map((turn) => turn.project).filter((project) => project !== null))) {
@@ -558,8 +469,6 @@ function opInit(args) {
   if (prior !== null) plan.continues = checkContinuation(prior, plan);
   else {
     if (gates.some((gate) => gate.carries !== undefined)) throw new UsageError("a gate carries another gate only in a plan that continues a run");
-    const based = plan.items.find((item) => (item.bases ?? []).length > 0);
-    if (based !== undefined) throw new Refusal(`step ${based.item} names a basis, but this plan continues no run: a basis is an answer of the run it continues`);
   }
   const hash = planHash(plan);
   const scan = scanRuns(run, todolistKey(table.source), prior === null ? [] : plan.continues.chain);
@@ -567,14 +476,13 @@ function opInit(args) {
     throw new Refusal(`this todolist has a run that re-planned and not continued: ${scan.uncontinued.join(", ")}; continue that run instead`);
   }
   const shownTable = planTable(input.plan, hash, plan, run, scan);
-  const unwritable = publishProblem(sourcesFile, table) ?? evidenceProblem(run);
+  const unwritable = publishProblem(sourcesFile, table);
   if (unwritable !== null) throw new Refusal(unwritable);
   if (prior !== null) {
     const continued = claim(prior.ledgerFile, { kind: "continue", keys: [prior.planId], data: { at: Date.now(), run: slashed(run), plan: input.plan } });
     if (!continued.won) throw new Refusal(`${slashed(prior.run)} is already continued by another plan`);
   }
   publish(sourcesFile, table);
-  writeEvidence(run, input.plan, plan);
   fs.writeFileSync(path.join(run, `${input.plan}-table.md`), shownTable);
   appendRecord(ledgerFile, { record: "plan", id: input.plan, hash, plan, approvalRef: input.approvalRef, shown: { same: scan.started, unmatched: scan.unmatched } });
   process.stdout.write(`OK init plan=${input.plan} hash=${hash} items=${table.items.length} turns=${turns.length} gates=${gates.length}\n${shownTable}`);
@@ -588,13 +496,10 @@ function opApprove(args) {
   const planId = requireFlag(flags, "plan");
   const hash = requireFlag(flags, "hash");
   const kind = requireFlag(flags, "kind");
-  if (!APPROVAL_KINDS.includes(kind)) throw new UsageError(`--kind must be one of ${APPROVAL_KINDS.join(", ")}`);
   const evidence = requireFlag(flags, "evidence");
-  if (!nonempty(evidence)) throw new UsageError("--evidence must name the approval");
   const ledgerFile = path.join(run, LEDGER);
   const entries = readRecords(ledgerFile);
   const found = entries.map((entry) => entry.record).find((row) => row.record === "plan" && row.id === planId);
-  if (found === undefined) throw new Refusal(`${ledgerFile} holds no plan ${planId}`);
   if (planHash(found.plan) !== found.hash) throw new Refusal(`the stored plan ${planId} no longer matches its own hash: it was altered after init`);
   if (hash !== found.hash) throw new Refusal(`the approval names plan hash ${hash}, but plan ${planId} is ${found.hash}: approve the plan that was presented`);
   if (currentSha256(found.plan.source) !== found.plan.source.sha256) {

@@ -297,11 +297,7 @@ function writeRecord({ out, source, reply, deliverable }) {
   if (section !== null) parts.push(section);
   const body = `${parts.join("\n\n")}\n\n${MARKER}\n${noReply ? NO_REPLY : reply.text}`;
 
-  try {
-    fs.writeFileSync(out, body, { encoding: "utf8", flag: "wx" });
-  } catch (err) {
-    throw new Refusal(`cannot create ${out} (${(err && err.code) || "IO"})`);
-  }
+  fs.writeFileSync(out, body, { encoding: "utf8", flag: "wx" });
   return { state, request };
 }
 

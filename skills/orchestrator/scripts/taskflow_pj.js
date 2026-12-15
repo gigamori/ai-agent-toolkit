@@ -44,7 +44,6 @@ const fs = require("fs");
 const path = require("path");
 
 const NAME_RE = /^[\p{L}\p{N}_-]+$/u;
-const RESERVED = "none";
 const SID_RE = /^[0-9a-f]{12}$/;
 const STATES = ["0_todo", "1_in_progress", "2_done"];
 const ACTIVE_STATE = "1_in_progress";
@@ -245,7 +244,7 @@ function nextSteps(root, ws, sid, name) {
 }
 
 function checkName(root, name) {
-  if (name === RESERVED || !NAME_RE.test(name)) return { failure: `taskflow_pj: invalid-name ${name}` };
+  if (!NAME_RE.test(name)) return { failure: `taskflow_pj: invalid-name ${name}` };
   if (root === "") return { failure: `taskflow_pj: no-root ${name}` };
   const dir = path.join(root, "_projects", name);
   const index = path.join(dir, "index.md");
@@ -260,13 +259,8 @@ function parseArgs(argv) {
   const names = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--ws") {
-      if (ws !== null) return { error: "--ws given twice" };
-      if (i + 1 >= argv.length) return { error: "--ws needs a value" };
       ws = argv[++i];
-      if (ws === "") return { error: "--ws needs a non-empty value" };
     } else if (argv[i] === "--next-steps") {
-      if (next !== null) return { error: "--next-steps given twice" };
-      if (i + 2 >= argv.length) return { error: "--next-steps needs <sid> <name>" };
       next = { sid: argv[i + 1], name: argv[i + 2] };
       i += 2;
     } else {
@@ -275,11 +269,9 @@ function parseArgs(argv) {
   }
   if (ws === null) return { error: "--ws is required" };
   if (next !== null) {
-    if (names.length > 0) return { error: "--next-steps takes exactly <sid> <name> and no other name" };
     if (!SID_RE.test(next.sid)) return { error: "<sid> must be 12 lowercase hex digits" };
     return { ws, next };
   }
-  if (names.length === 0) return { error: "at least one name is required" };
   return { ws, names };
 }
 

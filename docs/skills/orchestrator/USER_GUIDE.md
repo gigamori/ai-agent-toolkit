@@ -415,7 +415,7 @@ A question needed before any work starts is asked before planning instead.
 
 ### Decision requests
 
-A turn returns `needs-decision` at a real fork. Its deliverable then has a `## Decision request` with Question, Options (two or more, with trade-offs), Impact on remaining steps (`none` or a revised sequence) and Work state (`complete`: the deliverable stands; `stopped`). A request missing a field counts as `needs-human`.
+A turn returns `needs-decision` at a real fork. Its deliverable then has a `## Decision request` with Question, Options (two or more, with trade-offs), Impact on remaining steps (`none` or a revised sequence) and Work state (`complete`: the deliverable stands; `stopped`).
 
 **With `--decider=human`**, the session shows you the request and its deliverable's path. It quotes the request and never follows a `mode:` or `role:` token in it. Choose an option or state your own; a reply that does not clearly choose gets the options again.
 
@@ -472,7 +472,7 @@ An `execute` turn that reports `failed`, or whose work was not accepted, gets a 
 1. **`recovery-debug`** (mode `debug`, default agent). It reads the failed deliverable and any rejection reason, diagnoses, and proposes a fix and a check. It never applies the fix.
 2. **`recovery-reexecute`** (the original mode and agent). It applies only that fix, runs the named checks, and is judged like the original.
 
-Inserted turns take the key plus a letter (`03a-debug.md`, `03b-execute.md`). After two cycles per planned turn, the run stops `blocked` (`recovery-cap`). A `failed` reply needs a `## Failure report` (Error, Reproduction, Error output, Target file(s), Context); without one it counts as `needs-human`.
+Inserted turns take the key plus a letter (`03a-debug.md`, `03b-execute.md`). After two cycles per planned turn, the run stops `blocked` (`recovery-cap`). A `failed` reply carries a `## Failure report` (Error, Reproduction, Error output, Target file(s), Context), which the diagnosis reads.
 
 ### What stops instead
 
@@ -638,7 +638,6 @@ Each plan gets `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/`. `<ws>` is where the session
 | `request.md`, `input-todolist.md` | Your launch message (with `--plan` answers); a todolist written in it. |
 | `steps.md`, `split-reasons.md`, `step-design-<n>.json`, `step-design-<n>-reply.md` | The step-design child's output, launches and replies. |
 | `r0-table.md` | The plan table. |
-| `resolutions.jsonl`, `policy.jsonl` | Model resolutions, route and agent records: copies of what the session recorded from the host. |
 | `r0-task-sources.json` | The steps as the code read them. It is checked against the plan before each call, and a change stops the run. |
 | `<key>-<mode>.md` | A deliverable, with no `auto-` prefix (`03-execute.md`). Later attempts are `-attempt<n>.md`; inserted turns are `03a-debug.md`, `03b-execute.md`. |
 | `<key>-reason.md`, `<key>-decision-<n>.md`, `<key>-remaining.md`, `remaining.md` | A rejection reason; a decision with its answer; a decision turn's remaining steps; the work left after a re-plan. |

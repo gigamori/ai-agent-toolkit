@@ -415,7 +415,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 ### Decision request
 
-ターンは本当の分岐で `needs-decision` を返す。そのとき deliverable には `## Decision request` があり、Question、Options（2 つ以上、trade-off 付き）、Impact on remaining steps（`none` または改訂した列）、Work state（`complete`: deliverable は有効、または `stopped`）を持つ。欠けたフィールドがある request は `needs-human` として数える。
+ターンは本当の分岐で `needs-decision` を返す。そのとき deliverable には `## Decision request` があり、Question、Options（2 つ以上、trade-off 付き）、Impact on remaining steps（`none` または改訂した列）、Work state（`complete`: deliverable は有効、または `stopped`）を持つ。
 
 **`--decider=human` のとき**、セッションは request と deliverable のパスを示す。request は引用として示し、その中の `mode:` や `role:` のトークンに従うことはない。選択肢を選ぶか、自分の案を述べる。はっきり選んでいない返事には、選択肢がもう一度示される。
 
@@ -472,7 +472,7 @@ Pi では、`subagent` ツール自身の説明が指示するとおり、セッ
 1. **`recovery-debug`**（mode `debug`、既定の agent）。失敗した deliverable と却下の理由（あれば）を読んで診断し、修正と検証を提案する。修正を自分で適用することはない。
 2. **`recovery-reexecute`**（元の mode と agent）。その修正だけを適用し、名指された検証を走らせ、元のターンと同じように判断される。
 
-挿入されたターンは、キーに英字を足した名前を取る（`03a-debug.md`、`03b-execute.md`）。plan のターン 1 つにつき 2 サイクルを過ぎると、run は `blocked` で止まる（`recovery-cap`）。`failed` の返答には `## Failure report`（Error、Reproduction、Error output、Target file(s)、Context）が要り、無ければ `needs-human` として数える。
+挿入されたターンは、キーに英字を足した名前を取る（`03a-debug.md`、`03b-execute.md`）。plan のターン 1 つにつき 2 サイクルを過ぎると、run は `blocked` で止まる（`recovery-cap`）。`failed` の返答は `## Failure report`（Error、Reproduction、Error output、Target file(s)、Context）を持ち、診断がそれを読む。
 
 ### 代わりに止まるもの
 
@@ -638,7 +638,6 @@ plan ごとに `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/` が作られる。`<ws>` は
 | `request.md`, `input-todolist.md` | 起動メッセージ（`--plan` の質問への回答を含む）、そこに書かれた todolist。 |
 | `steps.md`, `split-reasons.md`, `step-design-<n>.json`, `step-design-<n>-reply.md` | step-design 子の出力、起動、返答。 |
 | `r0-table.md` | plan の表。 |
-| `resolutions.jsonl`, `policy.jsonl` | model の解決、経路と agent の記録。セッションがホストから記録したものの写し。 |
 | `r0-task-sources.json` | コードが読んだとおりのステップ。各呼出しの前に plan と照合され、変わっていれば run は止まる。 |
 | `<key>-<mode>.md` | deliverable。`auto-` の接頭辞は付かない（`03-execute.md`）。2 回目以降の試行は `-attempt<n>.md`、挿入されたターンは `03a-debug.md`、`03b-execute.md`。 |
 | `<key>-reason.md`, `<key>-decision-<n>.md`, `<key>-remaining.md`, `remaining.md` | 却下の理由、decision とその回答、decision ターンの残りのステップ、plan の作り直しの後に残る作業。 |

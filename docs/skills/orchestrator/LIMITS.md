@@ -28,7 +28,7 @@ The code takes these as named inputs and checks their form, never their truth.
 
 | Not seen | Observed by |
 |---|---|
-| Whether the route, resolution, agent and launch-refusal observations the parent records are the host's own. `resolutions.jsonl` and `policy.jsonl` are copies of the plan, not evidence | host tests: the host's records against the plan |
+| Whether the route, resolution, agent and launch-refusal observations the parent records are the host's own | host tests: the host's records against the plan |
 | A model or thinking the child reports that differs from the approved binding: the code has no input for it | host tests: the host's evidence of each call |
 | An agent's declared model is compared as text with the turn's resolved model, so on Pi an alias or a profile name gives a warning that is not real, and such a plan never starts under `--auto` | host tests with an agent that declares an alias |
 | An agent definition that changes after planning; the keys that widen a child's environment (`permissionMode`, `hooks`, `mcpServers`), which the Claude Code listing does not show; how that listing shows a custom agent's `disallowedTools` | host tests after a host upgrade or a definition change |

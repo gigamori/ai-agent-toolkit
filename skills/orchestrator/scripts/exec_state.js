@@ -14,16 +14,12 @@ const RESERVE_MS = 120 * 1000;
 const RECOVERY_CAP = 2;
 const DECISION_CAP = 2;
 const ADJUDICATION = /^adjudication: work-state=(complete|stopped); option=(listed|unlisted); plan=(unchanged|changed)$/;
-const DECISION_TURN_STATUSES = ["ok", "blocked", "needs-human"];
 const VERIFICATION_HEADING = "## Verification";
-const FAILURE_HEADING = "## Failure report";
 const DECISION_HEADING = "## Decision request";
-const KNOWN_STATUSES = ["ok", "failed", "blocked", "needs-human", "needs-decision"];
 const NON_EXECUTE_STATUSES = ["ok", "blocked", "needs-human", "needs-decision"];
 const PARENT_STATUSES = ["ok", "blocked", "needs-human"];
 const SCAN_VERDICTS = ["CLEAN", "DENIED", "NO-TRANSCRIPT"];
 const OBSERVATIONS = ["deny-scan", "steer-accepted", "child-session", "time-bound", "stop-observed", "restart-judge", "launch-refused"];
-const REFUSAL_REASONS = ["permission", "unavailable", "rejected", "stale"];
 const TIME_BOUND_CAUSES = ["deadline", "stall"];
 const STOP_VERDICTS = ["CONFIRMED", "UNCONFIRMED"];
 const JUDGE_VERDICTS = ["ALLOW", "REFUSED"];
@@ -35,12 +31,6 @@ const SECTION_LIMIT = 4000;
 const HEADING_LIMIT = 60;
 const COMMAND_LIMIT = 30;
 const COMMAND_CHARS = 200;
-const LABEL = (word) => new RegExp(`^[\\s>*_-]*${word}`, "mi");
-const FAILURE_FIELDS = [
-  ["Error", /^[\s>*_-]*Error(?!\s+output)\b/mi], ["Reproduction", LABEL("Reproduction\\b")],
-  ["Error output", LABEL("Error output\\b")], ["Target file(s)", LABEL("Target file")], ["Context", LABEL("Context\\b")],
-];
-const DECISION_FIELDS = [["Question", LABEL("Question\\b")], ["Options", LABEL("Options\\b")], ["Impact on remaining steps", LABEL("Impact on remaining steps")]];
 const WORK_STATE = /^[\s>*_-]*Work state\W+(complete|stopped)\b/mi;
 
 const slashed = (p) => p.split(path.sep).join("/");
@@ -195,8 +185,7 @@ function effectiveOf(attempt, turn, reported) {
   if (scan !== undefined && scan.verdict === "DENIED") return attempt.observations.some((row) => row.what === "time-bound") ? "needs-human" : "blocked";
   if (attempt.observations.some((row) => row.what === "record-reply" && row.verdict === "mismatch")) return "needs-human";
   let status;
-  if (reported === null || !KNOWN_STATUSES.includes(reported.status)) status = "aborted";
-  else if (turn.kind === "decision-turn" && !DECISION_TURN_STATUSES.includes(reported.status)) status = "needs-human";
+  if (reported === null) status = "aborted";
   else if (turn.mode === null) status = PARENT_STATUSES.includes(reported.status) ? reported.status : "needs-human";
   else if (baseOf(turn.mode) !== "execute" && !NON_EXECUTE_STATUSES.includes(reported.status)) status = "needs-human";
   else status = reported.status;
@@ -589,18 +578,6 @@ function sectionOf(text, heading) {
   return collected.join("\n").trim().slice(0, SECTION_LIMIT);
 }
 
-function reportProblem(run, turn, status, n = 1) {
-  if (status !== "failed" && status !== "needs-decision") return null;
-  const text = readDeliverable(run, turn, n);
-  if (text === null) return "the deliverable file does not exist";
-  const failed = status === "failed";
-  const section = sectionOf(text, failed ? FAILURE_HEADING : DECISION_HEADING);
-  if (section === null || section === "") return `no ${failed ? FAILURE_HEADING : DECISION_HEADING} section`;
-  const missing = (failed ? FAILURE_FIELDS : DECISION_FIELDS).filter(([, pattern]) => !pattern.test(section)).map(([name]) => name);
-  if (!failed && !WORK_STATE.test(section)) missing.push("Work state");
-  return missing.length === 0 ? null : `the ${failed ? "Failure report" : "Decision request"} lacks: ${missing.join(", ")}`;
-}
-
 function decisionRequestOf(run, view) {
   const text = readDeliverable(run, view.turn, view.n);
   const section = text === null ? null : sectionOf(text, DECISION_HEADING);
@@ -713,7 +690,7 @@ function materialOf(st, view) {
 
 module.exports = {
   RESERVE_MS, SCAN_VERDICTS, OBSERVATIONS, VERIFICATION_HEADING,
-  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, remainingOf, renderRemaining,
-  decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, REFUSAL_REASONS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
+  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, decisionRequestOf, remainingOf, renderRemaining,
+  decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
   describe, checkRecordReply, lastReplyOf, IN_MEMORY,
 };

@@ -47,9 +47,10 @@
 //
 // copy-edited copies a steps.md the user edited into a new run directory.
 //
-// Exit 0 done. Exit 1 refused: the message says `not taken, launch again`,
-// `not taken, stop needs-human` or `not taken, stop blocked` for a reply or a
-// launch again, or why nothing was written. Exit 64 usage. Exit 70 internal.
+// Exit 0 done. Exit 1 refused: the message says `not taken, launch again` or
+// `not taken, stop blocked` for a reply, `not taken, stop needs-human` for a
+// launch past the second, or why nothing was written. Exit 64 usage. Exit 70
+// internal.
 //
 // Node's standard library only.
 
@@ -111,7 +112,6 @@ function parse(args, valued, booleans, repeated = []) {
 
 function absoluteFlag(flags, name) {
   const value = flags[name];
-  if (value === undefined) throw new UsageError(`--${name} is required`);
   if (!path.isAbsolute(value)) throw new UsageError(`--${name} must be an absolute path: ${value}`);
   return util.absolutePath(value);
 }
@@ -328,9 +328,6 @@ function blockOf(text) {
   if (marks.length === 0) return { reason: "the reply ends with no steps block and no document-list block" };
   if (marks.length !== 2) return { reason: `the reply holds ${marks.length} block marker lines where one block has two` };
   const [begin, end] = marks;
-  if (begin.side !== "begin" || end.side !== "end" || begin.kind !== end.kind) {
-    return { reason: "the reply's block markers do not open and close one block" };
-  }
   const body = lines.slice(begin.index + 1, end.index);
   while (body.length > 0 && body[0].trim() === "") body.shift();
   while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
@@ -373,10 +370,8 @@ function opReply(args) {
   if (fs.existsSync(replyFile)) throw new Refusal(`the reply of launch ${attempt} was already read into ${replyFile}`);
   let source;
   if (launch.harness === "pi") {
-    if (flags["cc-root"] !== undefined) throw new UsageError("--cc-root goes with a Claude Code launch");
     source = existingFile(flags, "pi-session");
   } else {
-    if (flags["pi-session"] !== undefined) throw new UsageError("--pi-session goes with a Pi launch");
     const root = flags["cc-root"] === undefined ? undefined : absoluteFlag(flags, "cc-root");
     const found = delegationTranscripts(launch.call.description, root);
     if (found.transcripts.length === 0) throw new Refusal(found.reason);
@@ -404,7 +399,7 @@ function opReply(args) {
   } catch (error) {
     throw new Refusal(`cannot create ${replyFile} (${(error && error.code) || "IO"})`);
   }
-  const again = attempt < MAX_ATTEMPTS ? "not taken, launch again" : "not taken, stop needs-human";
+  const again = "not taken, launch again";
   const refuse = (reason) => {
     throw new Refusal(`${again}: ${reason}`);
   };
@@ -416,7 +411,6 @@ function opReply(args) {
     if (launch.situation === "draft") refuse("a drafted follow-up needs the steps block, not the document list");
     if (launch.situation === "continue") refuse("a continuing plan needs the steps block, not the document list");
     if (launch.items === 0) refuse("the document has no numbered list to take as written, so the steps block is needed");
-    if (launch.items <= 1 && block.body !== "") refuse("a list of one numbered line has no boundary to give a reason for");
   }
   const written = writtenOf(block, launch.items);
   const previous = earlierResults(run, attempt);
@@ -452,15 +446,9 @@ function opReply(args) {
 function opCopyEdited(args) {
   const flags = parse(args, ["from", "run"], []);
   const from = existingFile(flags, "from");
-  if (path.basename(from).toLowerCase() !== STEPS_FILE) throw new UsageError(`--from must name a ${STEPS_FILE}`);
   const run = runDirOf(flags);
-  if (util.samePath(path.dirname(from), run)) throw new UsageError("--run must be a new run directory, not the one --from is in");
   const target = path.join(run, STEPS_FILE);
-  try {
-    fs.writeFileSync(target, fs.readFileSync(from), { flag: "wx" });
-  } catch (error) {
-    throw new Refusal(`cannot create ${target} (${(error && error.code) || "IO"})`);
-  }
+  fs.writeFileSync(target, fs.readFileSync(from), { flag: "wx" });
   process.stdout.write(`OK step-design copied=${slash(target)}\n`);
   return 0;
 }

@@ -68,16 +68,14 @@ bash skills/orchestrator/scripts/step_design_test.sh
 ```
 
 `execution_profiles_test.sh` is the profile gate for
-`references/execution-profiles.md`. It validates the profile's **shape**, not
-its content — bound models are freely editable — via one-edge mutation
-controls on the title line, blank-line positions, the exact header and
-divider, exactly three effort rows in order `basic`/`pro`/`ultra`, exactly
-five columns, each CC/Pi model cell being a single bare token, each `Pi thinking`
-cell being one supported level or `-` (including controls for an empty cell and
-unknown level), the absence of an unsupported field, and the no-fallback rule being present and terminal. A
-CC/Pi cell swap and a wrong-but-well-formed model name in a cell are both
-unpinnable once cell values are freely bound; that class is abandoned, not
-replaced, and is covered by review only.
+`references/execution-profiles.md`. It checks the profile file as it stands for
+its **shape**, not its content — bound models are freely editable: the title
+line, blank-line positions, the exact header and divider, exactly three effort
+rows in order `basic`/`pro`/`ultra`, exactly five columns, each CC/Pi model cell
+being a single bare token, each `Pi thinking` cell being one supported level or
+`-`, the absence of an unsupported field, and the no-fallback rule being present
+and terminal. A CC/Pi cell swap and a wrong-but-well-formed model name in a cell
+are not caught; review covers them.
 
 Every run prints the number of files scanned, what it excluded and why, the remaining
 allowlist count, and what its patterns cannot see.

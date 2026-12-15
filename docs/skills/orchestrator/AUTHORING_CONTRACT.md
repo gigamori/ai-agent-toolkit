@@ -29,7 +29,7 @@ Add to this contract only an obligation or an invariant.
 6. A refusal is never routed around, through another shape, a CLI or another agent. What keeps a child from delegating again: Pi calls carry `nested: false`, and every agent a Claude Code run uses holds no `Agent` tool; `LIMITS.md` lists the paths these do not close.
 7. The caps are the code's: two recovery cycles and two decision turns per planned turn, one more attempt of a turn after a restart or after a launch the host rejected, and no turn dispatched again after it was accepted.
 8. A run's records and deliverables are never deleted or moved: a helper replaces only its own earlier output that is unchanged since it wrote it, and the parent rewrites only its own `record` input file. A run that stopped or re-planned is never extended with turns.
-9. A helper's exit code says who can act: 64, the input the caller wrote is wrong, and the same call can be made again once it is corrected; 1, a refusal after reading run state, approved text or the user's document, which the caller never gets past by altering approved input; 70, a defect. `gate_util.js` (`runCli`) holds this mapping for every node helper but `taskflow_pj.js`, which keeps 0, 1 and 2.
+9. A helper's exit code says who can act: 64, the input the caller wrote is wrong, and the same call can be made again once it is corrected; 1, a refusal after reading run state, approved text or the user's document, which the caller never gets past by altering approved input; 70, a defect, or an input of a shape no check covers: a check exists only where a test exercises the path it stops, so a malformed input may end in 70 rather than 64. `gate_util.js` (`runCli`) holds this mapping for every node helper but `taskflow_pj.js`, which keeps 0, 1 and 2.
 
 ## Obligations
 
@@ -56,7 +56,7 @@ Run a suite that failed again on its own to read why. The suites build their own
 | `scripts/delegation_plan.js`, `scripts/gate_util.js` | `SKILL.md` (the operations and their exit codes), every reference that reads an exit | — |
 | `scripts/plan_ops.js`, `binding.js`, `task_sources.js`, `turn_call.js` | `SKILL.md` (Making the plan), `references/delegation-contract.md`, both host references (what `init` needs from the host); the `Common to every step:` label, defined in `task_sources.js` and in `assemble_turn.js` | — |
 | `scripts/exec_ops.js`, `exec_state.js`, `run_state.js`, `run_cost.js`, `work_tree.js`, `audit_ops.js` | `SKILL.md` (Running the plan), `harness-cc.md` (Delegation, Waiting and results, The denial check, Stop and restart), `harness-pi.md` (Delegation), `references/continuing.md` | — |
-| `scripts/assemble_turn.js`, `scripts/prompt_fragments.json` | `modes/`, `SKILL.md` | `bash skills/orchestrator/scripts/assemble_turn_test.sh --negative-control` |
+| `scripts/assemble_turn.js`, `scripts/prompt_fragments.json` | `modes/`, `SKILL.md` | — |
 | `scripts/step_design.js`, the `stepDesign*` fragments, `subagents/orchestrator-step-design.md` | `references/step-design.md`, both host references (the step-design child) | after a change to the definition or a host upgrade, the step-design probe on both hosts (`LIMITS.md`) |
 | `scripts/child_record.js`, `scripts/cc_transcripts.js` | both host references | — |
 | `scripts/parent_step.js` | `SKILL.md` (Session invariant; Judging a turn, whose changed files `work_tree.js` takes from it) | — |

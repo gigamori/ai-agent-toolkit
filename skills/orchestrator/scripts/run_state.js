@@ -28,9 +28,6 @@ function isObject(value) {
 }
 
 function appendRecord(file, record) {
-  if (!isObject(record) || typeof record.record !== "string" || record.record === "") {
-    throw new Refusal("a ledger record is an object with a non-empty record name");
-  }
   fs.appendFileSync(file, `${JSON.stringify(record)}\n`);
 }
 

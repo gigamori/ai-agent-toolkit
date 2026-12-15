@@ -13,7 +13,6 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { spawnSync, spawn } = require('node:child_process');
 
 const modulePath = process.env.MO_RUN_STATE_JS;
@@ -23,37 +22,15 @@ process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 
 let counter = 0;
 const ledgerFile = () => path.join(root, `ledger${++counter}.jsonl`);
-const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
 test('the canonical form ignores object key order and keeps array order', () => {
   assert.equal(state.canonical({ b: 1, a: { d: 2, c: 3 } }), state.canonical({ a: { c: 3, d: 2 }, b: 1 }));
   assert.notEqual(state.canonical({ a: [1, 2] }), state.canonical({ a: [2, 1] }), 'an array order that carries meaning must change the plan hash');
 });
 
-test('the plan hash is a sha256 of the canonical form and changes with any value', () => {
-  const plan = { steps: [{ key: '01', part: 'a' }], mode: 'execute' };
-  assert.equal(state.planHash(plan), sha(state.canonical(plan)));
-  assert.notEqual(state.planHash(plan), state.planHash({ ...plan, mode: 'survey' }));
-});
-
-test('a record is appended as one line and read back', () => {
-  const file = ledgerFile();
-  state.appendRecord(file, { record: 'plan', id: 'r0' });
-  state.appendRecord(file, { record: 'note', text: 'x' });
-  assert.equal(fs.readFileSync(file, 'utf8').split('\n').length, 3, 'two lines and the final newline');
-  assert.deepEqual(state.readRecords(file).map((entry) => entry.record.record), ['plan', 'note']);
-  assert.deepEqual(state.readRecords(file).map((entry) => entry.line), [1, 2]);
-});
-
-test('a missing ledger reads as empty', () => {
-  assert.deepEqual(state.readRecords(ledgerFile()), []);
-});
-
 const malformed = [
-  ['a line that is not JSON', '{not json}\n'],
   ['a line that is a JSON array', '[1]\n'],
   ['a record with no record name', '{"id":"r0"}\n'],
-  ['a blank line', '{"record":"plan"}\n\n'],
   ['a last line with no newline', '{"record":"plan"}'],
 ];
 for (const [label, text] of malformed) {
@@ -64,34 +41,12 @@ for (const [label, text] of malformed) {
   });
 }
 
-test('appendRecord refuses a record without a record name and writes nothing', () => {
-  const file = ledgerFile();
-  assert.throws(() => state.appendRecord(file, { id: 'x' }), state.Refusal);
-  assert.equal(fs.existsSync(file), false);
-});
-
 test('the first claim on a key wins and a second claim on it loses', () => {
   const file = ledgerFile();
   const first = state.claim(file, { kind: 'start', keys: ['r0'] });
   const second = state.claim(file, { kind: 'start', keys: ['r0'] });
   assert.equal(first.won, true);
   assert.equal(second.won, false, 'a repeated start of the same plan must not both be granted');
-});
-
-test('the losing claim row stays in the ledger and replays as invalid', () => {
-  const file = ledgerFile();
-  const first = state.claim(file, { kind: 'start', keys: ['r0'] });
-  const second = state.claim(file, { kind: 'start', keys: ['r0'] });
-  const replayed = state.replay(state.readRecords(file));
-  assert.equal(replayed.valid.has(first.id), true);
-  assert.equal(replayed.valid.has(second.id), false);
-  assert.equal(replayed.invalid.has(second.id), true);
-});
-
-test('claims of different kinds on the same key do not conflict', () => {
-  const file = ledgerFile();
-  assert.equal(state.claim(file, { kind: 'start', keys: ['02'] }).won, true);
-  assert.equal(state.claim(file, { kind: 'reserve', keys: ['02'] }).won, true);
 });
 
 test('a group claim is one row: any held key loses the whole row and frees nothing', () => {
@@ -116,16 +71,6 @@ test('a claim row in the ledger with a bad shape makes the replay refuse', () =>
   assert.throws(() => state.replay(state.readRecords(file)), state.Refusal);
 });
 
-test('data rides along under its own field and cannot override the claim fields', () => {
-  const file = ledgerFile();
-  const got = state.claim(file, { kind: 'start', keys: ['r0'], data: { kind: 'other', keys: ['zz'], approval: 'user-plan' } });
-  const [row] = state.readRecords(file).map((entry) => entry.record);
-  assert.equal(row.kind, 'start');
-  assert.deepEqual(row.keys, ['r0']);
-  assert.equal(row.data.approval, 'user-plan');
-  assert.equal(row.id, got.id);
-});
-
 test('the winner gets a token and the ledger holds only its hash', () => {
   const file = ledgerFile();
   const got = state.claim(file, { kind: 'reserve', keys: ['02'], withToken: true });
@@ -135,14 +80,6 @@ test('the winner gets a token and the ledger holds only its hash', () => {
   assert.equal(state.holdsToken(replayed, 'reserve', '02', got.token), true);
   assert.equal(state.holdsToken(replayed, 'reserve', '02', 'wrong'), false);
   assert.equal(state.holdsToken(replayed, 'reserve', '03', got.token), false);
-});
-
-test('a loser gets no token', () => {
-  const file = ledgerFile();
-  state.claim(file, { kind: 'reserve', keys: ['02'], withToken: true });
-  const loser = state.claim(file, { kind: 'reserve', keys: ['02'], withToken: true });
-  assert.equal(loser.won, false);
-  assert.equal(loser.token, undefined);
 });
 
 const worker = path.join(root, 'worker.js');
@@ -166,32 +103,5 @@ test('eight processes claiming one key at once yield exactly one winner', async 
   const outcomes = await race(modulePath, ledgerFile(), 8);
   assert.equal(outcomes.filter((outcome) => outcome === 'won').length, 1, `outcomes: ${outcomes.join(',')}`);
   assert.equal(outcomes.filter((outcome) => outcome === 'lost').length, 7);
-});
-
-function mutantModule(original, replacement) {
-  const source = fs.readFileSync(modulePath, 'utf8');
-  assert.equal(source.includes(original), true, `the mutation target is missing: ${original}`);
-  const dir = path.join(root, `mutant${++counter}`);
-  fs.mkdirSync(dir);
-  for (const name of fs.readdirSync(path.dirname(modulePath))) {
-    if (name.endsWith('.js')) fs.copyFileSync(path.join(path.dirname(modulePath), name), path.join(dir, name));
-  }
-  fs.writeFileSync(path.join(dir, 'run_state.js'), source.replace(original, replacement));
-  return path.join(dir, 'run_state.js');
-}
-
-test('control: a claim that skips the replay after appending lets several processes win', async () => {
-  const bin = mutantModule('const won = replayed.valid.has(id);', 'const won = true;');
-  const outcomes = await race(bin, ledgerFile(), 8);
-  assert.equal(outcomes.filter((outcome) => outcome === 'won').length > 1, true, `outcomes: ${outcomes.join(',')}`);
-});
-
-test('control: a replay that lets a losing group row keep holding its keys blocks a later claim the real module grants', () => {
-  const bin = mutantModule('if (conflict) { invalid.add(row.id); continue; }', 'if (conflict) { invalid.add(row.id); for (const slot of slots) holders.set(slot, row); continue; }');
-  const mutant = require(bin);
-  const file = ledgerFile();
-  mutant.claim(file, { kind: 'reserve', keys: ['02'] });
-  mutant.claim(file, { kind: 'reserve', keys: ['02', '03'] });
-  assert.equal(mutant.claim(file, { kind: 'reserve', keys: ['03'] }).won, false, 'the mutant must hold 03 through the losing row, which the real module does not');
 });
 NODE

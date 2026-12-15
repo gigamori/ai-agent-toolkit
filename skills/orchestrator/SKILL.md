@@ -20,7 +20,7 @@ The six operations, each `node <scripts>/delegation_plan.js <operation> --run <r
 
 | Operation | You give | It does |
 |---|---|---|
-| `init --input <file>` | the plan input (Making the plan, 6) | fixes the plan in a new ledger, writes the evidence files and prints the plan table |
+| `init --input <file>` | the plan input (Making the plan, 6) | fixes the plan in a new ledger and prints the plan table |
 | `approve --plan <id> --hash <hash> --kind <kind> --evidence <text>` | the approval | records the run's one start |
 | `next` | nothing | returns the next action, and for a delegation the call arguments |
 | `record --input <file>` | one fact you observed or decided | appends it and names the action that follows |
@@ -168,7 +168,7 @@ Write `<run dir>/init-input.json` (UTF-8) and run `node <scripts>/delegation_pla
 
 On exit 0, `init` prints `OK init plan=<id> hash=<hash> items=<n> turns=<n> gates=<n>`, then the plan table, which it also writes to `<run dir>/<plan>-table.md`. Exit 64: correct `init-input.json` and run `init` again in the same run directory; a message beginning `steps.md` or `split-reasons.md` (after `task_sources:` or `delegation_plan:`) goes back to the step-design child instead (`references/step-design.md`). Exit 1 refuses the plan:
 - a message about what you wrote — turns, items and their count, keys, parts, inputs, groups, gates — is yours to correct: correct `init-input.json` and run `init` again in the same run directory;
-- a message about the user's document (bullet lines with no numbered line, a `Common to every step:` line with nothing after it) is theirs to change: report it as such;
+- a message about the user's document (bullet lines with no numbered line) is theirs to change: report it as such;
 - an unavailable route, an agent not found, one that cannot write its deliverable or, on Claude Code, one that can delegate: `blocked` before approval; for an agent, ask whether to use another agent or the default;
 - `this todolist has a run that re-planned and not continued`: continue that run (`references/continuing.md`);
 - anything else: `blocked`, quoting the message.

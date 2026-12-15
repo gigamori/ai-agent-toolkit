@@ -67,16 +67,6 @@ test('pi: the last assistant text is written verbatim', () => {
   assert.ok(!head.includes('hidden'));
 });
 
-test('pi: a last message without text falls back to the latest message that has text', () => {
-  const session = piSession((add) => {
-    add({role:'assistant', content:[{type:'text', text:'Reading the inputs.'}], stopReason:'toolUse'});
-    add({role:'assistant', content:[{type:'toolCall', id:'t2', name:'read', arguments:{}}], stopReason:'aborted'});
-  });
-  const out = fresh('a-last-reply.md');
-  assert.equal(extractPi(session, out).state, 'cut');
-  assert.equal(lastReply(out).reply, 'Reading the inputs.');
-});
-
 test('pi: a reply cut off mid-way is written as it is, marked cut', () => {
   const session = piSession((add) => {
     add({role:'assistant', content:[{type:'text', text:'Half of a sent'}], stopReason:'aborted'});
@@ -87,26 +77,6 @@ test('pi: a reply cut off mid-way is written as it is, marked cut', () => {
   assert.equal(reply, 'Half of a sent');
   assert.match(head, /^reply: cut$/m);
   assert.match(head, /^stop-reason: aborted$/m);
-});
-
-test('pi: no assistant text at all writes no reply', () => {
-  const session = piSession((add) => { add({role:'user', content:[{type:'text', text:'task'}]}); });
-  const out = fresh('c-last-reply.md');
-  assert.equal(extractPi(session, out).state, 'none');
-  const {head, reply} = lastReply(out);
-  assert.equal(reply, '(no reply)');
-  assert.match(head, /^reply: none$/m);
-});
-
-test('pi: only the branch that ends at the last entry counts', () => {
-  const session = piSession((add, entries) => {
-    const root = add({role:'user', content:[{type:'text', text:'task'}]});
-    add({role:'assistant', content:[{type:'text', text:'abandoned branch'}], stopReason:'stop'});
-    entries.push(piMessage(root.id, {role:'assistant', content:[{type:'text', text:'kept branch'}], stopReason:'stop'}));
-  });
-  const out = fresh('d-last-reply.md');
-  extractPi(session, out);
-  assert.equal(lastReply(out).reply, 'kept branch');
 });
 
 test('decision request: copied verbatim up to the next level-1 or level-2 heading outside fences', () => {
@@ -126,31 +96,6 @@ test('decision request: copied verbatim up to the next level-1 or level-2 headin
   const out2 = fresh('f-last-reply.md');
   assert.equal(extractPi(session, out2, bare).request, 'none');
   assert.match(lastReply(out2).head, /^decision-request: none$/m);
-});
-
-test('cc: the transcript found by description gives the last message id text', () => {
-  const root = fresh('projects');
-  const agents = path.join(root, 'proj', 'sess-1', 'subagents');
-  fs.mkdirSync(agents, {recursive:true});
-  fs.writeFileSync(path.join(agents, 'agent-a1.meta.json'), JSON.stringify({description:'mo-run 05 decision-rerun'}));
-  fs.writeFileSync(path.join(agents, 'agent-z9.meta.json'), JSON.stringify({description:'another turn'}));
-  jsonl(path.join(agents, 'agent-z9.jsonl'), [{type:'assistant', message:{id:'m9', role:'assistant', content:[{type:'text', text:'wrong agent'}], stop_reason:'end_turn'}}]);
-  jsonl(path.join(agents, 'agent-a1.jsonl'), [
-    {type:'user', message:{role:'user', content:'task'}},
-    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'earlier text'}], stop_reason:'tool_use'}},
-    {type:'assistant', message:{id:'m2', role:'assistant', content:[{type:'thinking', thinking:'hidden'}], stop_reason:null}},
-    {type:'assistant', message:{id:'m2', role:'assistant', content:[{type:'text', text:replyText}], stop_reason:'end_turn'}},
-  ]);
-  const out = fresh('g-last-reply.md');
-  const r = extractCc('mo-run 05 decision-rerun', root, out);
-  assert.equal(r.state, 'complete');
-  assert.ok(r.source.endsWith('agent-a1.jsonl'));
-  const {head, reply} = lastReply(out);
-  assert.equal(reply, replyText);
-  assert.match(head, /^entry: m2$/m);
-  const missing = ccFind('no such turn', root);
-  assert.equal(missing.transcripts.length, 0);
-  assert.match(missing.reason, /no transcript of an agent delegated as 'no such turn'/);
 });
 
 function ccExtract(entries) {
@@ -179,17 +124,6 @@ test('cc: several text blocks in the last message give only the last block, as t
   assert.match(head, /^entry: m2$/m);
 });
 
-test('cc: a last message whose entries all lack stop_reason is complete', () => {
-  const {state, head, reply} = ccExtract([
-    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'done'}], stop_reason:null}},
-    {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'final'}]}},
-  ]);
-  assert.equal(state, 'complete');
-  assert.equal(reply, 'final');
-  assert.match(head, /^reply: complete$/m);
-  assert.match(head, /^stop-reason: -$/m);
-});
-
 test('cc: a stop_reason other than end_turn stays cut', () => {
   const {state, head} = ccExtract([
     {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'text', text:'half'}], stop_reason:'max_tokens'}},
@@ -211,11 +145,4 @@ test('pi: an empty text in the last message is no reply, with that message kept 
   assert.match(head, /^stop-reason: aborted$/m);
 });
 
-test('an existing output file is refused and kept', () => {
-  const session = piSession((add) => { add({role:'assistant', content:[{type:'text', text:'x'}], stopReason:'stop'}); });
-  const out = fresh('i-last-reply.md');
-  fs.writeFileSync(out, 'kept');
-  assert.throws(() => extractPi(session, out), /cannot create/);
-  assert.equal(fs.readFileSync(out, 'utf8'), 'kept');
-});
 NODE

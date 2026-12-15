@@ -8,10 +8,8 @@ const { Refusal, UsageError } = require("./gate_util");
 let fragments;
 const COMMON_MARK = "Common to every step:";
 
-const modes = new Set(["survey", "plan", "execute", "auto-survey", "auto-plan", "auto-execute", "debug", "review-process", "review-dev", "review-doc"]);
-const kinds = new Set(["planned", "recovery-debug", "recovery-reexecute", "decision-turn", "decision-rerun"]);
 const control = /[\x00-\x1f\x7f\u2028\u2029]/u;
-const absolute = (p) => typeof p === "string" && !control.test(p) && (path.posix.isAbsolute(p) || path.win32.isAbsolute(p));
+const absolute = (p) => typeof p === "string" && (path.posix.isAbsolute(p) || path.win32.isAbsolute(p));
 // fail: the input JSON is wrong (exit 64). refuse: approved text is rejected (exit 1).
 function fail(message) { throw new UsageError(message); }
 function refuse(message) { throw new Refusal(message); }
@@ -79,7 +77,6 @@ function maskCode(value) {
 
 function checkBody(value, name, quotations = true) {
   if (value == null) return;
-  text(value, name);
   // Only mask closed quotations; keep physical newline positions for diagnostics.
   const normalized = value.replace(/\r\n?|[\u2028\u2029]/gu, "\n");
   const masked = quotations ? maskCode(normalized) : normalized;
@@ -95,8 +92,7 @@ const baseMode = (mode) => mode.replace(/^auto-/, "");
 
 function lastReplySentence(input) {
   if (input.lastReply == null) return null;
-  if (input.kind !== "decision-rerun") fail("lastReply: only a decision-rerun takes the previous attempt's record");
-  const sentence = fragments.lastReply.replaceAll("<last reply path>", () => absolutePath(input.lastReply, "lastReply"));
+  const sentence = fragments.lastReply.replaceAll("<last reply path>", () => input.lastReply);
   checkBody(sentence, "lastReply", false);
   return sentence;
 }
@@ -105,20 +101,9 @@ function lastReplySentence(input) {
 // every step, the document a model wrote the steps from, and the document
 // every turn reads (that one, or the source file itself).
 function readSourceTable(file) {
-  absolutePath(file, "sources");
-  let table;
-  try {
-    table = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (error) {
-    fail(`sources: cannot read the source table: ${error.code ?? "not valid JSON"}`);
-  }
-  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-  if (!isObject(table) || !isObject(table.source)) fail("sources: the source table is not an object with a source");
-  if (table.common !== undefined && (typeof table.common !== "string" || !table.common.trim())) fail("sources: common must be non-empty text");
+  const table = JSON.parse(fs.readFileSync(file, "utf8"));
   const from = table.source.from;
-  if (from !== undefined && (!isObject(from) || !absolute(from.file))) fail("sources: source.from.file must be an absolute path");
   const document = from === undefined ? table.source.file : from.file;
-  if (!absolute(document)) fail("sources: source.file must be an absolute path");
   return { common: table.common, from: from === undefined ? null : from.file, document: document.split(path.sep).join("/") };
 }
 
@@ -132,23 +117,13 @@ function approvalSentence(input, from) {
 }
 
 function prompt(input, handoff) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) fail("input: expected object");
-  if (Object.hasOwn(input, "routedModelFork")) fail("routedModelFork: not accepted: who answers a fork is set by the run's decider, whoever wrote its sides");
   const { mode, kind, role, task, part, inputs, project, deliverable, remaining } = input;
-  if (!modes.has(mode)) fail("mode: invalid autonomous mode");
   const base = baseMode(mode);
   const hasAsk = ["plan", "survey", "execute"].includes(base);
-  if (hasAsk && input.taskSource !== "user") fail("taskSource: expected user");
   if (hasAsk && !["user-plan", "auto-invocation"].includes(input.approval)) fail("approval: expected user-plan or auto-invocation");
-  if (!kinds.has(kind)) fail("kind: invalid turn kind");
-  if (kind === "decision-turn" && mode !== "review-dev") fail("decision-turn requires review-dev");
-  if (role != null && (typeof role !== "string" || !role.trim() || control.test(role))) fail("role: expected single line");
-  checkBody(role, "role", false);
+  if (role != null && control.test(role)) fail("role: expected single line");
   checkBody(task, "task");
   checkBody(part, "part");
-  text(task, "task");
-  if (!Array.isArray(inputs) || inputs.some((p) => !absolute(p))) fail("inputs: expected absolute paths");
-  absolutePath(deliverable, "deliverable");
   const sourceTable = readSourceTable(input.sources);
   checkBody(sourceTable.common, "common");
   const readMode = (name) => fs.readFileSync(path.join(__dirname, "..", "modes", name + ".md"), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
@@ -167,12 +142,7 @@ function prompt(input, handoff) {
   pieces.push(`Context to read: ${context.join(", ")}`);
   if (handoff !== null && input.harness === "cc") pieces.push(handoff);
   if (project !== null) {
-    if (!project || typeof project !== "object" || Array.isArray(project)) fail("project: expected resolved object or null");
-    const name = text(project.name, "project.name");
-    if (!/^[\p{L}\p{N}_-]+$/u.test(name) || name === "none") fail("project.name: invalid");
-    const dir = absolutePath(project.dir, "project.dir");
-    const index = absolutePath(project.index, "project.index");
-    if (project.rules !== null) absolutePath(project.rules, "project.rules");
+    const { name, dir, index } = project;
     const lines = [`Project rules: this task belongs to the taskflow project ${name}.`];
     if (project.rules === null) lines.push(`Before you start, read ${index} (what the project covers).`);
     else {
@@ -188,7 +158,6 @@ function prompt(input, handoff) {
   else pieces.push("Note: writing this deliverable is your mode's own output document; NO write/edit applies to editing target/source code under a fix/implement/edit demand, not to this file.");
   pieces.push("If you reach an irreversible or outward-facing effect (push / publish / delete / send outside this machine) and no rule in force permits it, do not perform it; return `blocked`.");
   if (kind === "decision-turn") {
-    absolutePath(remaining, "remaining");
     pieces.push(fragments.decision.replaceAll("<remaining path>", () => remaining));
   } else if (base.startsWith("review-")) {
     pieces.push("Any finding that leaves more than one acceptable option open must name exactly one recommended option, with the reason.");
@@ -217,16 +186,14 @@ function gateSentences(approvals) {
 
 function buildCall(input) {
   fragments = require("./prompt_fragments.json");
-  const handoff = input && typeof input === "object" && !Array.isArray(input) ? lastReplySentence(input) : null;
+  const handoff = lastReplySentence(input);
   const task = prompt(input, handoff);
   let result;
   if (input.harness === "pi") {
     text(input.agent, "agent");
     text(input.expectedResolution, "expectedResolution");
-    if (!Number.isInteger(input.timeout) || input.timeout <= 0 || input.timeout > 2147483) fail("timeout: expected integer from 1 to 2147483 seconds");
     result = { agent: input.agent, task, expectedResolution: input.expectedResolution, nested: false, timeout: input.timeout };
     if (input.agentScope != null) {
-      if (!["user", "project", "both"].includes(input.agentScope)) fail("agentScope: invalid");
       result.agentScope = input.agentScope;
     }
     if (handoff !== null) {
@@ -234,11 +201,10 @@ function buildCall(input) {
       result.handoff = handoff;
     }
   } else if (input.harness === "cc") {
-    text(input.description, "description");
     if (!["sonnet", "opus", "haiku", "fable"].includes(input.model)) fail("model: invalid Claude Code binding");
     const type = text(input.agent, "agent");
     result = { description: input.description, prompt: task, subagent_type: type, model: input.model, run_in_background: true };
-  } else fail("harness: expected pi or cc");
+  }
   return result;
 }
 module.exports = { buildCall };

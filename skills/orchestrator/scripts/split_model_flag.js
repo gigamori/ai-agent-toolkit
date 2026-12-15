@@ -20,7 +20,7 @@
 
 "use strict";
 
-const { Refusal, UsageError, parseArguments, requireFlag, runCli } = require("./gate_util");
+const { Refusal, parseArguments, runCli } = require("./gate_util");
 
 const SCRIPT = "split_model_flag";
 
@@ -46,9 +46,7 @@ function split(value) {
 }
 
 runCli(SCRIPT, USAGE, function main(args) {
-  const { flags, positional } = parseArguments(args, ["value"]);
-  if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
-  if (flags.value === undefined) requireFlag(flags, "value");
+  const { flags } = parseArguments(args, ["value"]);
   process.stdout.write(`${JSON.stringify(split(flags.value))}\n`);
   return 0;
 });

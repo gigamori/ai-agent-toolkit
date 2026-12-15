@@ -128,9 +128,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$DELIV" ] || { echo "watchdog: --deliv is required" >&2; usage; }
-[ -n "$DESC" ]  || { echo "watchdog: --desc is required" >&2; usage; }
-
 [ -n "$DEADLINE" ] || DEADLINE=$DEFAULT_DEADLINE
 
 trace() {

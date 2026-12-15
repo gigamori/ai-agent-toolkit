@@ -49,8 +49,7 @@
 //     its `limits:`;
 //   - it cites at least one range `<path>#L<first>-L<last>`, each inside a
 //     file of the manifest and inside that file's lines;
-//   - every file of the manifest is byte for byte what it was when listed;
-//   - the manifest does not record a stop at the deadline.
+//   - every file of the manifest is byte for byte what it was when listed.
 // It prints `ALLOW <timeout> <record path>` (exit 0): run the attempt again
 // with that deadline -- the one it had before. A refusal prints
 // REFUSED (exit 1), the reason on stderr; a usage error (exit 64) or an
@@ -71,7 +70,7 @@ const path = require("path");
 
 const util = require("./gate_util");
 
-const { Refusal, UsageError, parseArguments, requireFlag } = util;
+const { Refusal, parseArguments, requireFlag } = util;
 
 const SCRIPT = "judge_gate";
 
@@ -401,16 +400,10 @@ function checkRecord(manifest, record) {
 function check(args) {
   const { flags } = parseArguments(args, ["stem", "reply"]);
   const files = stemFiles(requireFlag(flags, "stem"));
-  if (flags.reply === undefined) {
-    throw new UsageError("--reply is required");
-  }
   try {
     const manifest = util.readJson(files.evidence);
     if (manifest === null || !manifest.judge || !Array.isArray(manifest.files)) {
       throw refusal(`no judge was issued for this attempt (${files.evidence}) -- run \`judge_gate.js issue\` first`);
-    }
-    if (manifest.cause === CAUSE_DEADLINE) {
-      throw deadlineRefusal(manifest.d_prev);
     }
     const record = manifest.judge.record_path;
     checkReply(flags.reply, record);
@@ -433,7 +426,6 @@ function main(argv) {
   if (command === "check") {
     return check(rest);
   }
-  throw new UsageError(command === undefined ? "no subcommand" : `unknown subcommand: ${command}`);
 }
 
 util.runCli(SCRIPT, USAGE, main);

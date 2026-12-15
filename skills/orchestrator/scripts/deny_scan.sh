@@ -140,7 +140,7 @@ mtime_of() {
 # it, so `head -n 1` reads it back; the rest says what was scanned and when.
 write_out() {
   [ -n "$OUT" ] || return 0
-  if ! {
+  {
     echo "$1"
     echo "desc: $DESC"
     echo "transcript: ${transcript:--}"
@@ -148,9 +148,7 @@ write_out() {
     [ -z "$descendants" ] || printf '%s\n' "$descendants" | sed 's/^/descendant: /'
     [ -z "$kinds" ] || echo "kinds:$kinds"
     echo "scanned: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  } 2>/dev/null > "$OUT"; then
-    echo "deny_scan: could not write --out $OUT" >&2
-  fi
+  } 2>/dev/null > "$OUT"
 }
 
 # The meta.json files a description may resolve to: the calling session's

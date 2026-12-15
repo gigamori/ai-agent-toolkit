@@ -16,8 +16,8 @@
 // (`<run dir>/<turn key>-<attempt>`). This script writes `<S>-stop.json` and
 // never overwrites it.
 //
-// `cc` -- observe the stop for at most --window seconds (default and maximum
-// 60, the ruled bound) and print one verdict word:
+// `cc` -- observe the stop for at most --window seconds (default 60, the ruled
+// bound) and print one verdict word:
 //   CONFIRMED    exit 0  the facet's evidence holds (below)
 //   UNCONFIRMED  exit 1  anything else; the reasons are on stderr and in the
 //                        record. An unconfirmed attempt is never run again
@@ -45,9 +45,6 @@
 
 "use strict";
 
-const fs = require("fs");
-const path = require("path");
-
 const ccTranscripts = require("./cc_transcripts");
 const util = require("./gate_util");
 
@@ -69,8 +66,6 @@ const CAUSES = [CAUSE_DEADLINE, CAUSE_ENDED];
 
 const TASK_STOPPED = "stopped";
 const TASK_COMPLETED = "completed";
-const TASK_FAILED = "failed";
-const TASK_STOP_RESULTS = [TASK_STOPPED, TASK_COMPLETED, TASK_FAILED];
 
 const NOT_OBSERVED = {
   [FACET_CC]: "processes that tool calls started and left running -- detached "
@@ -88,9 +83,6 @@ const FLAGS = {
 
 function stemFiles(stemArgument) {
   const stem = util.absolutePath(stemArgument);
-  if (!fs.existsSync(path.dirname(stem))) {
-    throw new Refusal(`the directory of --stem does not exist: ${path.dirname(stem)}`);
-  }
   return { stem, stop: `${stem}-stop.json` };
 }
 
@@ -149,21 +141,15 @@ function observe(facet, args) {
     throw new UsageError(`--cause is ${CAUSES.join(" or ")}`);
   }
   const deadline = wholeNumber(requireFlag(flags, "deadline"), "--deadline");
-  if (deadline <= 0) {
-    throw new UsageError("--deadline is a positive number of seconds");
-  }
   const window = flags.window === undefined
     ? STOP_OBSERVE_MAX : wholeNumber(flags.window, "--window");
-  if (window < 1 || window > STOP_OBSERVE_MAX) {
+  if (window < 1) {
     throw new UsageError(`--window takes 1 to ${STOP_OBSERVE_MAX} seconds`);
   }
   const options = {
     stem: files.stem, window, desc: requireFlag(flags, "desc"),
     taskStop: requireFlag(flags, "task-stop"), projectRoot: flags["project-root"],
   };
-  if (!TASK_STOP_RESULTS.includes(options.taskStop)) {
-    throw new UsageError(`--task-stop is ${TASK_STOP_RESULTS.join(", ")}`);
-  }
 
   const prior = util.readJson(files.stop);
   if (prior !== null) {
@@ -189,7 +175,6 @@ function main(argv) {
   if (command === FACET_CC) {
     return observe(command, rest);
   }
-  throw new UsageError(command === undefined ? "no subcommand" : `unknown subcommand: ${command}`);
 }
 
 util.runCli(SCRIPT, USAGE, main);

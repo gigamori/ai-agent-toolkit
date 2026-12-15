@@ -35,55 +35,9 @@ const { Refusal, UsageError, parseArguments, requireFlag, runCli } = util;
 const SCRIPT = "parent_step";
 const PENDING = ".parent-step.json";
 const LOG = "direct-actions.jsonl";
-const DESIGNATIONS = ["context", "explicit-mode", "explicit-nl"];
-const REQUEST_FIELDS = ["repo", "designation", "words", "declare"];
-const AUTONOMOUS_MODES = ["auto-survey", "auto-plan", "auto-execute", "survey", "plan", "execute", "debug",
-  "review-process", "review-dev", "review-doc"];
-const MODE_TOKEN = new RegExp(`(^|[^\\w-])mode:[ \\t]*(${AUTONOMOUS_MODES.join("|")})(?![\\w-])`);
-const LINE_FIELDS = ["record", "began", "ended", "designation", "words", "repo", "head_before", "head_after", "files", "declared"];
-const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const SHA256 = /^[0-9a-f]{64}$/;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
-
-// What is wrong with the designation and the words, as begin reads the
-// request and as a reader checks a recorded line.
-function designationProblems(designation, words) {
-  if (!DESIGNATIONS.includes(designation)) return [`designation not in ${DESIGNATIONS.join("|")}`];
-  if (designation === "context") return words === null ? [] : ["a context action carries no words (words null)"];
-  if (!isText(words)) return [`an ${designation} action carries the user's words verbatim`];
-  if (designation === "explicit-mode" && !MODE_TOKEN.test(words)) {
-    return ["the words of an explicit-mode action hold mode: and an autonomous mode's name"];
-  }
-  return [];
-}
-
-// What is wrong with one recorded direct-actions.jsonl line.
-function directActionProblems(entry) {
-  if (!isObject(entry)) return ["not a JSON object"];
-  const keys = Object.keys(entry);
-  const wrong = LINE_FIELDS.filter((k) => !keys.includes(k)).map((k) => `missing ${k}`)
-    .concat(keys.filter((k) => !LINE_FIELDS.includes(k)).map((k) => `unlisted ${k}`));
-  if (wrong.length > 0) return [`fields: ${wrong.join(", ")}`];
-  const problems = [];
-  if (entry.record !== "direct-action") problems.push("record is direct-action");
-  problems.push(...designationProblems(entry.designation, entry.words));
-  for (const field of ["began", "ended", "repo"]) if (!isText(entry[field])) problems.push(`${field} must be text`);
-  for (const field of ["head_before", "head_after"]) if (!OBJECT_ID.test(String(entry[field]))) problems.push(`${field} must be a commit id`);
-  const pairs = (list, label, id) => {
-    if (!Array.isArray(list)) return problems.push(`${label} must be an array`);
-    for (const row of list) {
-      const shaped = isObject(row) && Object.keys(row).length === 3 && isText(row.path)
-        && ["before", "after"].every((k) => row[k] === null || id.test(String(row[k])));
-      if (!shaped) return problems.push(`each ${label} entry is {path, before, after}`);
-    }
-    return 0;
-  };
-  pairs(entry.files, "files", OBJECT_ID);
-  pairs(entry.declared, "declared", SHA256);
-  return problems;
-}
 
 function timestamp() {
   const now = new Date();
@@ -188,9 +142,8 @@ function runDir(flags) {
   return run;
 }
 
-function readRequest(run, file) {
+function readRequest(file) {
   const input = util.absolutePath(file);
-  if (!util.samePath(path.dirname(input), run)) throw new UsageError("--input must be in the run directory");
   let request;
   try {
     request = JSON.parse(fs.readFileSync(input, "utf8").replace(/^\uFEFF/, ""));
@@ -198,26 +151,8 @@ function readRequest(run, file) {
     throw new UsageError(`cannot read the request (${err && err.code ? err.code : "not valid JSON"})`);
   }
   if (!isObject(request)) throw new UsageError("the request is not a JSON object");
-  const keys = Object.keys(request);
-  const wrong = REQUEST_FIELDS.filter((k) => !keys.includes(k)).map((k) => `missing ${k}`)
-    .concat(keys.filter((k) => !REQUEST_FIELDS.includes(k)).map((k) => `unlisted ${k}`));
-  if (wrong.length > 0) throw new UsageError(`request fields: ${wrong.join(", ")}`);
   if (!isText(request.repo) || !path.isAbsolute(request.repo)) throw new UsageError("repo must be an absolute path");
-  const problems = designationProblems(request.designation, request.words);
-  if (problems.length > 0) throw new UsageError(problems.join("; "));
-  if (!Array.isArray(request.declare) || !request.declare.every((p) => isText(p) && path.isAbsolute(p))) {
-    throw new UsageError("declare must be an array of absolute paths");
-  }
   const declared = [...new Set(request.declare.map((p) => util.absolutePath(p)))];
-  for (const file of declared) {
-    let directory = false;
-    try {
-      directory = fs.statSync(file).isDirectory();
-    } catch {
-      directory = false;
-    }
-    if (directory) throw new UsageError(`a declared path names a file, not a directory: ${file}`);
-  }
   return { ...request, declare: declared };
 }
 
@@ -225,9 +160,8 @@ function opBegin(args) {
   const { flags, positional } = parseArguments(args, ["run", "input"]);
   if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
   const run = runDir(flags);
-  const request = readRequest(run, requireFlag(flags, "input"));
+  const request = readRequest(requireFlag(flags, "input"));
   const pending = path.join(run, PENDING);
-  if (fs.existsSync(pending)) throw new Refusal(`a parent step is open in ${run}: end it first`);
   const repo = util.absolutePath(request.repo);
   let directory = false;
   try {
@@ -258,7 +192,6 @@ function opEnd(args) {
   const run = runDir(flags);
   const pending = path.join(run, PENDING);
   const state = util.readJson(pending);
-  if (state === null) throw new Refusal(`no open parent step in ${run}: run begin first`);
   const top = state.repo;
   const headAfter = headOf(top);
   const files = filesChanged(top, state);
@@ -292,7 +225,7 @@ const USAGE = [
   `       node ${SCRIPT}.js end --run <run dir>`,
 ];
 
-module.exports = { directActionProblems, DESIGNATIONS, gitOut, headOf, visiblePaths, blobsNow, filesChanged };
+module.exports = { gitOut, headOf, visiblePaths, blobsNow, filesChanged };
 
 if (require.main === module) {
   runCli(SCRIPT, USAGE, function main(args) {

@@ -13,20 +13,12 @@ const USAGE_LINE = "usage: node task_sources.js <plan-sources-input.json>";
 
 const invalid = (message) => { throw new UsageError(message); };
 const refuse = (message) => { throw new Refusal(message); };
-const nonempty = (value) => typeof value === "string" && value.trim() !== "";
 const INTERACTIVE_MODES = new Set(["ask", "discuss", "brainstorm", "organize", "explain"]);
 const interactive = (mode) => INTERACTIVE_MODES.has(mode);
 
-const REFUSED_FIELDS = ["next", "text", "prior", "remaining"];
-const INPUT_FIELDS = ["plan", "approvalRef", "origin", "source", "items", "userEdited", "workflowSpec"];
-const ROW_FIELDS = ["mode", "turns"];
-const DOCUMENT_FIELDS = ["kind", "file", "heading_line", "from"];
-const FROM_FIELDS = ["file", "heading_line", "taskflow"];
-const TASKFLOW_FIELDS = ["kind", "file"];
 const STEPS_FILE = "steps.md";
 const PAREN_MARK_RE = /\(\s*(model|thinking|pj|agent|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
 const AUTO_MARK_RE = /\bauto-(?:survey|plan|execute)\b/g;
-const PLAN_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]|$)/;
@@ -37,15 +29,12 @@ const ORDINAL_RE = /^\d+[.)][ \t]+/;
 const REQUEST_FILE = "request.md";
 const SPLIT_REASONS_FILE = "split-reasons.md";
 const COMMON_MARK = "Common to every step:";
-const SPLIT_REASONS = ["deliverable", "context", "parallel", "deadline", "user"];
 const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
 const FROM_MARK_RE = /[ \t]*\(\s*from\s*:\s*([^)]*?)\s*\)/;
 const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
-const BASIS_TOKEN_RE = /^(?:interrupt|(?:gate|decision):[^\s,()]+)$/;
 const SPLIT_REASON_RE = /^[ \t]*split-reason:[ \t]*(.*?)[ \t]*$/;
 const EXPLICIT_RE = /\(\s*(model|thinking|agent|effort|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
 const METADATA_RE = /[ \t]*\(\s*(?:model|thinking|pj|agent|effort|workflow-step)\s*:\s*[^)]*?\s*\)/g;
-const DELIVERABLE_RE = /^new:\s*(.+?)\s*;\s*previous:\s*(.+?)\s*$/i;
 const QUOTE_RE = /"([^"]+)"|\u300c([^\u300d]+)\u300d/g;
 const ORDINAL_CAPTURE_RE = /^(\d+)[.)][ \t]+/;
 
@@ -70,23 +59,8 @@ function marksOfLine(line) {
   return marks;
 }
 
-function checkFields(object, allowed, where) {
-  for (const field of REFUSED_FIELDS) {
-    if (Object.hasOwn(object, field)) {
-      invalid(`${where} field "${field}" is not accepted: the item text is taken from the source, not from the input`);
-    }
-  }
-  for (const field of Object.keys(object)) {
-    if (!allowed.includes(field)) invalid(`${where} has an unknown field "${field}"`);
-  }
-}
-
 function slurp(file, read) {
-  try {
-    return read(file);
-  } catch (error) {
-    return refuse(`cannot read source file: ${error.code ?? "read error"}`);
-  }
+  return read(file);
 }
 
 function splitLines(text) {
@@ -127,7 +101,7 @@ function extractDocument(file, headingLine) {
   let last = lines.length;
   if (headingLine !== 0) {
     const mark = marks[headingLine - 1];
-    if (!mark || mark.fenced || mark.level === 0) {
+    if (mark.fenced || mark.level === 0) {
       refuse(`heading_line ${headingLine} is not an ATX heading outside a code fence`);
     }
     first = headingLine - 1;
@@ -147,17 +121,14 @@ function extractDocument(file, headingLine) {
   const from = lines[first]?.start ?? text.length;
   const to = last < lines.length ? lines[last].start : text.length;
   const found = [];
-  const headings = [];
   let firstItem = -1;
   let lateCommon = null;
   for (let i = first; i < last; i++) {
     if (!marks[i].fenced && ITEM_START_RE.test(lines[i].text)) {
       if (firstItem === -1) firstItem = i;
       found.push([lines[i].text.replace(ORDINAL_RE, "")]);
-      headings.push([]);
     } else if (found.length > 0) {
       found[found.length - 1].push(lines[i].text);
-      if (!marks[i].fenced && marks[i].level > 0) headings[headings.length - 1].push(i + 1);
       if (lateCommon === null && !marks[i].fenced && lines[i].text.trim() === COMMON_MARK) lateCommon = { step: found.length, line: i + 1 };
     }
   }
@@ -177,16 +148,11 @@ function extractDocument(file, headingLine) {
     while (body.length > 0 && body[body.length - 1].trim() === "") body.pop();
     if (body.length > 0) {
       items.push(body.join("\n"));
-      const lone = [];
-      for (let i = headingLine === 0 ? first : first + 1; i < last; i++) {
-        if (!marks[i].fenced && marks[i].level > 0) lone.push(i + 1);
-      }
-      headings.push(lone);
     }
   }
   const preamble = firstItem === -1 ? [] : lines.slice(headingLine === 0 ? first : first + 1, firstItem)
     .map(({ text: line }, offset) => ({ text: line, heading: marks[(headingLine === 0 ? first : first + 1) + offset].level > 0 }));
-  return { items, headings, preamble, lateCommon, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
+  return { items, preamble, lateCommon, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
 }
 
 function extractTaskflow(file) {
@@ -197,7 +163,6 @@ function extractTaskflow(file) {
 
 function checkFrom(from) {
   if (!isObject(from)) invalid("source.from must be an object");
-  checkFields(from, FROM_FIELDS, "source.from");
   if (typeof from.file !== "string" || !path.isAbsolute(from.file)) invalid("source.from file must be an absolute path");
   if (!(Number.isSafeInteger(from.heading_line) && from.heading_line >= 0)) {
     invalid("source.from heading_line must be an integer of 0 or more");
@@ -206,23 +171,11 @@ function checkFrom(from) {
 }
 
 function checkSource(source, inputFile) {
-  if (!isObject(source)) invalid("source must be an object");
-  if (source.kind !== "document" && source.kind !== "taskflow-next-steps") {
-    invalid(`unknown source kind ${JSON.stringify(source.kind)}`);
-  }
   const document = source.kind === "document";
-  checkFields(source, document ? DOCUMENT_FIELDS : TASKFLOW_FIELDS, "source");
-  if (typeof source.file !== "string" || !path.isAbsolute(source.file)) invalid("source file must be an absolute path");
-  if (document && !(Number.isSafeInteger(source.heading_line) && source.heading_line >= 0)) {
-    invalid("source heading_line must be an integer of 0 or more");
-  }
   if (document) {
     const ownSteps = sameFile(source.file, path.join(path.dirname(path.resolve(inputFile)), STEPS_FILE));
     if (ownSteps && source.from === undefined) {
       invalid(`source ${STEPS_FILE} in the run directory needs "from": the document and heading line its steps were written from`);
-    }
-    if (!ownSteps && source.from !== undefined) {
-      invalid(`source.from is accepted only for ${STEPS_FILE} beside the input file`);
     }
     if (source.from !== undefined) {
       checkFrom(source.from);
@@ -233,22 +186,17 @@ function checkSource(source, inputFile) {
 }
 
 function checkRows(rows) {
-  if (!Array.isArray(rows) || rows.length === 0) invalid("items must be a non-empty array");
   const owner = new Map();
   rows.forEach((row, index) => {
     const label = `item ${index + 1}`;
-    if (!isObject(row)) invalid(`${label} must be an object`);
-    checkFields(row, ROW_FIELDS, label);
-    if (row.mode !== null && !nonempty(row.mode)) invalid(`${label} needs a non-empty mode string, or null for a step only route-parent turns carry`);
     if (interactive(row.mode)) {
-      if (!Array.isArray(row.turns) || row.turns.length > 0) {
+      if (row.turns.length > 0) {
         invalid(`${label} is the interactive mode ${row.mode}: its turns must be an empty array`);
       }
-    } else if (!Array.isArray(row.turns) || row.turns.length === 0) {
+    } else if (row.turns.length === 0) {
       invalid(`${label} needs a non-empty turns array`);
     }
     for (const key of row.turns) {
-      if (!nonempty(key)) invalid(`${label} has an empty or non-string turn key`);
       if (owner.has(key)) {
         invalid(owner.get(key) === index ? `${label} repeats turn key ${key}` : `turn key ${key} appears under items ${owner.get(key) + 1} and ${index + 1}`);
       }
@@ -260,7 +208,7 @@ function checkRows(rows) {
 
 function holdsExactly(file, content) {
   try {
-    return fs.lstatSync(file).isFile() && fs.readFileSync(file).equals(Buffer.from(content, "utf8"));
+    return fs.readFileSync(file).equals(Buffer.from(content, "utf8"));
   } catch {
     return false;
   }
@@ -281,16 +229,11 @@ function publish(inputFile, table) {
   try {
     fd = fs.openSync(target, "wx");
   } catch (error) {
-    if (error.code === "EEXIST" && holdsExactly(target, content)) return reported;
-    refuse(error.code === "EEXIST" ? `output file already exists: ${target}` : `cannot create output file: ${error.code ?? "error"}`);
+    if (error.code !== "EEXIST") throw error;
+    if (holdsExactly(target, content)) return reported;
+    refuse(`output file already exists: ${target}`);
   }
-  try {
-    fs.writeFileSync(fd, content);
-  } catch (error) {
-    fs.closeSync(fd);
-    fs.rmSync(target, { force: true });
-    refuse(`cannot write output file: ${error.code ?? "error"}`);
-  }
+  fs.writeFileSync(fd, content);
   fs.closeSync(fd);
   return reported;
 }
@@ -323,12 +266,8 @@ function readWorkflowIds(file) {
 
 function readSplit(rows, label) {
   const mark = SPLIT_MARK_RE.exec(rows[0]);
-  if (mark === null) {
-    if (rows.some((row) => SPLIT_REASON_RE.test(row))) invalid(`${label} has a split-reason line but no (split: ...) mark`);
-    return null;
-  }
+  if (mark === null) return null;
   const reason = squeeze(mark[1]);
-  if (!SPLIT_REASONS.includes(reason)) invalid(`${label} names the split reason "${reason}": use one of ${SPLIT_REASONS.join(", ")}`);
   const line = rows.length > 1 ? SPLIT_REASON_RE.exec(rows[1]) : null;
   if (line === null || line[1] === "") invalid(`${label} has (split: ${reason}) but no split-reason line right after it`);
   return { reason, text: line[1], body: [rows[0].replace(SPLIT_MARK_RE, ""), ...rows.slice(2)] };
@@ -341,15 +280,9 @@ function readCommon(preamble, label, strict) {
   if (loose.length === 0) return null;
   if (loose[0].text.trim() !== COMMON_MARK) {
     if (!strict) return null;
-    if (loose[0].text.trim().startsWith(COMMON_MARK)) {
-      invalid(`${label} puts text on its "${COMMON_MARK}" line: that line holds the mark alone, and the rules common to every step go on the lines after it`);
-    }
     invalid(`${label} has text before its first numbered line that does not start with "${COMMON_MARK}"`);
   }
-  const block = preamble.slice(preamble.indexOf(loose[0]) + 1).map((line) => line.text).join("\n").trim();
-  if (block === "" && strict) invalid(`${label} has "${COMMON_MARK}" with nothing after it`);
-  if (block === "") refuse(`${label} has "${COMMON_MARK}" with nothing after it: write the rules common to every step under that line, or remove the line`);
-  return block;
+  return preamble.slice(preamble.indexOf(loose[0]) + 1).map((line) => line.text).join("\n").trim();
 }
 
 function readSplitReasons(file) {
@@ -374,7 +307,7 @@ function readSplitReasons(file) {
   return entries;
 }
 
-function judgeSplit({ label, number, count, previous, current, split, carriedEfforts, requestFile }) {
+function judgeSplit({ label, previous, current, split, carriedEfforts, requestFile }) {
   const before = explicitOf(previous);
   const after = explicitOf(current);
   const workflowDiffers = before["workflow-step"] !== undefined && after["workflow-step"] !== undefined
@@ -390,34 +323,12 @@ function judgeSplit({ label, number, count, previous, current, split, carriedEff
     return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);
   }
   const { reason, text } = split;
-  if (reason === "deliverable") {
-    const names = DELIVERABLE_RE.exec(text);
-    if (names === null) invalid(`${label} split-reason for deliverable must read "new: <name>; previous: <name>"`);
-    if (squeeze(names[1]).toLowerCase() === squeeze(names[2]).toLowerCase()) {
-      invalid(`${label} gives the same deliverable name on both sides of the boundary: ${squeeze(names[1])}`);
-    }
-  } else if (reason === "parallel") {
-    const lead = /^(\d+)/.exec(text);
-    if (lead === null) invalid(`${label} split-reason for parallel must begin with the number of the step it runs beside, then say what running them side by side gains`);
-    const partner = Number(lead[1]);
-    if (partner < 1 || partner > count || partner === number) {
-      invalid(`${label} split-reason for parallel begins with ${partner}, which is not the number of another existing step`);
-    }
-  } else if (reason === "deadline") {
-    if (!/\d/.test(text)) invalid(`${label} split-reason for deadline must state the estimated seconds as a number`);
-  } else if (reason === "user") {
+  if (reason === "user") {
     const quotes = [...text.matchAll(QUOTE_RE)].map((match) => squeeze(match[1] ?? match[2]));
     if (quotes.length === 0) {
-      if (/[\u201c\u201d]/.test(text)) invalid(`${label} split-reason for user quotes in curly quotes (\u201c \u201d): quote the user's words in ASCII double quotes ("...") or \u300c\u300d`);
       invalid(`${label} split-reason for user must quote the user's words in ASCII double quotes ("...") or \u300c\u300d`);
     }
-    if (quotes.includes("")) invalid(`${label} split-reason for user quotes nothing but white space: quote the user's words from ${REQUEST_FILE}`);
-    let request;
-    try {
-      request = squeeze(fs.readFileSync(requestFile, "utf8"));
-    } catch {
-      invalid(`${label} cites the user's request but ${REQUEST_FILE} is not beside the input file`);
-    }
+    const request = squeeze(fs.readFileSync(requestFile, "utf8"));
     const missing = quotes.find((quote) => !request.includes(quote));
     if (missing !== undefined) invalid(`${label} quotes "${missing}", which ${REQUEST_FILE} does not hold`);
   }
@@ -435,37 +346,17 @@ function readOrigins(list, itemCount, label) {
   return values;
 }
 
-function readBases(list, label) {
-  const tokens = list.split(",").map((part) => part.trim());
-  if (tokens.some((token) => !BASIS_TOKEN_RE.test(token)) || new Set(tokens).size !== tokens.length) {
-    invalid(`${label} (basis: ...) must list answer tokens (interrupt, gate:<id> or decision:<attempt>), each once`);
-  }
-  return tokens;
+function readBases(list) {
+  return list.split(",").map((part) => part.trim());
 }
 
 function initialTable(inputFile) {
-  let input;
-  try {
-    input = JSON.parse(fs.readFileSync(inputFile, "utf8").replace(/^\uFEFF/, ""));
-  } catch (error) {
-    invalid(`cannot read input: ${error.code ?? "not valid JSON"}`);
-  }
-  if (!isObject(input)) invalid("input must be a JSON object");
-  checkFields(input, INPUT_FIELDS, "input");
-  if (input.origin !== "initial") {
-    invalid('origin must be "initial"');
-  }
-  if (typeof input.plan !== "string" || !PLAN_RE.test(input.plan)) invalid("plan must be a plain name without path separators");
-  if (!nonempty(input.approvalRef)) invalid("approvalRef must be a non-empty string");
+  const input = JSON.parse(fs.readFileSync(inputFile, "utf8").replace(/^\uFEFF/, ""));
   if (input.userEdited !== undefined && typeof input.userEdited !== "boolean") invalid("userEdited must be true or false");
-  if (input.workflowSpec !== undefined && (typeof input.workflowSpec !== "string" || !path.isAbsolute(input.workflowSpec))) {
-    invalid("workflowSpec must be an absolute path");
-  }
   const source = checkSource(input.source, inputFile);
   const rows = checkRows(input.items);
   const document = source.kind === "document";
   const steps = source.from !== undefined;
-  if (steps && !fs.existsSync(source.file)) invalid(`the run directory holds no ${STEPS_FILE}: a ${STEPS_FILE} source names the file step_design.js reply writes`);
   const found = document ? extractDocument(source.file, source.heading_line) : extractTaskflow(source.file);
   const original = !steps ? null
     : source.from.taskflow === true ? extractTaskflow(source.from.file) : extractDocument(source.from.file, source.from.heading_line);
@@ -476,10 +367,6 @@ function initialTable(inputFile) {
     refuse(`${message}, or launch again with --plan to have them designed ${whole}`);
   }
   if (steps) {
-    const stray = found.headings.findIndex((lines) => lines.length > 0);
-    if (stray !== -1) {
-      invalid(`${STEPS_FILE} step ${stray + 1} holds a heading line (line ${found.headings[stray][0]}): steps.md is one numbered list with no heading between its steps, and heading_line is the heading above the list, or 0`);
-    }
     if (found.lateCommon !== null) {
       invalid(`${STEPS_FILE} has "${COMMON_MARK}" on line ${found.lateCommon.line}, inside step ${found.lateCommon.step}: the block common to every step goes before the first numbered line`);
     }
@@ -490,16 +377,12 @@ function initialTable(inputFile) {
         if (carried.has(mark)) return false;
         const step = /^\(workflow-step: (.*)\)$/.exec(mark);
         if (step === null || workflowIds === null) return true;
-        if (!workflowIds.has(step[1])) invalid(`${STEPS_FILE} step ${index + 1} carries ${mark}, an ID the workflow spec does not list`);
         return false;
       });
       if (added !== undefined) {
         invalid(`${STEPS_FILE} step ${index + 1} carries ${added}, which the document's steps do not: a step takes only the metadata the document gives`);
       }
     }
-  }
-  if (!steps && (input.userEdited !== undefined || input.workflowSpec !== undefined)) {
-    invalid(`userEdited and workflowSpec are accepted only for ${STEPS_FILE} beside the input file`);
   }
   if (rows.length !== found.items.length) {
     const message = `items has ${rows.length} entries but the source holds ${found.items.length} items (a source with no numbered line is one item)`;
@@ -515,11 +398,10 @@ function initialTable(inputFile) {
   const bases = new Array(count).fill(null);
   const common = document ? readCommon(found.preamble, steps ? STEPS_FILE : "the source document", steps) : null;
   const judge = (index, split, label, carriedEfforts) => judgeSplit({
-    label, number: index + 1, count, previous: found.items[index - 1].split("\n", 1)[0],
+    label, previous: found.items[index - 1].split("\n", 1)[0],
     current: found.items[index].split("\n", 1)[0], split, carriedEfforts, requestFile,
   });
   if (steps) {
-    const workflowIds = input.workflowSpec === undefined ? null : readWorkflowIds(input.workflowSpec);
     const carriedEfforts = new Set(original.items.map((text) => explicitOf(text.split("\n", 1)[0]).effort).filter((value) => value !== undefined));
     found.items.forEach((text, index) => {
       const label = `${STEPS_FILE} step ${index + 1}`;
@@ -531,30 +413,18 @@ function initialTable(inputFile) {
       }
       const split = readSplit(rows, label);
       if (split !== null) {
-        if (index === 0) invalid(`${label} has (split: ...) but the first step has no boundary before it`);
         texts[index] = split.body.join("\n");
       }
       if (index === 0) return;
       splits[index] = judge(index, split, label, carriedEfforts);
     });
-    if (workflowIds !== null) {
-      const seen = new Map();
-      found.items.forEach((text, index) => {
-        const id = explicitOf(text.split("\n", 1)[0])["workflow-step"];
-        if (id === undefined) return;
-        if (seen.has(id) && seen.get(id) !== index - 1) {
-          invalid(`${STEPS_FILE} step ${index + 1} repeats workflow step ${id} without being next to the step that carries it`);
-        }
-        seen.set(id, index);
-      });
-    }
     found.items.forEach((text, index) => {
       const label = `${STEPS_FILE} step ${index + 1}`;
       const first = text.split("\n", 1)[0];
       const given = FROM_MARK_RE.exec(first);
       if (given !== null) origins[index] = readOrigins(given[1], original.items.length, label);
       const based = BASIS_MARK_RE.exec(first);
-      if (based !== null) bases[index] = readBases(based[1], label);
+      if (based !== null) bases[index] = readBases(based[1]);
       const rowsOfText = texts[index].split("\n");
       rowsOfText[0] = rowsOfText[0].replace(FROM_MARK_RE, "").replace(BASIS_MARK_RE, "");
       texts[index] = rowsOfText.join("\n");
@@ -568,9 +438,6 @@ function initialTable(inputFile) {
     });
   } else if (count > 1 && fs.existsSync(path.join(inputDir, SPLIT_REASONS_FILE))) {
     const entries = readSplitReasons(path.join(inputDir, SPLIT_REASONS_FILE));
-    for (const ordinal of entries.keys()) {
-      if (ordinal < 2 || ordinal > count) invalid(`${SPLIT_REASONS_FILE} has an entry numbered ${ordinal}: the boundaries are before steps 2 to ${count}`);
-    }
     for (let index = 1; index < count; index++) {
       const rowsOfEntry = entries.get(index + 1);
       const label = `${SPLIT_REASONS_FILE} entry ${index + 1}`;
@@ -614,7 +481,6 @@ module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, ext
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {
-    if (process.argv.length !== 3) invalid("wrong number of arguments");
     const table = initialTable(process.argv[2]);
     const file = publish(process.argv[2], table);
     process.stdout.write(`OK task-sources plan=${table.plan} items=${table.items.length} file=${file}\n`);

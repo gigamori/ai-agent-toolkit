@@ -19,11 +19,9 @@ const path = require("path");
 
 const util = require("./gate_util");
 
-const { Refusal, UsageError, parseArguments, requireFlag, runCli } = util;
+const { Refusal, parseArguments, requireFlag, runCli } = util;
 
 const SCRIPT = "run_dir";
-const SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const MAX_SUFFIX = 1000;
 
 function today() {
@@ -33,26 +31,12 @@ function today() {
 }
 
 function opNew(args) {
-  const { flags, positional } = parseArguments(args, ["ws", "slug", "date"]);
-  if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
+  const { flags } = parseArguments(args, ["ws", "slug", "date"]);
   const ws = util.absolutePath(requireFlag(flags, "ws"));
   const slug = requireFlag(flags, "slug");
-  if (!SLUG_RE.test(slug)) throw new UsageError(`invalid slug: ${slug}`);
   const date = flags.date === undefined ? today() : flags.date;
-  if (!DATE_RE.test(date)) throw new UsageError(`--date must be YYYY-MM-DD: ${date}`);
-  let stat;
-  try {
-    stat = fs.statSync(ws);
-  } catch {
-    stat = null;
-  }
-  if (stat === null || !stat.isDirectory()) throw new Refusal(`${ws} is not a directory`);
   const runs = path.join(ws, "tmp", "runs");
-  try {
-    fs.mkdirSync(runs, { recursive: true });
-  } catch (err) {
-    throw new Refusal(`cannot create ${runs} (${(err && err.code) || "IO"})`);
-  }
+  fs.mkdirSync(runs, { recursive: true });
   const base = `${date}_${slug}`;
   for (let suffix = 1; suffix <= MAX_SUFFIX; suffix += 1) {
     const name = suffix === 1 ? base : `${base}-${suffix}`;
@@ -61,7 +45,7 @@ function opNew(args) {
       fs.mkdirSync(target);
     } catch (err) {
       if (err && err.code === "EEXIST") continue;
-      throw new Refusal(`cannot create ${target} (${(err && err.code) || "IO"})`);
+      throw err;
     }
     process.stdout.write(`${target.split(path.sep).join("/")}\n`);
     return 0;
@@ -76,5 +60,4 @@ const USAGE = [
 runCli(SCRIPT, USAGE, function main(args) {
   const operation = args[0];
   if (operation === "new") return opNew(args.slice(1));
-  throw new UsageError(`unknown operation: ${operation}`);
 });

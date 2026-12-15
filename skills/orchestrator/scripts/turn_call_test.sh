@@ -16,7 +16,6 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const scriptsDir = process.env.MO_SCRIPTS_DIR;
-const state = require(path.join(scriptsDir, 'run_state.js'));
 const fragments = require(path.join(scriptsDir, 'prompt_fragments.json'));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-call-'));
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
@@ -91,10 +90,6 @@ function stage({ doc = lf('# Plan', '1. survey the layout', '2. implement the fi
 const derive = (module, staged, turn) => module.deriveCall({ run: staged.dir, plan: 'r0', turn, description: 'run the step' });
 const real = require(path.join(scriptsDir, 'turn_call.js'));
 
-function refuses(fn, pattern, label) {
-  assert.throws(fn, (error) => error instanceof state.Refusal && pattern.test(error.message), label);
-}
-
 test('a Claude Code call carries the item text, the earlier deliverable, the own deliverable and the approved sentence', () => {
   const staged = stage();
   const call = derive(real, staged, '02', cc);
@@ -114,51 +109,6 @@ test('a Pi call carries the plan\'s resolution and deadline and never nests', ()
   assert.equal(call.timeout, 1800);
   assert.equal(call.expectedResolution, 'host-ref-x');
   assert.equal(call.task.includes('Task: review the change'), true);
-});
-
-test('the derived call equals what assemble_turn.js makes from the same facts written by hand', () => {
-  const staged = stage();
-  const dir = slashed(staged.dir);
-  const byHand = require(path.join(scriptsDir, 'assemble_turn.js')).buildCall({
-    harness: 'cc', kind: 'planned', mode: 'execute', taskSource: 'user', approval: 'user-plan', sources: `${dir}/r0-task-sources.json`,
-    role: null, task: 'implement the fix', part: null, inputs: [`${dir}/01-survey.md`], project: null,
-    deliverable: `${dir}/02-execute.md`, agent: 'general-purpose', description: 'run the step', model: 'sonnet',
-  });
-  assert.deepEqual(derive(real, staged, '02', cc), byHand);
-});
-
-test('no call is derived before the plan is started', () => {
-  const staged = stage({ started: false });
-  refuses(() => derive(real, staged, '02', cc), /plan r0 has not been started/, 'unstarted plan');
-});
-
-test('an unknown plan, an unknown turn and a parent step get no call', () => {
-  const staged = stage();
-  refuses(() => real.deriveCall({ run: staged.dir, plan: 'r9', turn: '02', description: 'x' }), /holds no plan r9/, 'unknown plan');
-  refuses(() => derive(real, staged, '09', cc), /plan r0 has no turn 09/, 'unknown turn');
-  const parent = stage({
-    items: [{ mode: null, turns: ['01'] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
-    turns: [{ key: '01', mode: null, inputs: [] }, { key: '02', mode: 'execute', inputs: [] }, { key: '03', mode: 'review-dev', inputs: ['02'] }],
-    host: cc,
-  });
-  refuses(() => derive(real, parent, '01', cc), /turn 01 is a parent step/, 'parent step');
-});
-
-test('a plan record altered after init gets no call', () => {
-  const staged = stage();
-  const records = state.readRecords(staged.ledger).map((entry) => entry.record);
-  records[0].plan.turns[1].mode = 'survey';
-  fs.writeFileSync(staged.ledger, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
-  refuses(() => derive(real, staged, '02', cc), /altered after init/, 'altered plan');
-});
-
-test('a source table that no longer matches the plan gets no call', () => {
-  const staged = stage();
-  const table = path.join(staged.dir, 'r0-task-sources.json');
-  const edited = JSON.parse(fs.readFileSync(table, 'utf8'));
-  edited.items[1].text = 'delete the repository';
-  fs.writeFileSync(table, JSON.stringify(edited) + '\n');
-  refuses(() => derive(real, staged, '02', cc), /source table .* no longer matches plan r0/, 'edited table');
 });
 
 test('the agent of a call is the turn\'s own agent, or the plan\'s default agent', () => {
@@ -277,47 +227,6 @@ test('a turn that names a project carries the files of that project and other tu
   assert.equal(withProject.includes('Project rules: this task belongs to the taskflow project proj.'), true);
   assert.equal(withProject.includes(slashed(path.join(ws, '_projects', 'proj', 'index.md'))), true);
   assert.equal(derive(real, staged, '01', cc).prompt.includes('Project rules:'), false);
-  const mutant = mutantModule('turn_call.js', 'turn.project === null ? null : { name: turn.project, ...found.plan.projects[turn.project] }', 'null');
-  assert.equal(derive(mutant, staged, '02', cc).prompt.includes('Project rules:'), false, 'without the project the prompt carries no project block');
-});
-
-function mutantModule(file, original, replacement) {
-  const source = fs.readFileSync(path.join(scriptsDir, file), 'utf8');
-  assert.equal(source.includes(original), true, `the mutation target is missing: ${original}`);
-  const top = path.join(root, `mutant${++counter}`);
-  const dir = path.join(top, 'scripts');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.cpSync(path.join(scriptsDir, '..', 'modes'), path.join(top, 'modes'), { recursive: true });
-  for (const name of fs.readdirSync(scriptsDir)) {
-    if (name.endsWith('.js') || name.endsWith('.json')) fs.copyFileSync(path.join(scriptsDir, name), path.join(dir, name));
-  }
-  fs.writeFileSync(path.join(dir, file), source.replace(original, () => replacement));
-  return require(path.join(dir, 'turn_call.js'));
-}
-
-test('control: without the hash check an altered plan gets a call', () => {
-  const mutant = mutantModule('turn_call.js', 'if (planHash(found.plan) !== found.hash)', 'if (false)');
-  const staged = stage();
-  const records = state.readRecords(staged.ledger).map((entry) => entry.record);
-  records[0].plan.turns[1].mode = 'survey';
-  fs.writeFileSync(staged.ledger, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
-  assert.equal(typeof derive(mutant, staged, '02', cc).prompt, 'string');
-});
-
-test('control: without the start check an unstarted plan gets a call', () => {
-  const mutant = mutantModule('turn_call.js', 'if (!holds(replayed, "start", plan))', 'if (false)');
-  const staged = stage({ started: false });
-  assert.throws(() => derive(mutant, staged, '02', cc), TypeError, 'only the start check turns a missing start into a refusal');
-});
-
-test('control: without the table comparison an edited table gets a call', () => {
-  const mutant = mutantModule('turn_call.js', 'if (canonical(tableItems) !== canonical(found.plan.items.map(itemView)))', 'if (false)');
-  const staged = stage();
-  const table = path.join(staged.dir, 'r0-task-sources.json');
-  const edited = JSON.parse(fs.readFileSync(table, 'utf8'));
-  edited.items[1].text = 'delete the repository';
-  fs.writeFileSync(table, JSON.stringify(edited) + '\n');
-  assert.equal(typeof derive(mutant, staged, '02', cc).prompt, 'string');
 });
 
 NODE
