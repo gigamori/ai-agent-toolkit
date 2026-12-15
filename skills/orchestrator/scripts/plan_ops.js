@@ -25,7 +25,6 @@ const MODES = ["survey", "plan", "execute", "debug", "review-process", "review-d
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value) => typeof value === "string" && value.trim() !== "";
-const baseMode = (mode) => (mode === "implement" ? "execute" : mode);
 
 function onlyFields(object, allowed, label) {
   for (const name of Object.keys(object)) {
@@ -129,7 +128,7 @@ function checkPlan(table, turns, gates, groups) {
   for (const row of table.items) {
     for (const key of row.turns) {
       const turn = byKey.get(key);
-      if (turn.mode === null ? row.mode !== null : row.mode === null || baseMode(turn.mode) !== baseMode(row.mode)) {
+      if (turn.mode === null ? row.mode !== null : row.mode === null || turn.mode !== row.mode) {
         refuse(`turn ${key} has mode ${turn.mode}, but item ${row.item} is ${row.mode}: a turn takes the mode of the item it carries`);
       }
     }
@@ -376,7 +375,7 @@ function basesOf(plan, key) {
 
 function groundsOf(prior, plan, ambiguous, refuse) {
   const answers = new Map((prior.replanned.data.remaining.answers ?? []).map((entry) => [entry.token, entry]));
-  const modes = new Set(prior.plan.turns.map((turn) => baseMode(turn.mode)).filter((mode) => mode !== null));
+  const modes = new Set(prior.plan.turns.map((turn) => turn.mode).filter((mode) => mode !== null));
   const grounds = [];
   for (const item of plan.items) {
     const bases = item.bases ?? [];
@@ -386,7 +385,7 @@ function groundsOf(prior, plan, ambiguous, refuse) {
       grounds.push({ item: item.item, token, kind: answer.kind, by: answer.by, answer: answer.answer, evidence: answer.evidence });
       if (!answer.changes_plan) ambiguous.push(`step ${item.item} rests on ${token}, an answer that does not change the remaining steps, so the work it adds is not asked for`);
     }
-    if (bases.length > 0 && item.turns.length > 0 && !modes.has(baseMode(item.mode))) {
+    if (bases.length > 0 && item.turns.length > 0 && !modes.has(item.mode)) {
       ambiguous.push(`step ${item.item} adds ${item.mode} work, and the run it continues planned no ${item.mode} step`);
     }
   }

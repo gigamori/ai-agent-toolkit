@@ -41,9 +41,9 @@
 # sessions, so a machine-wide search can take another run's turn for this one. With
 # the variable empty or unset the search is machine-wide again, which is how
 # a transcript of another session is scanned on purpose (the canary below).
-# Within one session descriptions are unique per attempt (the run's code names
-# each `<attempt> <mode>`); if several files match anyway, the most recently
-# modified one is taken.
+# Descriptions are unique per attempt within a workspace (the run's code names
+# each `<attempt> <mode> <run directory name>`); if several files match anyway,
+# the most recently modified one is taken.
 
 set -u
 

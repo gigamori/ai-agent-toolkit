@@ -229,7 +229,7 @@ if (process.argv[3] === '--negative-control') {
     }
   });
   test('approval follows Task provenance; missing or unknown source emits no launch arguments', () => {
-    assert.match(args({mode:'auto-plan',taskSource:'model'}).task,/a model wrote your Task line/);
+    checkRejected(generate({mode:'auto-plan',taskSource:'model'}),/taskSource/);
     assert.match(args({mode:'auto-plan'}).task,/the user approved the work named on your Task line/);
     checkRejected(generate({taskSource:undefined}),/taskSource/);
     checkRejected(generate({taskSource:'inferred'}),/taskSource/);
@@ -249,9 +249,6 @@ if (process.argv[3] === '--negative-control') {
     assert.deepEqual(approvalParagraphs(args({sources:stepsTable, approval:'user-plan'}).task), [fragmentText.approvedTask]);
     assert.deepEqual(approvalParagraphs(args({sources:commonTable, approval:'auto-invocation'}).task), [fragmentText.approvedTask]);
     assert.deepEqual(approvalParagraphs(args({sources:plainTable, approval:'auto-invocation'}).task), [fragmentText.approvedTask]);
-  });
-  test('a Task line a model wrote keeps the model sentence whatever the approval and the table', () => {
-    assert.deepEqual(approvalParagraphs(args({taskSource:'model', sources:stepsTable, approval:'auto-invocation'}).task), [fragmentText.modelTask]);
   });
   test('modes that never ask carry no approval sentence and need no approval kind', () => {
     for (const overrides of [{mode:'debug', kind:'recovery-debug'}, {mode:'review-doc'}, {kind:'decision-turn', mode:'review-dev', remaining:path.join(ws,'02a-remaining.md')}]) {

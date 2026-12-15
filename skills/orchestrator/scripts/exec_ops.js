@@ -57,7 +57,7 @@ function publicAction(action, st) {
       action: "stop-observe",
       attempts: action.attempts.map((view) => ({
         ...describeView(view), stem: stemOf(st.run, view), cause: stopCause(view), task_stop: view.phase === "responded" ? "completed" : "call",
-        desc: describe(view.id, view.turn.mode), deadline: sentDeadline(st, view),
+        desc: describe(st.run, view.id, view.turn.mode), deadline: sentDeadline(st, view),
       })),
     };
   }
@@ -141,7 +141,7 @@ function buildCalls(st, decided, write) {
     const def = entry.insert ?? (again === undefined ? undefined : st.turns.get(entry.key));
     const planned = def === undefined || def.kind === "planned";
     const attempt = `${entry.key}#${entry.n}`;
-    const description = describe(attempt, entry.mode);
+    const description = describe(st.run, attempt, entry.mode);
     const origin = st.plan.turns.find((turn) => turn.key === (planned ? entry.key : def.origin));
     if (write && entry.write !== undefined && entry.write !== null) fs.writeFileSync(entry.write.path, entry.write.text);
     const lastReply = def !== undefined && def.kind === "decision-rerun" ? lastReplyOf(st, def.asker, write) : null;
@@ -341,7 +341,7 @@ function checkRecord(st, attemptId) {
   const after = loadRun(st.run);
   const attempt = after.attempts.get(attemptId);
   if (attempt.observations.some((row) => row.what === "record-reply")) return;
-  const found = checkRecordReply(attempt, after.turns.get(attempt.turn));
+  const found = checkRecordReply(st.run, attempt, after.turns.get(attempt.turn));
   if (found !== null) appendRecord(st.ledgerFile, { record: "observation", attempt: attemptId, what: "record-reply", ...found, by: "code", at: Date.now() });
 }
 

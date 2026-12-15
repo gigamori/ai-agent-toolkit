@@ -123,7 +123,6 @@ function readSourceTable(file) {
 }
 
 function approvalSentence(input, from) {
-  if (input.taskSource === "model") return fragments.modelTask;
   if (input.approval === "auto-invocation" && from !== null) {
     const sentence = fragments.autoStepsTask.replaceAll("<document path>", () => from);
     checkBody(sentence, "sources", false);
@@ -139,7 +138,7 @@ function prompt(input, handoff) {
   if (!modes.has(mode)) fail("mode: invalid autonomous mode");
   const base = baseMode(mode);
   const hasAsk = ["plan", "survey", "execute"].includes(base);
-  if (hasAsk && !["user", "model"].includes(input.taskSource)) fail("taskSource: expected user or model");
+  if (hasAsk && input.taskSource !== "user") fail("taskSource: expected user");
   if (hasAsk && !["user-plan", "auto-invocation"].includes(input.approval)) fail("approval: expected user-plan or auto-invocation");
   if (!kinds.has(kind)) fail("kind: invalid turn kind");
   if (kind === "decision-turn" && mode !== "review-dev") fail("decision-turn requires review-dev");

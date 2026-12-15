@@ -60,6 +60,11 @@ bash skills/orchestrator/scripts/run_state_test.sh
 bash skills/orchestrator/scripts/plan_ops_test.sh
 bash skills/orchestrator/scripts/turn_call_test.sh
 bash skills/orchestrator/scripts/exec_ops_test.sh
+bash skills/orchestrator/scripts/child_record_test.sh
+bash skills/orchestrator/scripts/parent_step_test.sh
+bash skills/orchestrator/scripts/run_dir_test.sh
+bash skills/orchestrator/scripts/split_model_flag_test.sh
+bash skills/orchestrator/scripts/step_design_test.sh
 ```
 
 `execution_profiles_test.sh` is the profile gate for
@@ -73,13 +78,6 @@ unknown level), the absence of an unsupported field, and the no-fallback rule be
 CC/Pi cell swap and a wrong-but-well-formed model name in a cell are both
 unpinnable once cell values are freely bound; that class is abandoned, not
 replaced, and is covered by review only.
-
-Adaptive routing on the v1 (`adaptive-effort-v1`) path also has an external
-evidence checker with a registered `--self-test`; it does not apply to
-`mo-delegation-v2` runs (see the skill's `AUTHORING_CONTRACT.md`). It is outside this tracked test gate because it reads immutable
-real-child artifacts rather than runtime-distributed files. Before accepting an
-adaptive routing change, run that registry from its evidence tree; temporary
-probes do not replace its real artifacts or one-edge mutations.
 
 Every run prints the number of files scanned, what it excluded and why, the remaining
 allowlist count, and what its patterns cannot see.

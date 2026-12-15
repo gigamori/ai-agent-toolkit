@@ -45,12 +45,9 @@ const WORK_STATE = /^[\s>*_-]*Work state\W+(complete|stopped)\b/mi;
 
 const slashed = (p) => p.split(path.sep).join("/");
 const oneLine = (text) => String(text).replace(/\s+/g, " ").trim();
-const describe = (attemptId, mode) => `${attemptId} ${mode}`;
+const describe = (run, attemptId, mode) => `${attemptId} ${mode} ${path.basename(path.resolve(run))}`;
 const sameReply = (a, b) => a.replace(/\r\n/g, "\n").trimEnd() === b.replace(/\r\n/g, "\n").trimEnd();
-const baseOf = (mode) => {
-  const plain = mode.replace(/^auto-/, "");
-  return plain === "implement" ? "execute" : plain;
-};
+const baseOf = (mode) => mode.replace(/^auto-/, "");
 
 function parseReply(text) {
   if (typeof text !== "string") return null;
@@ -144,9 +141,9 @@ function loadRun(run, given) {
   return st;
 }
 
-function recordSource(attempt, turn) {
+function recordSource(run, attempt, turn) {
   if (attempt.claim.data.harness === "cc") {
-    const found = delegationTranscripts(describe(attempt.id, turn.mode));
+    const found = delegationTranscripts(describe(run, attempt.id, turn.mode));
     return found.transcripts.length === 0 ? { none: found.reason } : { file: found.transcripts[0], read: ccReply };
   }
   const named = attempt.observations.find((row) => row.what === "child-session");
@@ -165,9 +162,9 @@ function readRecordReply(source) {
   }
 }
 
-function checkRecordReply(attempt, turn) {
+function checkRecordReply(run, attempt, turn) {
   if (attempt.response === undefined) return null;
-  const source = recordSource(attempt, turn);
+  const source = recordSource(run, attempt, turn);
   if (source === null) return null;
   if (source.none !== undefined) return { verdict: "none", detail: source.none };
   const read = readRecordReply(source);
@@ -185,7 +182,7 @@ function lastReplyOf(st, askerId, write = true) {
   const out = lastReplyPath(st.run, turn, attempt.n);
   if (fs.existsSync(out)) return out;
   if (!write) return null;
-  const source = recordSource(attempt, turn);
+  const source = recordSource(st.run, attempt, turn);
   if (source === null || source.none !== undefined) return null;
   const read = readRecordReply(source);
   if (read.none !== undefined) return null;
@@ -648,7 +645,7 @@ function changedFilesOf(st, view) {
 
 function commandsOf(st, view) {
   if (view.record !== "match") return null;
-  const source = recordSource(view.attempt, view.turn);
+  const source = recordSource(st.run, view.attempt, view.turn);
   if (source === null || source.file === undefined) return null;
   let rows;
   try {
@@ -663,7 +660,7 @@ function commandsOf(st, view) {
 
 function usageOf(st, view) {
   if (view.record !== "match") return null;
-  const source = recordSource(view.attempt, view.turn);
+  const source = recordSource(st.run, view.attempt, view.turn);
   if (source === null || source.file === undefined) return null;
   try {
     return (view.harness === "cc" ? ccUsage : piUsage)(source.file);

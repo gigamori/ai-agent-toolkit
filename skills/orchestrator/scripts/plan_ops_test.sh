@@ -601,7 +601,7 @@ test('control: without the source check an edited source is approved', () => {
 });
 
 test('control: without the mode comparison a turn can take another item\'s mode', () => {
-  const dir = mutantScripts('plan_ops.js', 'baseMode(turn.mode) !== baseMode(row.mode)', 'false');
+  const dir = mutantScripts('plan_ops.js', 'turn.mode !== row.mode', 'false');
   const staged = stage();
   staged.input.turns[2].mode = 'execute';
   assert.equal(init(staged, dir).status, 0);

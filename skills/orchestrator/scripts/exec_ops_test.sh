@@ -1071,6 +1071,22 @@ test('on Claude Code the code finds the record by the attempt description', () =
   }
 });
 
+test('two runs in one Claude Code session give the same turn different descriptions, so each reply is checked against its own record', () => {
+  const first = stage({ host: cc, at: path.join(root, `case${++counter}`, '2026-12-15_one') });
+  const second = stage({ host: cc, at: path.join(root, `case${++counter}`, '2026-12-15_two') });
+  second.env = first.env;
+  const one = dispatchOne(first, cc);
+  const two = dispatchOne(second, cc);
+  assert.notEqual(one.calls[0].args.description, two.calls[0].args.description);
+  const a = sendOne(first, one, { host: cc });
+  ccTranscript(first, a.entry.args.description, a.reply);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  const b = sendOne(second, two, { host: cc });
+  ccTranscript(second, b.entry.args.description, 'another reply\nstatus: ok; file: -');
+  record(first, { kind: 'response', attempt: a.entry.attempt, reply: a.reply });
+  assert.equal(recordChecks(first, a.entry.attempt)[0].verdict, 'match');
+});
+
 test('a child session path is taken for a sent Pi attempt only, once', () => {
   const staged = stage();
   const action = dispatchOne(staged);
@@ -2330,7 +2346,7 @@ test('a Claude Code attempt past its time bound asks for the stop observation in
   const observe = next(staged, cc);
   assert.equal(observe.action, 'stop-observe');
   assert.deepEqual(observe.attempts.map((entry) => ({ attempt: entry.attempt, stem: entry.stem, cause: entry.cause, task_stop: entry.task_stop, desc: entry.desc })), [
-    { attempt: '01#1', stem: stemOf(staged, '01', 1), cause: 'ended', task_stop: 'call', desc: '01#1 survey' },
+    { attempt: '01#1', stem: stemOf(staged, '01', 1), cause: 'ended', task_stop: 'call', desc: `01#1 survey ${path.basename(staged.dir)}` },
   ]);
 });
 
@@ -2342,7 +2358,7 @@ test('a stop observation names the deadline its attempt was sent with, a second 
   scanClean(staged, '01#1');
   allowRestart(staged, '01', 1, 1234);
   dispatchOne(staged, cc);
-  record(staged, { kind: 'sent', attempt: '01#2', call_id: '01#2 survey' });
+  record(staged, { kind: 'sent', attempt: '01#2', call_id: `01#2 survey ${path.basename(staged.dir)}` });
   timeBound(staged, '01#2');
   const observe = next(staged, cc);
   assert.equal(observe.action, 'stop-observe');
@@ -2401,7 +2417,7 @@ test('a confirmed stop, a clean deny scan and an ALLOW judge give the same turn 
   assert.deepEqual(again.calls.map((entry) => entry.attempt), ['01#2']);
   assert.equal(again.calls[0].deadline, 1234);
   assert.equal(again.calls[0].restart_of, '01#1');
-  assert.equal(again.calls[0].args.description, '01#2 survey');
+  assert.equal(again.calls[0].args.description, `01#2 survey ${path.basename(staged.dir)}`);
   assert.equal(again.calls[0].args.prompt.includes(`Write your deliverable to: ${pathAt(staged, '01', 'survey', 2)}`), true);
   assert.equal(pathAt(staged, '01', 'survey', 2).endsWith('/01-survey-attempt2.md'), true);
 });
@@ -2432,7 +2448,7 @@ test('the second attempt is the work of its item: its deliverable is the input o
   scanClean(staged, '01#1');
   allowRestart(staged, '01', 1);
   dispatchOne(staged, cc);
-  record(staged, { kind: 'sent', attempt: '01#2', call_id: '01#2 survey' });
+  record(staged, { kind: 'sent', attempt: '01#2', call_id: `01#2 survey ${path.basename(staged.dir)}` });
   const second = pathAt(staged, '01', 'survey', 2);
   fs.writeFileSync(second, lf('# Report', 'done', '', '## Verification', 'ran the suite: 12 passed'));
   record(staged, { kind: 'response', attempt: '01#2', reply: replyOf('ok', second) });
@@ -2518,7 +2534,7 @@ test('a second attempt that aborts is observed, then refused for good', () => {
   scanClean(staged, '01#1');
   allowRestart(staged, '01', 1);
   dispatchOne(staged, cc);
-  record(staged, { kind: 'sent', attempt: '01#2', call_id: '01#2 survey' });
+  record(staged, { kind: 'sent', attempt: '01#2', call_id: `01#2 survey ${path.basename(staged.dir)}` });
   record(staged, { kind: 'response', attempt: '01#2', reply: malformed(staged) });
   scanClean(staged, '01#2');
   const observe = next(staged, cc);
@@ -2641,7 +2657,7 @@ test('a restart is counted as an extra attempt and the ledger of a restarted run
   scanClean(staged, '01#1');
   allowRestart(staged, '01', 1);
   dispatchOne(staged, cc);
-  record(staged, { kind: 'sent', attempt: '01#2', call_id: '01#2 survey' });
+  record(staged, { kind: 'sent', attempt: '01#2', call_id: `01#2 survey ${path.basename(staged.dir)}` });
   const audited = cli(['audit', '--run', staged.dir], scriptsDir, staged.env);
   assert.equal(audited.status, 0, audited.out + audited.err);
   assert.match(costLine(staged, 'Launches'), /retries 1/);
