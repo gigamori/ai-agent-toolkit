@@ -166,10 +166,9 @@ grep -c readDeclaringPackageName "$C/dist/catalog-cli.js"   # expect 2
 
 **導入後に変わること。**
 - 拡張はマシン全体に効きます。この agent ディレクトリを読む Pi プロセスはすべて
-  読み込みます。`run-pi` と `orchestrator` の CLI 経路の `pi -p` の子も含みます。
+  読み込みます。`run-pi` の `pi -p` の子も含みます。
   `run-pi` は `--no-extensions` を渡さず（モデル名の解決に拡張が要るため）、
-  `--tools` は `tools=` を持つステップにだけ渡します。`orchestrator` の起動は
-  どちらも渡しません。そのように起動した子は `subagent` ツールを持ちます。修正済みの
+  `--tools` は `tools=` を持つステップにだけ渡します。そのように起動した子は `subagent` ツールを持ちます。修正済みの
   core では、その子の子には渡らないので、深さが増えるのは 1 段までです。これは
   ソースの読解で、`pi -p` を実行して確かめたものではありません。
 - 修正済みの core を同梱した Pi Studio では、子セッションに `subagent` ツールが

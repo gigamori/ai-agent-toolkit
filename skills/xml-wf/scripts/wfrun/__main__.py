@@ -624,7 +624,7 @@ def cmd_eval(args) -> int:
 
 def _detect_ask_backend() -> str:
     """Deterministic `--backend auto` resolution: the same env signal
-    `orchestrator`'s Step -1 uses for harness detection (non-empty
+    `orchestrator`'s harness probe uses (`SKILL.md`, Start; non-empty
     CLAUDE_CODE_SESSION_ID => Claude Code => "cc"; empty => "pi"). This
     is deliberately NOT left to the calling orchestrator's own judgment: a
     forgotten/wrong flag would otherwise fail silently (ask would just run

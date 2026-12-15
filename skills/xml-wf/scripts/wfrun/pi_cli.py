@@ -279,8 +279,7 @@ def classify_result_pi(returncode: int, stdout: str, stderr: str) -> claude_cli.
     stdout, stderr) into a CliResult.
 
     stdout is a JSONL event stream -- one JSON object per line
-    (`orchestrator`'s harness-pi.md: session, agent_start,
-    turn_start, then message_start/message_update*/message_end per message,
+    (in order: session, agent_start, turn_start, then message_start/message_update*/message_end per message,
     then turn_end, agent_end, agent_settled) -- NOT a single result object
     like `claude -p --output-format json`. Errors never surface on exit code
     or stderr (an invalid API key still exits 0 with empty

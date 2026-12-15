@@ -174,11 +174,10 @@ listing in Git Bash.
 
 **What else changes once it is installed.**
 - The extension is machine-wide: every Pi process that reads this agent
-  directory loads it. That includes the `pi -p` children of `run-pi` and of
-  `orchestrator`'s CLI route. `run-pi` does not pass `--no-extensions`
-  (model names resolve through extensions), and passes `--tools` only for a step
-  that has `tools=`; `orchestrator`'s launch passes neither. A child started
-  that way has the `subagent` tool. With the fixed core that child's own
+  directory loads it. That includes the `pi -p` children of `run-pi`.
+  `run-pi` does not pass `--no-extensions` (model names resolve through
+  extensions), and passes `--tools` only for a step that has `tools=`. A child
+  started that way has the `subagent` tool. With the fixed core that child's own
   children do not, so the depth grows by one level at most. This is read from
   the source, not from a run of `pi -p`.
 - In a Pi Studio build that bundles the fixed core, a child session had no
