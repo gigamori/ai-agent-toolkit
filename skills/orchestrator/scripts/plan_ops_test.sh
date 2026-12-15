@@ -231,6 +231,26 @@ test('a step cannot take an auto mode from another document item than the one it
   assert.equal(fs.existsSync(ledgerOf(staged)), false);
 });
 
+test('a document mark that no step carries is a warning in the table and stops an automatic start', () => {
+  const doc = lf('# Plan', '1. fix a (model: opus)', '2. review b');
+  const items = [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
+  const turns = [{ key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
+  const tail = ['2. review b (split: context)', '   split-reason: reads other files'];
+  const dropped = stageSteps(doc, lf('# S', '1. fix a', ...tail), items, turns);
+  dropped.input.auto = 0;
+  const result = init(dropped);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, /^Warning: .*document item 1: \(model: opus\).*--auto cannot start this plan$/m);
+  refused(approve(dropped, hashOf(result), scriptsDir, { kind: 'auto-invocation' }), /needs-human: .*\(model: opus\)/, 'automatic start');
+  assert.equal(approve(dropped, hashOf(result)).status, 0);
+  const kept = stageSteps(doc, lf('# S', '1. fix a (model: opus)', ...tail), items, turns);
+  kept.input.auto = 0;
+  const keptResult = init(kept);
+  assert.equal(keptResult.status, 0, keptResult.err);
+  assert.doesNotMatch(keptResult.out, /model: opus\).*--auto cannot start/);
+  assert.equal(approve(kept, hashOf(keptResult), scriptsDir, { kind: 'auto-invocation' }).status, 0);
+});
+
 test('an auto item whose step names no origin is refused', () => {
   const staged = stageSteps(autoDoc, lf('# S', '1. fix a', '2. review b (split: context)', '   split-reason: reads other files'), twoItems, twoTurns);
   refused(init(staged), /item 1 is auto-execute, but the document carries no auto-execute mark for it/, 'no origin');
@@ -464,6 +484,26 @@ test('a plan that continues a re-planned run claims the continuation once and fi
   const again = stageContinue(prior);
   refused(init(again), /already continued/, 'a second continuation');
   assert.equal(fs.existsSync(ledgerOf(again)), false);
+});
+
+test('in a continuing plan, a mark of a document item a step comes from that no step carries stops an automatic start', () => {
+  const replanned = () => {
+    const prior = stage(lf('# Plan', '1. survey the layout', '2. implement the fix (model: opus)', '3. review the change'), { auto: 2 });
+    assert.equal(approve(prior, hashOf(init(prior))).status, 0);
+    askToReplan(prior);
+    return prior;
+  };
+  const dropped = stageContinue(replanned());
+  const result = init(dropped);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, /^Warning: .*document item 2: \(model: opus\).*--auto cannot start this plan$/m);
+  refused(approveAs(dropped, hashOf(result), 'r1', 'auto-invocation'), /needs-human: .*\(model: opus\)/, 'automatic start of a continuation that dropped a mark');
+  const keptSteps = lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. implement the fix (model: opus)', 2), ...SPLIT('3. review the change', 3));
+  const kept = stageContinue(replanned(), { steps: keptSteps });
+  const keptResult = init(kept);
+  assert.equal(keptResult.status, 0, keptResult.err);
+  assert.doesNotMatch(keptResult.out, /model: opus\).*--auto cannot start/);
+  assert.equal(approveAs(kept, hashOf(keptResult), 'r1', 'auto-invocation').status, 0);
 });
 
 test('init refuses a mode outside the vocabulary, implement included, before any plan is written', () => {

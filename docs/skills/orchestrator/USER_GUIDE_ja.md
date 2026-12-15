@@ -308,6 +308,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 | agent の `Warning: …` | 未知のツール、別の scope、または違う model の宣言。`--auto cannot start this plan` で終わるのは最後のものだけ。 |
 | `Selection <name>: …; <source> request "<words>"; …` | 各 model の出所（`runtime`、`environment`、`skill`）を、あなたの言葉で示す。 |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | それは意図した model か。 |
+| `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | あなたの文書から書かれたステップが、あなたが書いた `(model:)`、`(thinking:)`、`(agent:)`、`(pj:)`、`(workflow-step:)`、auto-* の印を落とした（継続 plan では、そのステップが元にする項目の印）。その印なしで走らせてよいときだけ承認する。 |
 | `Automatic:`, `Decider:` | `none` か `--auto=N`、`human` か `llm`。 |
 | `Cost forecast: …` | 元の項目、plan のステップ、委譲、親ステップ、グループ、使った step-design の起動。ループで挿入されるターンは見込まない（`conditional 0`）。 |
 | `Work place:`, `Changed files: observed in <repo>` | ターンが作業する場所。編集するターン（`execute`、親ステップ）が変更したファイルが記録される。 |
@@ -372,6 +373,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 - 解決が `exact` でない
 - agent が別の model を宣言している
+- ステップが、あなたの文書の印を落とした（`Warning: marks the document gives and no step carries`）
 - 継続 plan を前の run と対応付けられない、または自動での開始が認められていない
 
 `Same todolist:` が開始済みの run を名指していれば、run はどのターンよりも前に `needs-human` で止まる。step-design 子が書いたステップが `--auto` に乗るのは継続 plan の中だけで、そうしたターンにはそれぞれ、文書が求めていない作業は承認されていないと伝えられる。

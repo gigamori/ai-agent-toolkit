@@ -75,7 +75,7 @@ Run these once per invocation, in order, before Step 0.
 
 Flags:
 
-- `--auto[=N]`: the first plan starts without being presented, and up to `N` plans made again for any cause but a changed resolution start the same way (`references/continuing.md`). `--auto` alone is `N` = 2; `--auto=0` lets the first plan alone go ahead. It becomes `init`'s `auto`, and code keeps the count. Only what a plan pins exactly rides it: a model, thinking or agent resolution that is not an `exact` match, an agent whose declared model differs from the turn's, or a plan the code cannot match to the run it continues makes `approve` refuse, and the plan is presented instead. `--plan` together with `--auto` is `blocked` before anything is written. A follow-up run never carries `--auto`.
+- `--auto[=N]`: the first plan starts without being presented, and up to `N` plans made again for any cause but a changed resolution start the same way (`references/continuing.md`). `--auto` alone is `N` = 2; `--auto=0` lets the first plan alone go ahead. It becomes `init`'s `auto`, and code keeps the count. Only what a plan pins exactly rides it: a model, thinking or agent resolution that is not an `exact` match, an agent whose declared model differs from the turn's, a mark of the document that no step of `steps.md` carries, or a plan the code cannot match to the run it continues makes `approve` refuse, and the plan is presented instead. `--plan` together with `--auto` is `blocked` before anything is written. A follow-up run never carries `--auto`.
 - `--plan`: the step-design child decides the steps from whatever the input is: a finished todolist, a spec with no numbered list, one instruction (Making the plan, 2). Then the plan is presented and the turn ends, as without `--auto`; a later execution command runs it. A request too vague to plan gets your question instead of a reject (Step 0).
 - `--roles` or `--roles=always`: infer and attach a fitting role to every turn. Default: no inferred roles; a role the todolist states is kept.
 - `--workflow=<name>`: load `workflows/<name>.md` for recommended step guidance. A spec name declared inside the todolist document counts the same. A spec supplies defaults and warnings only; the todolist is authoritative and Step 0 is unchanged.
@@ -185,7 +185,7 @@ Then end your turn. Without `--auto`, a presented plan waiting is the correct re
 
 `approve` prints `OK approve plan=<id> hash=<hash> kind=<kind>`; the run has started, go to Running the plan. Exit 1:
 - `the source of plan … changed since init`, or `the document plan …'s steps were written from changed since init`: the plan is dropped; make it again from step 1 and present it;
-- under `--auto`, a refusal that names an inexact selection, an agent's declared model or the run it continues: present the plan (step 7, Present) and wait for a `user-plan` approval; a non-interactive run stops `needs-human` there, quoting the message;
+- under `--auto`, a refusal that names an inexact selection, an agent's declared model, marks of the document that no step carries or the run it continues: present the plan (step 7, Present) and wait for a `user-plan` approval; a non-interactive run stops `needs-human` there, quoting the message;
 - `needs-human: plan … was already started`: it was approved before (an earlier `approve` whose output you lost); go to Running the plan;
 - any other message beginning `needs-human:`: stop `needs-human` before any turn, quoting it;
 - anything else: `blocked`, quoting it.

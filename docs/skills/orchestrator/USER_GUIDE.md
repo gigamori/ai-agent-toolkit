@@ -308,6 +308,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 | `Warning: …` on an agent | Unknown tools, another scope, or a differing declared model; only the last ends `--auto cannot start this plan`. |
 | `Selection <name>: …; <source> request "<words>"; …` | Where each model came from (`runtime`, `environment`, `skill`), in your words. |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | Is that the model you meant? |
+| `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | Steps written from your document lost a `(model:)`, `(thinking:)`, `(agent:)`, `(pj:)`, `(workflow-step:)` or auto-* mark you wrote (in a continuing plan, on the items its steps come from). Approve only if the steps should run without it. |
 | `Automatic:`, `Decider:` | `none` or `--auto=N`; `human` or `llm`. |
 | `Cost forecast: …` | Source items, plan steps, delegations, parent steps, groups, step-design launches used. Loop-inserted turns are not forecast (`conditional 0`). |
 | `Work place:`, `Changed files: observed in <repo>` | Where turns work; editing turns' (`execute`, parent step) changed files will be recorded. |
@@ -372,6 +373,7 @@ The first plan starts unpresented, and the session names `r0-table.md` in its fi
 
 - a resolution is not `exact`;
 - an agent declares another model;
+- the steps lost a mark your document gives (`Warning: marks the document gives and no step carries`);
 - a continuing plan cannot be matched to its earlier run, or was not granted an automatic start.
 
 If `Same todolist:` names a started run, the run stops `needs-human` before any turn. Steps the step-design child wrote ride `--auto` only in a continuing plan, and each such turn is told that work your document does not ask for is not approved.

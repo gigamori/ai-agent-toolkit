@@ -126,6 +126,21 @@ function autoOf(from, number) {
   return found === undefined ? null : found.mark;
 }
 
+function droppedMarks(plan) {
+  const from = plan.source.from;
+  if (!isObject(from) || !Array.isArray(from.marks)) return [];
+  const named = new Set(plan.items.flatMap((item) => item.origins ?? []));
+  const carried = new Set(plan.items.flatMap((item) => marksOfLine(item.text.split("\n", 1)[0])));
+  const found = [];
+  for (const { item, mark } of from.marks) {
+    if ((plan.continues !== null && !named.has(item)) || carried.has(mark)) continue;
+    const last = found[found.length - 1];
+    if (last !== undefined && last.item === item) last.marks.push(mark);
+    else found.push({ item, marks: [mark] });
+  }
+  return found.map(({ item, marks }) => `document item ${item}: ${marks.join(", ")}`);
+}
+
 function marksCarried(table) {
   const from = table.source.from;
   if (from === undefined) {
@@ -253,6 +268,8 @@ function planTable(id, hash, plan, run, scan) {
     lines.push(`Selection ${name}: ${selectionCell(selection)}; ${selection.source} request "${asked}"; ${selection.granularity}${selection.resolutionRef === null ? "" : `; resolution ${selection.resolutionRef}`}`);
     if (selection.match !== "exact") lines.push(`Warning: selection ${name} matched its request as ${selection.match}, not exact: --auto cannot start this plan`);
   }
+  const dropped = droppedMarks(plan);
+  if (dropped.length > 0) lines.push(`Warning: marks the document gives and no step carries (${dropped.join("; ")}): --auto cannot start this plan`);
   lines.push(`Automatic: ${plan.auto === null ? "none" : `--auto=${plan.auto}`}`);
   lines.push(`Decider: ${plan.decider}`);
   const sourceItems = isObject(plan.source.from) ? plan.source.from.items : plan.items.length;
@@ -524,6 +541,10 @@ function opApprove(args) {
   const agentStops = kind === "auto-invocation" ? agentWarnings(found.plan).filter((warning) => warning.autoStops) : [];
   if (agentStops.length > 0) {
     throw new Refusal(`needs-human: ${agentStops.map((warning) => warning.text).join("; ")}: present plan ${planId} and wait for the user's approval`);
+  }
+  const dropped = kind === "auto-invocation" ? droppedMarks(found.plan) : [];
+  if (dropped.length > 0) {
+    throw new Refusal(`needs-human: no step carries these marks of the document: ${dropped.join("; ")}: present plan ${planId} and wait for the user's approval`);
   }
   const continues = found.plan.continues ?? null;
   if (kind === "auto-invocation" && continues !== null) {
