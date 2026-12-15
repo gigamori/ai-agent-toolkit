@@ -732,12 +732,12 @@ function piSession(staged, text, stopReason = 'stop', tools = [], usage = null) 
   return slashed(file);
 }
 
-function ccTranscript(staged, description, text, tools = []) {
+function ccTranscript(staged, description, text, tools = [], prompt = null) {
   const agents = path.join(ccConfig, 'projects', 'proj', staged.env.CLAUDE_CODE_SESSION_ID, 'subagents');
   fs.mkdirSync(agents, { recursive: true });
   const id = `a${++counter}`;
   fs.writeFileSync(path.join(agents, `agent-${id}.meta.json`), JSON.stringify({ description }));
-  const entries = [];
+  const entries = prompt === null ? [] : [{ type: 'user', message: { role: 'user', content: prompt } }];
   tools.forEach((tool, index) => {
     entries.push({ type: 'assistant', message: { id: `c${index}`, role: 'assistant', content: [{ type: 'tool_use', id: `t${index}`, name: tool.name ?? 'Bash', input: { command: tool.command } }], stop_reason: 'tool_use' } });
     if (tool.result !== undefined) entries.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${index}`, is_error: tool.result.error, content: tool.result.text } ] } });
@@ -791,6 +791,25 @@ test('on Claude Code the code finds the record by the attempt description', () =
     const after = next(staged, cc);
     assert.equal(after.action, expected === 'match' ? 'judge' : 'stop', JSON.stringify(after));
   }
+});
+
+test('on Claude Code the prompt the child received is compared with the one next returned, in the judgement material and in the report', () => {
+  const seen = [];
+  for (const [mutate, expected] of [[(prompt) => prompt, 'match'], [(prompt) => `${prompt} `, 'mismatch'], [null, 'unknown']]) {
+    const staged = stage({ host: cc });
+    const { entry, reply } = sendOne(staged, dispatchOne(staged, cc), { host: cc });
+    ccTranscript(staged, entry.args.description, reply, [], mutate === null ? null : mutate(entry.args.prompt));
+    record(staged, { kind: 'response', attempt: entry.attempt, reply });
+    assert.equal(recordChecks(staged, entry.attempt)[0].verdict, 'match');
+    assert.equal(recordChecks(staged, entry.attempt)[0].prompt, expected);
+    record(staged, { kind: 'observation', attempt: entry.attempt, what: 'deny-scan', verdict: 'CLEAN' });
+    const judge = next(staged, cc);
+    assert.equal(judge.action, 'judge', JSON.stringify(judge));
+    assert.equal(judge.attempts[0].material.prompt_sent, expected);
+    const report = cli(['report', '--run', staged.dir], scriptsDir, staged.env).out;
+    seen.push(expected === 'mismatch' ? /Prompt sent differs from the one next returned: 01#1/.test(report) : !/Prompt sent differs/.test(report));
+  }
+  assert.deepEqual(seen, [true, true, true], 'the report names an attempt whose prompt differs, and only that');
 });
 
 test('two runs in one Claude Code session give the same turn different descriptions, so each reply is checked against its own record', () => {

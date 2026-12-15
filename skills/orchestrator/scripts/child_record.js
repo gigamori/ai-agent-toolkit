@@ -28,7 +28,9 @@
 // above), piTools / ccTools (the names of the tools the host gave the child:
 // on Pi the `toolsAdded` of every system message, on Claude Code the
 // `shape.tools` of every api-request-shape entry; null when the record holds
-// none), piCommands / ccCommands and piUsage / ccUsage; and writeRecord.
+// none), piCommands / ccCommands, piUsage / ccUsage and ccPrompt (the first
+// user message of a Claude Code record: the prompt the child received); and
+// writeRecord.
 //
 // Node's standard library only.
 
@@ -137,6 +139,17 @@ function ccReply(file) {
       stopReason: group.stopReason || "-",
       clean: group.handed || group.stopReason === null || group.stopReason === CC_CLEAN_STOP,
     };
+  }
+  return null;
+}
+
+function ccPrompt(file) {
+  for (const { entry } of jsonLines(file)) {
+    const message = entry.message;
+    if (entry.type !== "user" || !message || message.role !== "user") continue;
+    if (typeof message.content === "string") return message.content;
+    const texts = (Array.isArray(message.content) ? message.content : []).map(textOf).filter((text) => text !== null);
+    if (texts.length > 0) return texts.join("\n");
   }
   return null;
 }
@@ -313,4 +326,4 @@ function writeRecord({ out, source, reply, deliverable }) {
   return { state, request };
 }
 
-module.exports = { piReply, ccReply, piTools, ccTools, piCommands, ccCommands, piUsage, ccUsage, writeRecord };
+module.exports = { piReply, ccReply, ccPrompt, piTools, ccTools, piCommands, ccCommands, piUsage, ccUsage, writeRecord };

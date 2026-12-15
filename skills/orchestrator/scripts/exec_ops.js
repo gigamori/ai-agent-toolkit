@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -135,6 +136,15 @@ function observeTreeAfter(st, attemptId) {
   appendRecord(st.ledgerFile, { record: "observation", attempt: attemptId, what: "tree-after", ...found, by: "code", at: Date.now() });
 }
 
+function observeIssued(st, calls) {
+  if (st.plan.host.harness !== "cc") return;
+  const at = Date.now();
+  for (const entry of calls) {
+    if (typeof entry.args.prompt !== "string") continue;
+    appendRecord(st.ledgerFile, { record: "observation", attempt: entry.attempt, what: "issued", prompt_sha256: crypto.createHash("sha256").update(entry.args.prompt).digest("hex"), by: "code", at });
+  }
+}
+
 function buildCalls(st, decided, write) {
   return decided.turns.filter((entry) => entry.mode !== null).map((entry) => {
     const again = entry.restart ?? entry.relaunch;
@@ -198,6 +208,7 @@ function nextAction(run, hooks = {}) {
     withToken: true,
   });
   if (!result.won) return lostClaim(run);
+  observeIssued(st, calls);
   observeTreeBefore(st, decided.turns, calls);
   return { action: "dispatch", group: decided.group, token: result.token, calls };
 }
@@ -545,6 +556,8 @@ function opReport(args) {
       lines.push(`- ${view.id} ${view.effective}: ${changed}; report ${view.reported === null ? "-" : view.reported.file}`);
     }
   }
+  const drifted = decided.views.filter((view) => view.prompt === "mismatch").map((view) => view.id);
+  if (drifted.length > 0) lines.push("", `Prompt sent differs from the one next returned: ${drifted.join(", ")} (the child\x27s record shows another first message)`);
   lines.push("", "Cost (counted from the ledger and the child records; nothing is estimated):", ...costLines(costOf(st, decided)));
   process.stdout.write(`${lines.join("\n")}\n`);
   return 0;

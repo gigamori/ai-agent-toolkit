@@ -1,11 +1,12 @@
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
 const { Refusal, foldPath } = require("./gate_util");
 const { delegationTranscripts } = require("./cc_transcripts");
-const { ccCommands, ccReply, ccUsage, piCommands, piReply, piUsage, writeRecord } = require("./child_record");
+const { ccCommands, ccPrompt, ccReply, ccUsage, piCommands, piReply, piUsage, writeRecord } = require("./child_record");
 const { FILE_LIMIT } = require("./work_tree");
 const { canonical, holds, planHash, readRecords, replay } = require("./run_state");
 const { deliverablePath } = require("./turn_call");
@@ -159,7 +160,22 @@ function checkRecordReply(run, attempt, turn) {
   if (source.none !== undefined) return { verdict: "none", detail: source.none };
   const read = readRecordReply(source);
   if (read.none !== undefined) return { verdict: "none", detail: read.none };
-  return { verdict: sameReply(read.reply.text, attempt.response.reply) ? "match" : "mismatch", source: slashed(source.file) };
+  const found = { verdict: sameReply(read.reply.text, attempt.response.reply) ? "match" : "mismatch", source: slashed(source.file) };
+  if (attempt.claim.data.harness === "cc") found.prompt = promptCheck(attempt, source.file);
+  return found;
+}
+
+function promptCheck(attempt, file) {
+  const issued = attempt.observations.find((row) => row.what === "issued");
+  if (issued === undefined) return "unknown";
+  let prompt;
+  try {
+    prompt = ccPrompt(file);
+  } catch {
+    return "unknown";
+  }
+  if (prompt === null) return "unknown";
+  return crypto.createHash("sha256").update(prompt).digest("hex") === issued.prompt_sha256 ? "match" : "mismatch";
 }
 
 function lastReplyPath(run, turn, n) {
@@ -217,6 +233,7 @@ function viewOf(st, attempt, now) {
     refusal: attempt.observations.find((row) => row.what === "launch-refused") ?? null,
     late: attempt.late !== undefined,
     record: (attempt.observations.find((row) => row.what === "record-reply") ?? { verdict: null }).verdict,
+    prompt: (attempt.observations.find((row) => row.what === "record-reply") ?? { prompt: null }).prompt ?? null,
   };
   if (phase === "responded") {
     view.reported = parseReply(attempt.response.reply);
@@ -677,6 +694,7 @@ function materialOf(st, view) {
     deliverable: { path: slashed(file), exists, bytes, headings: exists ? headingsOf(text) : [] },
     verification: section === null || section === "" ? null : section,
     deny_scan: view.scan === null ? null : view.scan.verdict,
+    prompt_sent: view.prompt ?? "unknown",
     self_reported: ["reply", "verification"],
     commands,
     changed_files: tree.changed ?? null,

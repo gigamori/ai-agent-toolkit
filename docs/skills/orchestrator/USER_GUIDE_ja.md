@@ -454,6 +454,7 @@ Pi では、`subagent` ツール自身の説明が指示するとおり、セッ
 
 - ステップの本文
 - 返答の status、ファイル、要旨と、返答が子自身の記録と一致するか
+- Claude Code では、子が受け取った prompt が `next` の返したものと同じか（`prompt_sent`: `match`・`mismatch`・`unknown`）。違うときは `report` にも `Prompt sent differs from the one next returned: <試行>` と出る
 - deliverable があるか、そのサイズと見出し
 - その `## Verification` 節
 - Claude Code では、拒否検査の判定

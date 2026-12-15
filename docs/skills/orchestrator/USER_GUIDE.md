@@ -454,6 +454,7 @@ On Pi the session may steer a running child, as the `subagent` tool's own descri
 
 - the step's text;
 - the reply's status, file and gist, and whether the reply matches the child's own record;
+- on Claude Code, whether the prompt the child received is the one `next` returned (`prompt_sent`: `match`, `mismatch` or `unknown`); a difference is also named in `report` as `Prompt sent differs from the one next returned: <attempts>`;
 - whether the deliverable exists, with its size and headings;
 - its `## Verification` section;
 - on Claude Code, the denial check's verdict;

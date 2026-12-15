@@ -150,6 +150,17 @@ test('cc: a Bash call that the record also repeats in an api-request-blob entry 
   assert.deepEqual(record.ccCommands(file), [{command:'ls /w', outcome:'ok', exit:null}]);
 });
 
+test('cc: the prompt a child received is the first user message of its record, as a string or as text blocks', () => {
+  const make = (content) => jsonl(fresh('prompt.jsonl'), [
+    {type:'attachment', message:{role:'user', content:'not a message'}},
+    {type:'user', message:{role:'user', content}},
+    {type:'user', message:{role:'user', content:[{type:'tool_result', tool_use_id:'x', content:'later'}]}},
+  ]);
+  assert.equal(record.ccPrompt(make('first\nprompt')), 'first\nprompt');
+  assert.equal(record.ccPrompt(make([{type:'text', text:'a'}, {type:'text', text:'b'}])), 'a\nb');
+  assert.equal(record.ccPrompt(jsonl(fresh('none.jsonl'), [{type:'assistant', message:{id:'m', role:'assistant', content:[]}}])), null);
+});
+
 test('cc: a SubagentHandback without a text message is not a reply', () => {
   const {state} = ccExtract([
     {type:'assistant', message:{id:'m1', role:'assistant', content:[{type:'tool_use', id:'h1', name:'SubagentHandback', input:{}}], stop_reason:'tool_use'}},
