@@ -136,7 +136,6 @@ ai-agent-toolkit/
 │       └── test-constraints.md Outside-world facts the skills/ test suites depend on
 ├── tests/                     Repo-wide checks owned by no plugin or skill
 │   ├── lint_test_knowledge.py Pre-test gate: no comments/docstrings, no unreachable refs
-│   ├── lint_launch_contract.py Lint: orchestrator's Pi CLI launch contract carries every common element
 │   └── .knowledge-allowlist   Violations frozen when that gate was introduced
 ├── LICENSE
 ├── README.md

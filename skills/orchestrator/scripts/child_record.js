@@ -1,10 +1,6 @@
-// child_record.js -- pulls what a delegated turn left in its own record into a
-// small file in the run directory, so that the orchestrator never reads the
-// record itself.
-//
-//   node child_record.js extract --out <file.md>
-//        (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>])
-//        [--deliverable <file.md>] [--label <text>]
+// child_record.js -- reads what a delegated turn left in its own record and
+// writes its last reply into a small file in the run directory, so that the
+// orchestrator never reads the record itself. A module only.
 //
 // The record is a Pi child session file (the `childSessionPath` that the
 // subagent tool's wait / status results carry), or, on Claude Code, the
@@ -15,33 +11,22 @@
 // the first text block of the last assistant message that has a text block
 // (Pi: getFinalOutput of the subagent tool), or the last text block of the
 // last message id that has one (Claude Code: what the Agent tool returns).
-// It is written byte for byte after a fixed marker line, up to the end of the
-// file, with nothing added. `reply:` says whether that message ended cleanly
+// writeRecord writes it byte for byte after a fixed marker line, up to the end
+// of the file, with nothing added. `reply:` says whether that message ended cleanly
 // (`complete`), did not (`cut`), or the host's reply is empty or no assistant
 // message has a text block (`none`, and the body reads `(no reply)`). A Claude
 // Code message that carries no stop_reason at all is read as `complete`: the
-// extraction runs only for a child the host returned as completed.
+// record is read only for a child the host returned as completed.
 //
-// With --deliverable the `## Decision request` section of that file (to the
-// next heading of level 1 or 2 outside code fences) is copied verbatim above
-// the marker.
+// Given a deliverable, writeRecord copies its `## Decision request` section
+// (to the next heading of level 1 or 2 outside code fences) verbatim above the
+// marker. The output file is created, never overwritten.
 //
-// Prints one line, `OK child-record file=<out> source=<record> reply=<state>
-// decision-request=<copied|none|->`, and never any of the record's content.
-// With --label (one line of text, no newline) it prints a second line,
-// `child-record: <label>; file: <out>; reply: <state>`, that the caller copies
-// as it is into the run index and into a stop report.
-// The output file is created, never overwritten.
-//
-// Exit 0 written. Exit 1 refused (no record, unreadable, output exists).
-// Exit 64 usage. Exit 70 internal.
-//
-// Required as a module it runs nothing and gives the readers of a record:
-// piReply / ccReply (the last reply, as above) and piTools / ccTools (the
-// names of the tools the host gave the child: on Pi the `toolsAdded` of every
-// system message, on Claude Code the `shape.tools` of every api-request-shape
-// entry; null when the record holds none), and writeRecord, which writes the
-// file `extract` writes from a reply already read.
+// Exports the readers of a record: piReply / ccReply (the last reply, as
+// above), piTools / ccTools (the names of the tools the host gave the child:
+// on Pi the `toolsAdded` of every system message, on Claude Code the
+// `shape.tools` of every api-request-shape entry; null when the record holds
+// none), piCommands / ccCommands and piUsage / ccUsage; and writeRecord.
 //
 // Node's standard library only.
 
@@ -51,11 +36,9 @@ const fs = require("fs");
 const path = require("path");
 
 const util = require("./gate_util");
-const { delegationTranscripts } = require("./cc_transcripts");
 
-const { Refusal, UsageError, jsonLines, parseArguments, requireFlag, runCli } = util;
+const { Refusal, jsonLines } = util;
 
-const SCRIPT = "child_record";
 const MARKER = "--- last reply (verbatim, to the end of this file) ---";
 const NO_REPLY = "(no reply)";
 const PI_CLEAN_STOP = "stop";
@@ -291,46 +274,6 @@ function decisionRequest(file) {
   return start < 0 ? null : lines.slice(start).join("\n").replace(/\s+$/, "");
 }
 
-function readable(file) {
-  try {
-    return fs.statSync(file).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function opExtract(args) {
-  const { flags, positional } = parseArguments(args, ["out", "pi-session", "cc-desc", "cc-root", "deliverable", "label"]);
-  if (positional.length > 0) throw new UsageError(`unexpected argument: ${positional[0]}`);
-  const outGiven = requireFlag(flags, "out");
-  if (!path.isAbsolute(outGiven)) throw new UsageError(`--out must be an absolute path: ${outGiven}`);
-  if (!outGiven.endsWith(".md")) throw new UsageError(`--out must end in .md: ${outGiven}`);
-  const out = util.absolutePath(outGiven);
-  const pi = flags["pi-session"];
-  const cc = flags["cc-desc"];
-  if ((pi === undefined) === (cc === undefined)) throw new UsageError("give exactly one of --pi-session and --cc-desc");
-  if (flags["cc-root"] !== undefined && cc === undefined) throw new UsageError("--cc-root goes with --cc-desc");
-  const label = flags.label;
-  if (label !== undefined && (label.trim() === "" || /[\r\n]/.test(label))) throw new UsageError("--label must be one non-empty line");
-
-  let source;
-  if (pi !== undefined) {
-    source = util.absolutePath(pi);
-    if (!readable(source)) throw new Refusal(`no readable child session at ${source}`);
-  } else {
-    const root = flags["cc-root"] === undefined ? undefined : util.absolutePath(flags["cc-root"]);
-    const found = delegationTranscripts(cc, root);
-    if (found.transcripts.length === 0) throw new Refusal(found.reason);
-    source = found.transcripts[0];
-  }
-  const reply = pi !== undefined ? piReply(source) : ccReply(source);
-  const deliverable = flags.deliverable === undefined ? undefined : util.absolutePath(flags.deliverable);
-  const { state, request } = writeRecord({ out, source, reply, deliverable });
-  process.stdout.write(`OK child-record file=${out.split(path.sep).join("/")} source=${source.split(path.sep).join("/")} reply=${state} decision-request=${request}\n`);
-  if (label !== undefined) process.stdout.write(`child-record: ${label}; file: ${out.split(path.sep).join("/")}; reply: ${state}\n`);
-  return 0;
-}
-
 function writeRecord({ out, source, reply, deliverable }) {
   let request = "-";
   let section = null;
@@ -362,16 +305,4 @@ function writeRecord({ out, source, reply, deliverable }) {
   return { state, request };
 }
 
-const USAGE = [
-  `usage: node ${SCRIPT}.js extract --out <file.md> (--pi-session <session.jsonl> | --cc-desc <description> [--cc-root <dir>]) [--deliverable <file.md>] [--label <text>]`,
-];
-
 module.exports = { piReply, ccReply, piTools, ccTools, piCommands, ccCommands, piUsage, ccUsage, writeRecord };
-
-if (require.main === module) {
-  runCli(SCRIPT, USAGE, function main(args) {
-    const operation = args[0];
-    if (operation === "extract") return opExtract(args.slice(1));
-    throw new UsageError(`unknown operation: ${operation}`);
-  });
-}

@@ -8,22 +8,11 @@ OBS="$HERE/stop_observe.js"
 
 [ -f "$OBS" ] || { echo "stop_observe.js not found next to this script" >&2; exit 2; }
 command -v node >/dev/null 2>&1 || { echo "node not on PATH (the observer runs on it)" >&2; exit 2; }
-NODE="$(command -v node)"
-
-case "$(uname -s)" in
-  MINGW*|MSYS*) WINDOWS=1 ;;
-  *) WINDOWS=0 ;;
-esac
 
 WORK="$(mktemp -d)" && [ -d "$WORK" ] || { echo "mktemp -d failed (no temp dir to work in)" >&2; exit 2; }
 WORK="$(cd "$WORK" && { pwd -W 2>/dev/null || pwd; })"
-SPAWNED=""
 
 cleanup() {
-  local pid
-  for pid in $SPAWNED; do
-    taskkill //F //T //PID "$pid" >/dev/null 2>&1
-  done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -42,15 +31,6 @@ run_obs() {
   local errfile
   errfile="$(mktemp)"
   OUT="$(CLAUDE_CODE_SESSION_ID="$SESS" node "$OBS" "$@" 2>"$errfile")"
-  RC=$?
-  ERR="$(cat "$errfile")"
-  rm -f "$errfile"
-}
-
-run_obs_bare() {
-  local errfile
-  errfile="$(mktemp)"
-  OUT="$(PATH=/usr/bin CLAUDE_CODE_SESSION_ID= "$NODE" "$OBS" "$@" 2>"$errfile")"
   RC=$?
   ERR="$(cat "$errfile")"
   rm -f "$errfile"
@@ -368,176 +348,6 @@ printf '%s\n' "$TEXT_LINE" > "$T"
 cc_run "$CASE" "$CASE/no-such-dir/05-1" 'turn no run dir' stopped
 refusal "a stem in a missing directory is refused, not guessed" 1
 
-if [ "$WINDOWS" = 1 ]; then
-  start_sleeper() {
-    node -e 'setTimeout(()=>{},120000)' < /dev/null > /dev/null 2>&1 &
-    local msys=$! tries=0 win=""
-    while [ "$tries" -lt 50 ]; do
-      win="$(cat /proc/$msys/winpid 2>/dev/null)"
-      [ -n "$win" ] && break
-      sleep 0.1
-      tries=$((tries + 1))
-    done
-    SPAWNED="$SPAWNED $win"
-    SLEEPER="$win"
-  }
-
-  new_case w1
-  start_sleeper
-  P1="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$P1"
-  verdict_is "pids records a running process silently" "" 0
-  check "the record holds the PID, the image and the creation time" "$([ "$(json_of "$CASE/05-1-pids.json" processes.0.pid)" = "$P1" ] && [ "$(json_of "$CASE/05-1-pids.json" processes.0.image)" = "node.exe" ] && [[ "$(json_of "$CASE/05-1-pids.json" processes.0.created)" =~ ^[0-9]{17,19}$ ]] && echo 1 || echo 0)"
-
-  run_obs pids --stem "$CASE/05-1" "$P1"
-  refusal "processes are recorded once, at launch" 1
-  check "the refusal says they were already recorded" "$(has 'already' "$ERR")"
-
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 2
-  verdict_is "a recorded process that still runs: unconfirmed" "UNCONFIRMED" 1
-  check "the reason names it" "$(has "still running at the end of the window: $P1" "$ERR")"
-  check "the record marks the process as running" "$([ "$(json_of "$CASE/05-1-stop.json" processes.0.running)" = "true" ] && echo 1 || echo 0)"
-  check "the record says what it does not observe" "$(has 'outside the recorded set' "$(json_of "$CASE/05-1-stop.json" not_observed)")"
-
-  run_obs pids --stem "$CASE/05-1" "$P1"
-  refusal "no processes are recorded after the stop was observed" 1
-
-  new_case w2
-  start_sleeper
-  P2="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$P2"
-  taskkill //F //PID "$P2" >/dev/null 2>&1
-  run_obs pi-cli --stem "$CASE/05-1" --cause deadline --deadline 600 --window 5
-  verdict_is "the recorded process is gone: confirmed" "CONFIRMED" 0
-  check "the record keeps the cause and the deadline" "$([ "$(json_of "$CASE/05-1-stop.json" cause)/$(json_of "$CASE/05-1-stop.json" deadline)" = "deadline/600" ] && echo 1 || echo 0)"
-
-  new_case w3
-  start_sleeper
-  P3="$SLEEPER"
-  taskkill //F //PID "$P3" >/dev/null 2>&1
-  sleep 1
-  run_obs pids --stem "$CASE/05-1" "$P3"
-  refusal "a PID that is not running is not recorded" 1
-  check "nothing is written for it" "$([ ! -e "$CASE/05-1-pids.json" ] && echo 1 || echo 0)"
-
-  new_case w4
-  run_obs pids --stem "$CASE/05-1" 4
-  refusal "a process whose image or creation time cannot be read is not recorded" 1
-
-  new_case w5
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 1
-  verdict_is "no process set recorded at launch: unconfirmed" "UNCONFIRMED" 1
-  check "the reason says none was recorded" "$(has 'no process set was recorded' "$ERR")"
-
-  new_case w14
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 1
-  start_sleeper
-  P14="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$P14"
-  refusal "a stop that was observed with nothing recorded closes the launch: nothing is recorded afterwards" 1
-  check "no record appeared after the stop" "$([ ! -e "$CASE/05-1-pids.json" ] && echo 1 || echo 0)"
-
-  new_case w6
-  start_sleeper
-  A="$SLEEPER"
-  start_sleeper
-  B="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$A" "$B"
-  taskkill //F //PID "$A" >/dev/null 2>&1
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 2
-  verdict_is "one of two recorded processes still runs: unconfirmed" "UNCONFIRMED" 1
-  check "the reason names the one that runs" "$(has "$B" "$ERR")"
-
-  new_case w7
-  start_sleeper
-  A="$SLEEPER"
-  start_sleeper
-  B="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$A" "$B"
-  taskkill //F //PID "$A" //PID "$B" >/dev/null 2>&1
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 5
-  verdict_is "both recorded processes are gone: confirmed" "CONFIRMED" 0
-
-  new_case w8
-  start_sleeper
-  R1="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$R1"
-  node -e 'const f=process.argv[1];const r=JSON.parse(require("fs").readFileSync(f,"utf8"));r.processes[0].created="1";require("fs").writeFileSync(f,JSON.stringify(r))' "$CASE/05-1-pids.json"
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 5
-  verdict_is "a live process that carries the PID but was created at another time is not the recorded one" "CONFIRMED" 0
-
-  new_case w9
-  printf '{"processes":[{"pid":4,"image":"System","created":"1"}]}' > "$CASE/05-1-pids.json"
-  run_obs pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 1
-  verdict_is "a recorded process that cannot be read now still counts as running" "UNCONFIRMED" 1
-
-  new_case w10
-  start_sleeper
-  P10="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$P10"
-  taskkill //F //PID "$P10" >/dev/null 2>&1
-  run_obs_bare pi-cli --stem "$CASE/05-1" --cause ended --deadline 600 --window 1
-  verdict_is "with no way to identify processes nothing is confirmed" "UNCONFIRMED" 1
-
-  new_case w11
-  start_sleeper
-  P11="$SLEEPER"
-  run_obs_bare pids --stem "$CASE/05-1" "$P11"
-  refusal "with no way to identify processes none is recorded" 1
-
-  new_case w13
-  start_sleeper
-  D1="$SLEEPER"
-  run_obs pids --stem "$CASE/05-1" "$D1" "$D1"
-  check "the same PID given twice is recorded once" "$([ "$(json_of "$CASE/05-1-pids.json" processes.0.pid)" = "$D1" ] && [ -z "$(json_of "$CASE/05-1-pids.json" processes.1.pid)" ] && echo 1 || echo 0)"
-
-  new_case w12
-  run_obs pids --stem "$CASE/05-1" abc
-  refusal "a PID that is not a number is a usage error" 64
-  run_obs pids --stem "$CASE/05-1" 0
-  refusal "a PID of 0 is a usage error" 64
-  run_obs pids --stem "$CASE/05-1"
-  refusal "pids without a PID is a usage error" 64
-  run_obs pids --stem "$CASE/05-1" ""
-  refusal "an empty PID, as a failed translation leaves it, is a usage error" 64
-  check "the failed recordings left no file" "$([ ! -e "$CASE/05-1-pids.json" ] && echo 1 || echo 0)"
-
-  GITBASH="$(cygpath -u "${PROGRAMFILES:-C:/Program Files}")/Git/bin/bash.exe"
-  if [ -x "$GITBASH" ]; then
-    launch_through_wrapper() {
-      new_case "$1"
-      WRAP_STEM="$CASE/05-1"
-      export OBS WRAP_STEM
-      "$GITBASH" -c 'node -e "setTimeout(()=>{},120000)" < /dev/null &
-child=$!
-node "$OBS" pids --stem "$WRAP_STEM" "$(cat /proc/$child/winpid)" "$(cat /proc/$$/winpid)" || echo "processes not recorded" >&2
-wait $child' > /dev/null 2>&1 &
-      WRAP_MSYS=$!
-      local tries=0
-      while [ "$tries" -lt 100 ] && [ ! -f "$WRAP_STEM-pids.json" ]; do
-        sleep 0.1
-        tries=$((tries + 1))
-      done
-      WRAP_WIN="$(cat /proc/$WRAP_MSYS/winpid 2>/dev/null)"
-      SPAWNED="$SPAWNED $WRAP_WIN $(json_of "$WRAP_STEM-pids.json" processes.0.pid) $(json_of "$WRAP_STEM-pids.json" processes.1.pid)"
-    }
-
-    launch_through_wrapper x1
-    check "a launch line run by Git's bash records the CLI and the shell" "$([ "$(json_of "$WRAP_STEM-pids.json" processes.0.image)" = "node.exe" ] && [ -n "$(json_of "$WRAP_STEM-pids.json" processes.1.pid)" ] && echo 1 || echo 0)"
-    taskkill //F //T //PID "$WRAP_WIN" >/dev/null 2>&1
-    run_obs pi-cli --stem "$WRAP_STEM" --cause deadline --deadline 600 --window 10
-    verdict_is "the tree kill of the wrapper takes the recorded processes with it: confirmed" "CONFIRMED" 0
-
-    launch_through_wrapper x2
-    taskkill //F //PID "$WRAP_WIN" >/dev/null 2>&1
-    run_obs pi-cli --stem "$WRAP_STEM" --cause deadline --deadline 600 --window 2
-    verdict_is "killing only the root leaves the recorded CLI running: unconfirmed" "UNCONFIRMED" 1
-  else
-    skip "Git's bash wrapper is not installed here"
-  fi
-else
-  skip "process identity is read on Windows only: no pi-cli case runs here"
-fi
 
 echo
 echo "passed $PASS / $((N - SKIP)) (skipped $SKIP)"

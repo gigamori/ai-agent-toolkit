@@ -136,7 +136,6 @@ ai-agent-toolkit/
 │       └── test-constraints.md skills/ のテストが依存する外界の事実
 ├── tests/                     どの plugin / skill にも属さないリポジトリ全体のチェック
 │   ├── lint_test_knowledge.py テスト前ゲート: コメント/docstring 禁止・到達不能参照禁止
-│   ├── lint_launch_contract.py lint: orchestrator の Pi CLI 起動契約が共通要素をすべて持つこと
 │   └── .knowledge-allowlist   ゲート導入時に凍結した違反リスト
 ├── LICENSE
 ├── README.md

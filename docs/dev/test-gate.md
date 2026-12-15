@@ -49,8 +49,6 @@ repo-level runner, so the gate is one more check run by the same hand that runs 
 cd skills/xml-wf/scripts && uv run --no-project python -m unittest discover -s tests
 bash skills/orchestrator/scripts/watchdog_test.sh
 bash skills/orchestrator/scripts/deny_scan_test.sh
-bash skills/orchestrator/scripts/pi_reply_test.sh
-bash skills/orchestrator/scripts/pi_launch_test.sh
 bash skills/orchestrator/scripts/execution_profiles_test.sh
 bash skills/orchestrator/scripts/stop_observe_test.sh
 bash skills/orchestrator/scripts/judge_gate_test.sh
@@ -103,12 +101,7 @@ in scope today, counted in a checkout without the local-only skills under
 Outside this gate, and carrying no assurance from it: `plugins/llm-wiki/tests/` and
 `plugins/taskflow/tests/`, which have their own gates and their own constraints documents;
 `plugins/role-mode/`; and `tests/test_tracked_path_hygiene.py` at the repository root,
-which is a repo-wide lint rather than a skill's suite, and so is
-`tests/lint_launch_contract.py`, which checks that the Pi CLI launch contract in
-`skills/orchestrator/references/harness-pi.md` names every common element and that its
-launch line carries them in order (`uv run --no-project python tests/lint_launch_contract.py`,
-then the same command with `--self-test`). It scans that one document: xml-wf's
-`references/run-llm.md` carries no Pi CLI launch.
+which is a repo-wide lint rather than a skill's suite.
 
 The gate's own blind spots, printed on every run: a citation phrased without one of its
 citation verbs; a document name written bare, which a fixture spells exactly as a citation

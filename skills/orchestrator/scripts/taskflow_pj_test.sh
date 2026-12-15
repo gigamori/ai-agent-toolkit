@@ -200,7 +200,6 @@ expect_usage "a repeated --ws is a usage error" --ws "$r1" --ws "$r1" pa
 
 sid=0123456789ab
 other_sid=ffffffffffff
-runs_rel=tmp/runs
 
 sha_of() {
   printf '%s' "$1" | sha256sum | cut -d' ' -f1
@@ -238,7 +237,7 @@ task_at() {
 }
 
 want_next() {
-  printf '{"name":"%s","task":"%s","linked_at":"%s","sha256":"%s","items":%s,"prior_runs":%s}' "$1" "$2" "$3" "$4" "$5" "$6"
+  printf '{"name":"%s","task":"%s","linked_at":"%s","sha256":"%s","items":%s}' "$1" "$2" "$3" "$4" "$5"
 }
 
 crlf_of() {
@@ -253,7 +252,7 @@ sha_simple=$(sha_of "$body_simple")
 items_simple='["do it"]'
 
 want_simple() {
-  want_next "$1" "$2" "$3" "$sha_simple" "$items_simple" "${4:-[]}"
+  want_next "$1" "$2" "$3" "$sha_simple" "$items_simple"
 }
 
 r4="$base/r4"
@@ -317,13 +316,13 @@ detail
 - 2026-11-10T10:00:00+09:00 [s:$sid]: linked
 <!-- @log:end -->
 EOF
-expect_ok "next-steps: top-level items of every marker kind, indented lines and a sub-heading as continuations, text before the first item unused, the section ending at the log marker" "$(want_next l4 "$f" 2026-11-10T10:00:00+09:00 "$sha_shape" "$items_shape" '[]')" --ws "$r4" --next-steps "$sid" l4
+expect_ok "next-steps: top-level items of every marker kind, indented lines and a sub-heading as continuations, text before the first item unused, the section ending at the log marker" "$(want_next l4 "$f" 2026-11-10T10:00:00+09:00 "$sha_shape" "$items_shape")" --ws "$r4" --next-steps "$sid" l4
 
 newpj "$r4" l6
 f6=$(task_at "$r4" l6 1_in_progress 2026-11-10_shape.md)
 mkdir -p "$(dirname "$f6")"
 crlf_of "$f" > "$f6"
-expect_ok "next-steps: a CRLF task file gives the same items and sha256 as the same text with LF" "$(want_next l6 "$f6" 2026-11-10T10:00:00+09:00 "$sha_shape" "$items_shape" '[]')" --ws "$r4" --next-steps "$sid" l6
+expect_ok "next-steps: a CRLF task file gives the same items and sha256 as the same text with LF" "$(want_next l6 "$f6" 2026-11-10T10:00:00+09:00 "$sha_shape" "$items_shape")" --ws "$r4" --next-steps "$sid" l6
 
 newpj "$r4" l5
 f=$(task_at "$r4" l5 1_in_progress 2026-11-10_heading.md)
@@ -342,7 +341,7 @@ updated: 2026-11-01
 - 2026-11-10T10:00:00+09:00 [s:$sid]: linked
 <!-- @log:end -->
 EOF
-expect_ok "next-steps: the section heading may carry extra spaces after the hashes and an item may follow it directly" "$(want_next l5 "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- x\n')" '["x"]' '[]')" --ws "$r4" --next-steps "$sid" l5
+expect_ok "next-steps: the section heading may carry extra spaces after the hashes and an item may follow it directly" "$(want_next l5 "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- x\n')" '["x"]')" --ws "$r4" --next-steps "$sid" l5
 
 newpj "$r4" rg1
 f=$(task_at "$r4" rg1 1_in_progress 2026-11-10_outside.md)
@@ -466,35 +465,7 @@ updated: 2026-11-01
 - 2026-11-10T10:00:00+09:00 [s:$sid]: linked
 <!-- @log:end -->
 EOF
-expect_ok "next-steps: a line that only starts with the begin marker text does not end the Next Steps section" "$(want_next q4 "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- do it\n<!-- @log:begin --> is the begin marker\n- then this\n\n')" '["do it\n<!-- @log:begin --> is the begin marker","then this"]' '[]')" --ws "$r4" --next-steps "$sid" q4
-
-r5="$base/r5"
-mkroot "$r5"
-newpj "$r5" pr
-f=$(task_at "$r5" pr 1_in_progress 2026-11-10_pr.md)
-mklinked "$f" "- 2026-11-10T10:00:00+09:00 [s:$sid]: linked"
-runs="$r5/$runs_rel"
-mkdir -p "$runs/2026-11-03_gamma" "$runs/2026-11-02_beta" "$runs/2026-11-01_alpha" "$runs/2026-11-04_delta" "$runs/2026-11-05_eps" "$runs/2026-11-06_zeta" "$runs/2026-11-07_eta"
-backslashed=${f//\//\\}
-printf '%s\n' 'prose' "- taskflow-task: pr; file: $f; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-01_alpha/index.md"
-printf '%s\n' "taskflow-task: pr; file: $f; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-02_beta/index.md"
-printf '%s\n' "taskflow-task: pr; file: ${backslashed^^}; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-03_gamma/index.md"
-printf '%s\n' "taskflow-task: pr; file: $f; section: Next Steps; items: 1; sha256: $(sha_of different)" > "$runs/2026-11-04_delta/index.md"
-printf '%s\n' "taskflow-task: pr; file: $r5/other.md; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-05_eps/index.md"
-printf '%s\n' "note: taskflow-task: pr; file: $f; section: Next Steps; items: 1; sha256: $sha_simple" > "$runs/2026-11-06_zeta/index.md"
-prior=$(printf '["%s","%s","%s","%s"]' "$runs/2026-11-01_alpha" "$runs/2026-11-02_beta" "$runs/2026-11-03_gamma" "$runs/2026-11-04_delta")
-expect_ok "next-steps: prior runs are the run directories whose index records this file, whatever sha256 its Next Steps had, with or without a list marker, any slash style and letter case, in ascending order" "$(want_simple pr "$f" 2026-11-10T10:00:00+09:00 "$prior")" --ws "$r5" --next-steps "$sid" pr
-
-r6="$base/r6"
-mkroot "$r6"
-newpj "$r6" pr
-fq=$(task_at "$r6" pr 1_in_progress 2026-11-10_pr.md)
-mklinked "$fq" "- 2026-11-10T10:00:00+09:00 [s:$sid]: linked"
-mkdir -p "$r6/$runs_rel/2026-11-01_star" "$r6/sub/$runs_rel/2026-11-02_sub"
-printf '%s\n' "* taskflow-task: pr; file: $fq; section: Next Steps; items: 1; sha256: $sha_simple" > "$r6/$runs_rel/2026-11-01_star/index.md"
-printf '%s\n' "taskflow-task: pr; file: $fq; section: Next Steps; items: 1; sha256: $sha_simple" > "$r6/sub/$runs_rel/2026-11-02_sub/index.md"
-expect_ok "next-steps: a star list marker before taskflow-task is accepted in a run index" "$(want_simple pr "$fq" 2026-11-10T10:00:00+09:00 "$(printf '["%s"]' "$r6/$runs_rel/2026-11-01_star")")" --ws "$r6" --next-steps "$sid" pr
-expect_ok "next-steps: prior runs are read from the workspace's own tmp/runs, not from the root above it" "$(want_simple pr "$fq" 2026-11-10T10:00:00+09:00 "$(printf '["%s"]' "$r6/sub/$runs_rel/2026-11-02_sub")")" --ws "$r6/sub" --next-steps "$sid" pr
+expect_ok "next-steps: a line that only starts with the begin marker text does not end the Next Steps section" "$(want_next q4 "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- do it\n<!-- @log:begin --> is the begin marker\n- then this\n\n')" '["do it\n<!-- @log:begin --> is the begin marker","then this"]')" --ws "$r4" --next-steps "$sid" q4
 
 newpj "$r4" nl
 mklinked "$(task_at "$r4" nl 1_in_progress 2026-11-10_none.md)"
@@ -603,7 +574,7 @@ updated: 2026-11-01
 - 2026-11-10T10:00:00+09:00 [s:$sid]: linked
 <!-- @log:end -->
 EOF
-expect_ok "next-steps: a list item in a later level-two section is not a step: the section ends at the next level-two heading" "$(want_next sx "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- first step\n\n')" '["first step"]' '[]')" --ws "$r4" --next-steps "$sid" sx
+expect_ok "next-steps: a list item in a later level-two section is not a step: the section ends at the next level-two heading" "$(want_next sx "$f" 2026-11-10T10:00:00+09:00 "$(sha_of $'\n- first step\n\n')" '["first step"]')" --ws "$r4" --next-steps "$sid" sx
 
 expect_refused "next-steps: a project that does not exist is no-project" "taskflow_pj: no-project nosuch" --ws "$r4" --next-steps "$sid" nosuch
 expect_refused "next-steps: none is an invalid name" "taskflow_pj: invalid-name none" --ws "$r4" --next-steps "$sid" none

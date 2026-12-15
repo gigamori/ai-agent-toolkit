@@ -3,7 +3,6 @@
 // what it answered.
 //
 //   node judge_gate.js issue --stem <S> [--deliv <path>|-]
-//                            [--raw <raw.jsonl> --session-dir <dir>]   (pi-cli)
 //   node judge_gate.js check --stem <S> --reply "<allow|deny> <record path>"
 //
 // Why this exists: after an attempt stopped, whether the same work may run
@@ -28,18 +27,15 @@
 // exists), the stop record, and the transcripts -- each with its sha256, byte
 // and line counts, and writes the judge's prompt, then the manifest. If the
 // manifest turns out to exist by then (something other than `issue` wrote
-// it), it refuses with the prompt already written. Transcripts:
-//   cc      the ones the stop record lists (the turn's and those of every agent
-//           it started)
-//   pi-cli  the session file whose name carries the session id on the first
-//           line of --raw, found in --session-dir
+// it), it refuses with the prompt already written. The transcripts are the
+// ones the stop record lists (the turn's and those of every agent it started).
 // It prints one line and nothing else: the prompt's path and the facts to
 // delegate the judge with.
 //   <prompt> (judge, model=ultra, tools=Read,Grep,Write, record=<path>,
 //             timeout=900, description=<d>)
 // The judge is an ordinary turn of the harness: give it the model that
-// `ultra` resolves to, the tools listed (Pi CLI names: read,grep,write), the
-// timeout as its deadline, and -- on Claude Code -- the description verbatim,
+// `ultra` resolves to, the tools listed, the timeout as its deadline, and the
+// description verbatim,
 // because the turn watchdog finds its transcript by it. The message it gets is
 // "Read <prompt> and execute its instructions. Use only these tools: <tools>.
 // Reply to me with the single line it asks for." Nothing else.
@@ -88,7 +84,6 @@ const ATTEMPT_SUFFIX = /-(\d+)$/;
 const FIRST_ATTEMPT = "1";
 
 const FACET_CC = "cc";
-const FACET_PI_CLI = "pi-cli";
 const STOP_CONFIRMED = "CONFIRMED";
 const CAUSE_DEADLINE = "deadline";
 const CAUSE_ENDED = "ended";
@@ -105,7 +100,7 @@ const VERDICT_ALLOW = "ALLOW";
 const VERDICT_REFUSED = "REFUSED";
 
 const USAGE = [
-  "usage: judge_gate.js issue --stem <S> [--deliv <path>|-] [--raw <raw.jsonl> --session-dir <dir>]",
+  "usage: judge_gate.js issue --stem <S> [--deliv <path>|-]",
   "       judge_gate.js check --stem <S> --reply \"<allow|deny> <record path>\"",
 ];
 
@@ -193,31 +188,6 @@ function deadlineRefusal(deadline) {
   return refusal(`the attempt was stopped at its deadline of ${deadline} seconds and is never run again; split its step into smaller steps`);
 }
 
-function piSessionFile(rawArgument, sessionDirArgument) {
-  const raw = util.absolutePath(rawArgument);
-  let header;
-  try {
-    header = JSON.parse(fs.readFileSync(raw, "utf8").split("\n")[0]);
-  } catch {
-    throw refusal(`the raw stream ${raw} cannot be read as a Pi event stream, so the attempt's session cannot be found`);
-  }
-  if (!header || header.type !== "session" || typeof header.id !== "string" || !header.id) {
-    throw refusal(`the first line of ${raw} is not a session event with an id, so the attempt's session cannot be found`);
-  }
-  const directory = util.absolutePath(sessionDirArgument);
-  let names = [];
-  try {
-    names = fs.readdirSync(directory)
-      .filter((name) => name.endsWith(".jsonl") && name.includes(header.id));
-  } catch {
-    names = [];
-  }
-  if (names.length !== 1) {
-    throw refusal(`${names.length} session file(s) in ${directory} carry the session id ${header.id}; a judge needs exactly one transcript to read`);
-  }
-  return path.join(directory, names[0]);
-}
-
 function ccTranscriptFiles(stop) {
   const listed = Array.isArray(stop.transcripts) ? stop.transcripts : [];
   if (listed.length === 0) {
@@ -241,7 +211,7 @@ function confirmedStop(files) {
   if (stop.verdict !== STOP_CONFIRMED) {
     throw refusal("the stop of this attempt is not confirmed; an attempt whose stop is not confirmed is never run again");
   }
-  if (![FACET_CC, FACET_PI_CLI].includes(stop.facet)) {
+  if (stop.facet !== FACET_CC) {
     throw refusal(`the stop record names facet '${stop.facet}', which has no judge evidence here`);
   }
   const deadline = Number(stop.deadline);
@@ -276,24 +246,18 @@ function judgePrompt(files, listed, details) {
 }
 
 function issue(args) {
-  const { flags } = parseArguments(args, ["stem", "deliv", "raw", "session-dir"]);
+  const { flags } = parseArguments(args, ["stem", "deliv"]);
   const files = stemFiles(requireFlag(flags, "stem"));
   requireFirstAttempt(files);
   const stop = confirmedStop(files);
   if (stop.cause === CAUSE_DEADLINE) {
     throw deadlineRefusal(stop.deadline);
   }
-  if (stop.facet === FACET_PI_CLI) {
-    requireFlag(flags, "raw");
-    requireFlag(flags, "session-dir");
-  }
   if ([files.evidence, files.prompt, files.record].some((file) => fs.existsSync(file))) {
     throw refusal("a judge was already issued for this attempt; one attempt gets one judge, and its record is final");
   }
 
-  const transcripts = stop.facet === FACET_CC
-    ? ccTranscriptFiles(stop)
-    : [piSessionFile(flags.raw, flags["session-dir"])];
+  const transcripts = ccTranscriptFiles(stop);
   const deadline = Number(stop.deadline);
 
   const listed = evidenceSources(flags, files, transcripts)

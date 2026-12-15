@@ -153,10 +153,6 @@ dead deletes it. Nothing links back to it and no check fails when it drifts.
 - pi leaves a tool-spawned child alive when the parent is reaped by a plain
   `subprocess.run(timeout=)`: a Bash-tool `sleep 120` survived after node.exe was gone.
   The launcher has to kill the process tree. Observed 2026-07-30.
-- The `pi -p --mode json` stream fixtures under
-  `skills/orchestrator/scripts/fixtures/` are carved from a real stream captured
-  against pi 0.84.1 on 2026-08-13. Only long text and thinking bodies were trimmed and
-  toolResults emptied; every key and nesting level is as measured.
 - A skill whose `SKILL.md` frontmatter is not valid YAML is dropped from Pi's skill list,
   and the session runs without it. A bare double quote inside a double-quoted frontmatter
   value ended the YAML scalar: Pi's own `parseFrontmatter` rejected `skills/xml-wf/SKILL.md`
@@ -179,30 +175,7 @@ dead deletes it. Nothing links back to it and no check fails when it drifts.
   appends the notice), and on 2026-11-07 in one end-to-end arm whose orchestrator read the
   47,551-byte CRLF `run-llm.md` in one call and received it byte for byte, without a notice.
 
-## Git Bash on Windows — process ids, `node` and PowerShell
-
-- A bash `$!` in Git Bash is an MSYS process id, not a Windows one; `/proc/<pid>/winpid`
-  maps one to the other. A node process started in the background with `node -e … &` had
-  `$!` 142580, `/proc/$!/winpid` 27740 and a `process.pid` of 27740 as node itself
-  reported it; the shell's own `$$` mapped to 2828. Observed 2026-10-02 from Git Bash,
-  one run; no Git for Windows version was recorded.
-- Started from node as `usr/bin/bash.exe -c '<two statements>'` (`cat /proc/$$/winpid;
-  true`), the spawned child's `child.pid` equalled the shell's `/proc/$$/winpid` (25448 in
-  the one trial). With a lone command (`cat /proc/$$/winpid`) the two differed in all 4
-  trials (two shells, two runs each), for example 2636 and 30620. That fits bash
-  executing a lone command in place, which moves the shell's MSYS pid onto another
-  Windows process, but the cause was not measured. Observed 2026-10-02.
-- Git's `bin/bash.exe` is a wrapper: started from node with the same two-statement
-  script, `child.pid` was 25000 and the shell's winpid 26992. That the shell is the
-  wrapper's child is inferred from the mismatch and from a `taskkill /F /T` of the
-  wrapper's tree, after which both recorded process ids were gone within 0.2 s; no
-  parent pid was read. Observed 2026-10-02, one trial.
-- Reading a process through `powershell.exe` and
-  `[System.Diagnostics.Process]::GetProcessById`: a pid that does not exist raises
-  `ArgumentException`; a running one yields its name and its start time as a FILETIME;
-  pid 4 cannot be read; one call took 150 to 250 ms; a FILETIME is about 1.3e17, beyond
-  the exact range of a JavaScript number, so it has to travel as a string. Observed
-  2026-10-02 on Windows; the number of trials and the tool versions were not recorded.
+## Git Bash on Windows — temporary paths
 
 On Git Bash, the `judge_gate_test.sh` case for an MSYS citation refused
 `/tmp/...` under the default temporary mount (94 of 95 cases passed). Setting

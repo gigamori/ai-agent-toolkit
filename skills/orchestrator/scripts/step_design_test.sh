@@ -261,14 +261,14 @@ test('a steps block from a read-only child becomes steps.md, with the reply kept
   const dir = prepared();
   const record = piRecord({text:stepsReply});
   const out = ok(reply(dir, record));
-  assert.equal(out, `OK step-design attempt=1 result=steps file=${slash(path.join(dir, 'steps.md'))}\n`
-    + `step-design: attempt 1; record: ${slash(record)}; reply: complete; result: steps; model: claude-opus-5-5; deadline: 1200\n`);
+  assert.equal(out, `OK step-design attempt=1 result=steps file=${slash(path.join(dir, 'steps.md'))}\n`);
+  assert.ok(fs.readFileSync(path.join(dir, 'step-design-1-reply.md'), 'utf8').startsWith(`source: ${slash(record)}\n`), 'the reply file names the record it was read from');
   assert.equal(fs.readFileSync(path.join(dir, 'steps.md'), 'utf8'), `${stepsBody}\n`);
   assert.ok(fs.readFileSync(path.join(dir, 'step-design-1-reply.md'), 'utf8').endsWith(`--- reply (verbatim, to the end of this file) ---\n${stepsReply}`));
 });
 test('a document-list block becomes split-reasons.md for a list of more lines', () => {
   const dir = prepared();
-  assert.match(ok(reply(dir, piRecord({text:listReply}))), /result=document file=.*split-reasons\.md\n.*result: document;/);
+  assert.match(ok(reply(dir, piRecord({text:listReply}))), /^OK step-design attempt=1 result=document file=.*split-reasons\.md\n$/);
   assert.equal(fs.readFileSync(path.join(dir, 'split-reasons.md'), 'utf8'), `${reasonsBody}\n`);
   assert.ok(!fs.existsSync(path.join(dir, 'steps.md')));
   const empty = prepared();
@@ -295,7 +295,7 @@ for (const [name, text, reason] of badReplies) {
     const r = reply(dir, piRecord({text}));
     refused(r, /not taken, launch again: /);
     assert.match(r.stderr, reason);
-    assert.match(r.stdout, /^step-design: attempt 1; record: .*; reply: complete; result: refused;/m);
+    assert.equal(r.stdout, '');
     assert.deepEqual(files(dir), ['request.md', 'step-design-1-reply.md', 'step-design-1.json']);
   });
 }
@@ -304,7 +304,8 @@ test('a cut or missing reply is not taken', () => {
   const dir = prepared();
   const r = reply(dir, piRecord({text:null}));
   refused(r, /not taken, launch again: the reply is missing/);
-  assert.match(r.stdout, /reply: none; result: refused;/);
+  assert.equal(r.stdout, '');
+  assert.match(fs.readFileSync(path.join(dir, 'step-design-1-reply.md'), 'utf8'), /^reply: none$/m);
   assert.match(fs.readFileSync(path.join(dir, 'step-design-1-reply.md'), 'utf8'), /\(no reply\)$/);
 });
 test('one launch again is allowed, with the reason the first reply was not taken', () => {
@@ -357,7 +358,8 @@ test('the reply of the one launch again is not taken either: stop needs-human', 
   launched(dir, [...piArgs, ...doc(three, 1), '--plan', '--retry', 'no block']);
   const r = reply(dir, piRecord({text:'still nothing'}));
   refused(r, /not taken, stop needs-human: /);
-  assert.match(r.stdout, /^step-design: attempt 2;/m);
+  assert.equal(r.stdout, '');
+  assert.ok(fs.existsSync(path.join(dir, 'step-design-2-reply.md')), 'the second launch reply was read');
 });
 test('a plan made again and a drafted follow-up need the steps block; an earlier deliverable may keep its list', () => {
   refused(reply(prepared(doc(three, 1), ['--decision', decision]), piRecord({text:listReply})), /a plan made again needs the steps block/);
@@ -375,7 +377,7 @@ test('a document with no numbered list is not taken as written: launch again for
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'step-design-1.json'), 'utf8')).items, 0);
   const r = reply(dir, piRecord({text:'-----BEGIN DOCUMENT LIST-----\n-----END DOCUMENT LIST-----'}));
   refused(r, /not taken, launch again: the document has no numbered list to take as written, so the steps block is needed/);
-  assert.match(r.stdout, /^step-design: attempt 1; record: .*; reply: complete; result: refused;/m);
+  assert.equal(r.stdout, '');
   assert.deepEqual(files(dir), ['request.md', 'step-design-1-reply.md', 'step-design-1.json']);
   ok(reply(prepared(doc(bullets)), piRecord({text:stepsReply})));
 });
@@ -393,7 +395,7 @@ for (const [name, options, reason] of toolCases) {
     const r = reply(dir, record);
     refused(r, /not taken, stop blocked: /);
     assert.ok(r.stderr.includes(reason), r.stderr);
-    assert.match(r.stdout, /^step-design: attempt 1; record: .*; reply: -; result: tools;/m);
+    assert.equal(r.stdout, '');
     assert.deepEqual(files(dir), ['request.md', 'step-design-1-reply.md', 'step-design-1.json']);
     assert.equal(fs.readFileSync(path.join(dir, 'step-design-1-reply.md'), 'utf8'), `source: ${slash(record)}\nreply: -\ntools: refused, ${reason}\n`);
   });
@@ -475,7 +477,8 @@ const ccReply = (dir) => run(['reply', '--run', dir, '--cc-root', ccRoot], {env:
 test('a Claude Code child with read tools only gives its steps', () => {
   const dir = ccPrepared();
   ccRecord(dir, {});
-  assert.match(ok(ccReply(dir)), /result=steps file=.*\nstep-design: attempt 1; record: .*agent-a\d+\.jsonl; reply: complete; result: steps; model: opus; deadline: 1200\n$/);
+  assert.match(ok(ccReply(dir)), /^OK step-design attempt=1 result=steps file=.*\n$/);
+  assert.match(fs.readFileSync(path.join(dir, 'step-design-1-reply.md'), 'utf8'), /^source: .*agent-a\d+\.jsonl$/m);
   assert.equal(fs.readFileSync(path.join(dir, 'steps.md'), 'utf8'), `${stepsBody}\n`);
 });
 test('a Claude Code child whose list adds only the server-side advisor gives its steps', () => {

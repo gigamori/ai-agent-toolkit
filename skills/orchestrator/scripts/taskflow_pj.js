@@ -18,7 +18,7 @@
 // task whose newest such line is the latest instant is chosen. A time counts
 // only as YYYY-MM-DDTHH:MM:SS with Z or an offset; any other token is untimed
 // and ranks older than every timed one. Exit 0: one JSON line
-// {"name","task","linked_at","sha256","items","prior_runs"}. Exit 1 adds the
+// {"name","task","linked_at","sha256","items"}. Exit 1 adds the
 // reasons no-linked-task | tied-linked-tasks | linked-task-not-in-progress |
 // no-next-steps | empty-next-steps. After the reason line, a tie lists the tied
 // task files and linked-task-not-in-progress names the task and its folder,
@@ -33,8 +33,6 @@
 // plugins/taskflow/scripts/audit_progress.py, on text with newlines made LF; its
 // capture group is hashed. Each item is its first line without the list marker
 // plus its continuation lines, joined with LF, trailing blank lines removed.
-// prior_runs are the <ws>/tmp/runs/*/index.md directories whose taskflow-task
-// line names this task file and sha256.
 //
 // The root rule is that of plugins/taskflow/hooks/touched_capture.py
 // `_find_state_root`: the nearest ancestor of --ws, itself included, that
@@ -222,43 +220,6 @@ function stepsOf(text) {
   return { items, sha256 };
 }
 
-function norm(p) {
-  return p.replace(/\\/g, "/").toLowerCase();
-}
-
-function priorRuns(ws, task) {
-  const runsDir = path.join(path.resolve(ws), "tmp", "runs");
-  let names;
-  try {
-    names = fs.readdirSync(runsDir);
-  } catch {
-    return [];
-  }
-  const want = norm(task);
-  const out = [];
-  for (const name of names) {
-    const runDir = path.join(runsDir, name);
-    let text;
-    try {
-      text = fs.readFileSync(path.join(runDir, "index.md"), "utf8");
-    } catch {
-      continue;
-    }
-    const hit = text.split(/\r?\n/).some((line) => {
-      const m = /^(?:[-*] )?taskflow-task: (.*)$/.exec(line);
-      if (!m) return false;
-      const fields = {};
-      for (const part of m[1].split(/;\s*(?=(?:file|section|items|sha256):)/)) {
-        const kv = /^(file|sha256):\s*(.*?)\s*$/.exec(part);
-        if (kv) fields[kv[1]] = kv[2];
-      }
-      return fields.file !== undefined && norm(fields.file) === want;
-    });
-    if (hit) out.push(slashed(runDir));
-  }
-  return out.sort();
-}
-
 function nextSteps(root, ws, sid, name) {
   const top = latest(candidates(path.join(root, "_projects", name), sid));
   if (top.length === 0) return refuse([`taskflow_pj: no-linked-task ${name}`]);
@@ -280,7 +241,6 @@ function nextSteps(root, ws, sid, name) {
     linked_at: chosen.link.text,
     sha256,
     items,
-    prior_runs: priorRuns(ws, task),
   }) + "\n");
 }
 

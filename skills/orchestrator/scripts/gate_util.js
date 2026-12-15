@@ -3,7 +3,7 @@
 // nothing about what a stop or a judge record means -- that lives in the two
 // scripts.
 //
-// Node's standard library only, like pi_reply.js.
+// Node's standard library only.
 
 "use strict";
 

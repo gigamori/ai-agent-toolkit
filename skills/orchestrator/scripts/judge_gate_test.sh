@@ -231,52 +231,6 @@ usage_error "a flag given last with no value is a usage error, not a hang"
 run_gate check --stem "$WORK/x"
 usage_error "check without a reply is a usage error"
 
-mk_pi_attempt() {
-  CASE="$WORK/$1"
-  mkdir -p "$CASE/raw" "$CASE/sessions"
-  STEM="$CASE/05-1"
-  RAW="$CASE/raw/05-1.jsonl"
-  SD="$CASE/sessions"
-  SESSION_FILE="$SD/2026-10-02T00-00-00-000Z_11111111-aaaa.jsonl"
-  RECORD="$STEM-judge.md"
-  printf '{"type":"session","version":3,"id":"11111111-aaaa","timestamp":"%s","cwd":"x"}\n' "$T0" > "$RAW"
-  {
-    printf '{"type":"session","version":3,"id":"11111111-aaaa","timestamp":"%s","cwd":"x"}\n' "$T0"
-    printf '{"type":"message","id":"a1","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"writing"}]}}\n' "$T1"
-  } > "$SESSION_FILE"
-  printf '{"type":"session","version":3,"id":"22222222-bbbb","timestamp":"%s","cwd":"x"}\n' "$T0" > "$SD/2026-10-02T00-00-00-000Z_22222222-bbbb.jsonl"
-  mk_stop "$STEM" pi-cli "${2:-ended}" CONFIRMED '[]'
-}
-
-mk_pi_attempt p1
-run_gate issue --stem "$STEM" --raw "$RAW" --session-dir "$SD"
-check "Pi CLI: issue finds the attempt's session by the id on the raw stream's first line" "$([ "$RC" = "0" ] && [ "$(json_of "$STEM-evidence.json" files.1.kind)" = "transcript" ] && [ "$(has '11111111-aaaa' "$(json_of "$STEM-evidence.json" files.1.path)")" = "1" ] && echo 1 || echo 0)"
-check "Pi CLI: only that session is listed" "$([ "$(json_of "$STEM-evidence.json" files.1.kind)" = "transcript" ] && [ "$(json_of "$STEM-evidence.json" files.2.kind)" = "" ] && echo 1 || echo 0)"
-
-mk_pi_attempt p2
-run_gate issue --stem "$STEM"
-usage_error "Pi CLI: issue needs the raw stream and the session directory"
-
-mk_pi_attempt p3
-printf '{"type":"turn_end"}\n' > "$RAW"
-run_gate issue --stem "$STEM" --raw "$RAW" --session-dir "$SD"
-refused "Pi CLI: a raw stream without a session id: no judge"
-
-mk_pi_attempt p4
-rm -f "$SESSION_FILE"
-run_gate issue --stem "$STEM" --raw "$RAW" --session-dir "$SD"
-refused "Pi CLI: no session file for the id: no judge"
-
-mk_pi_attempt p5
-run_gate issue --stem "$STEM" --raw "$CASE/raw/missing.jsonl" --session-dir "$SD"
-refused "Pi CLI: a raw stream that does not exist: no judge"
-
-mk_pi_attempt p6
-STEM="$CASE/05-2"
-mk_stop "$STEM" pi-cli ended CONFIRMED '[]'
-run_gate issue --stem "$STEM" --raw "$RAW" --session-dir "$SD"
-refused "Pi CLI: a stem that is not an attempt's first run: no judge"
-
 issue_case c1
 allow_record
 ask

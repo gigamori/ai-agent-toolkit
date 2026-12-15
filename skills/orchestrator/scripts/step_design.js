@@ -44,8 +44,7 @@
 // more lines; a document with no numbered list needs the steps block). A file
 // an earlier attempt of this run wrote is replaced only while it still holds
 // what that attempt gave, and every such file is checked before any is
-// removed. It prints one `step-design:` line for the run index on every
-// outcome after the record is read.
+// removed.
 //
 // copy-edited copies a steps.md the user edited into a new run directory.
 //
@@ -388,7 +387,6 @@ function opReply(args) {
     if (found.transcripts.length === 0) throw new Refusal(found.reason);
     source = found.transcripts[0];
   }
-  const line = (reply, result) => `step-design: attempt ${attempt}; record: ${slash(source)}; reply: ${reply}; result: ${result}; model: ${launch.resolved_model}; deadline: ${launch.deadline}\n`;
   const tools = launch.harness === "pi" ? piTools(source) : ccTools(source);
   const allowed = READ_TOOLS[launch.harness];
   const extra = tools === null ? null : tools.filter((name) => !allowed.includes(name));
@@ -399,7 +397,6 @@ function opReply(args) {
     } catch (error) {
       throw new Refusal(`cannot create ${replyFile} (${(error && error.code) || "IO"})`);
     }
-    process.stdout.write(line("-", "tools"));
     throw new Refusal(tools === null
       ? "not taken, stop blocked: the child's record shows no list of its tools, so a child that may have held more than read tools is not trusted"
       : `not taken, stop blocked: the child held tools other than read tools (${extra.join(", ")})`);
@@ -414,7 +411,6 @@ function opReply(args) {
   }
   const again = attempt < MAX_ATTEMPTS ? "not taken, launch again" : "not taken, stop needs-human";
   const refuse = (reason) => {
-    process.stdout.write(line(state, "refused"));
     throw new Refusal(`${again}: ${reason}`);
   };
   if (state !== "complete") refuse(`the reply is ${state === "cut" ? "cut off" : "missing"}`);
@@ -441,7 +437,6 @@ function opReply(args) {
       held = null;
     }
     if (held === null || previous.get(name) !== held) {
-      process.stdout.write(line(state, "refused"));
       throw new Refusal(`not taken, stop blocked: ${name} in the run directory is not what an earlier launch of this run gave, so it is not replaced`);
     }
     replaced.push(file);
@@ -457,7 +452,6 @@ function opReply(args) {
   }
   const kind = block.kind === "steps" ? "steps" : "document";
   process.stdout.write(`OK step-design attempt=${attempt} result=${kind} file=${written.file === null ? "-" : slash(path.join(run, written.file))}\n`);
-  process.stdout.write(line(state, kind));
   return 0;
 }
 
