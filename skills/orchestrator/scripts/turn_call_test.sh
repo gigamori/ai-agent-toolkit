@@ -31,12 +31,26 @@ const SELECTION = {
   cc: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
 };
 
+const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
+
+function agentRecords(turns, host) {
+  const wanted = new Map([[host.agent + '\u0000', { name: host.agent, scope: null }]]);
+  for (const turn of turns) if (turn.mode !== null) wanted.set((turn.agent ?? host.agent) + '\u0000' + (turn.agentScope ?? ''), { name: turn.agent ?? host.agent, scope: turn.agentScope ?? null });
+  return [...wanted.values()]
+    .filter(({ name, scope }) => host.harness === 'cc' || name !== 'general-purpose' || scope !== null)
+    .map(({ name, scope }) => (host.harness === 'cc'
+      ? { name, scope: null, state: 'found', tools: null, disallowedTools: ['Agent'], grounds: 'the listing shows ' + name }
+      : { name, scope, state: 'found', effective_scope: scope, project_trusted: scope === null ? null : true, source: 'user', file: 'agents/' + name + '.md', tools: ['read', 'write', 'bash'], disallowedTools: null, model: null, grounds: 'resolve returned ' + name }));
+}
+
 function bound(input, host) {
   const selection = host.harness === 'pi' ? { ...SELECTION.pi, resolutionRef: host.expectedResolution } : { ...SELECTION.cc, model: host.model };
   return {
     ...input,
     host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800 },
     selections: { pro: selection, ...(input.selections ?? {}) },
+    route: ROUTE,
+    agents: input.agents ?? agentRecords(input.turns, host),
     turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
   };
 }

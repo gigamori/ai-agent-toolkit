@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const { renderResolutions } = require("./binding");
+const { renderPolicy, renderResolutions } = require("./binding");
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { canonical, readRecords } = require("./run_state");
 const { decide, loadRun } = require("./exec_state");
@@ -70,22 +70,21 @@ function keyOf(line) {
   }
 }
 
-function resolutionProblems(run, planId, plan) {
-  const file = path.join(run, "resolutions.jsonl");
+function evidenceProblems(run, name, planId, wanted) {
+  const file = path.join(run, name);
   let held;
   try {
     held = fs.readFileSync(file, "utf8");
   } catch {
-    return [`resolutions.jsonl cannot be read: the evidence of plan ${planId}'s selections is missing`];
+    return [`${name} cannot be read: the evidence of plan ${planId} is missing`];
   }
-  const wanted = renderResolutions(planId, plan);
   if (held === wanted) return [];
   const have = held.split("\n").filter((line) => line !== "");
   const want = wanted.split("\n").filter((line) => line !== "");
   const found = [];
-  for (const line of want) if (!have.includes(line)) found.push(`resolutions.jsonl has no line equal to the plan's ${keyOf(line)}`);
-  for (const line of have) if (!want.includes(line)) found.push(`resolutions.jsonl holds a line the plan does not derive: ${keyOf(line)}`);
-  return found.length > 0 ? found : ["resolutions.jsonl holds the plan's lines in another order or repeats a line"];
+  for (const line of want) if (!have.includes(line)) found.push(`${name} has no line equal to the plan's ${keyOf(line)}`);
+  for (const line of have) if (!want.includes(line)) found.push(`${name} holds a line the plan does not derive: ${keyOf(line)}`);
+  return found.length > 0 ? found : [`${name} holds the plan's lines in another order or repeats a line`];
 }
 
 function opAudit(args) {
@@ -103,7 +102,11 @@ function opAudit(args) {
     return ok;
   };
   const planned = entries.find((entry) => entry.record.record === "plan");
-  if (planned !== undefined) for (const text of resolutionProblems(run, planned.record.id, planned.record.plan)) check(false, planned, text);
+  if (planned !== undefined) {
+    const { id, plan } = planned.record;
+    const evidence = [["resolutions.jsonl", renderResolutions(id, plan)], ["policy.jsonl", renderPolicy(id, plan)]];
+    for (const [name, wanted] of evidence) for (const text of evidenceProblems(run, name, id, wanted)) check(false, planned, text);
+  }
   const happened = new Map();
   const claims = [];
   const sent = [];

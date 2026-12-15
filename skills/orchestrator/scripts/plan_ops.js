@@ -10,12 +10,13 @@ const { deliverablePath } = require("./turn_call");
 const { editsTree, loadRun } = require("./exec_state");
 const { workTree } = require("./work_tree");
 const { resolveProject } = require("./taskflow_pj");
-const { bindTurns, inexactSelections, normalizeHost, normalizeSelections, renderResolutions, selectionCell } = require("./binding");
+const { agentLine, agentWarnings, bindTurns, checkAgents, inexactSelections, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections, renderPolicy, renderResolutions, selectionCell } = require("./binding");
 
 const LEDGER = "ledger.jsonl";
 const RESOLUTIONS = "resolutions.jsonl";
+const POLICY = "policy.jsonl";
 const TURN_KEY = /^[0-9]{2,}$/;
-const INPUT_FIELDS = ["plan", "approvalRef", "source", "items", "userEdited", "workflowSpec", "turns", "gates", "groups", "ws", "auto", "decider", "continues", "host", "selections"];
+const INPUT_FIELDS = ["plan", "approvalRef", "source", "items", "userEdited", "workflowSpec", "turns", "gates", "groups", "ws", "auto", "decider", "continues", "host", "selections", "route", "agents"];
 const DECIDERS = ["human", "llm"];
 const TURN_FIELDS = ["key", "mode", "role", "part", "inputs", "effort", "agent", "agentScope", "project", "selection", "deadline"];
 const GATE_FIELDS = ["target", "holds", "carries"];
@@ -293,7 +294,9 @@ function planTable(id, hash, plan, run, scan) {
   }
   const lines = [`Plan ${id} (hash ${hash})`, "", `| ${header.join(" | ")} |`, `| ${header.map(() => "---").join(" | ")} |`,
     ...rows.map((row) => `| ${row.map(cell).join(" | ")} |`), ""];
-  lines.push(`Route: native subagent on ${plan.host.harness === "pi" ? "Pi" : "Claude Code"}; default agent ${plan.host.agent}`);
+  lines.push(`Route: native subagent on ${plan.host.harness === "pi" ? "Pi" : "Claude Code"} (${plan.route.state}); default agent ${plan.host.agent}`);
+  for (const record of plan.agents) lines.push(agentLine(record));
+  for (const warning of agentWarnings(plan)) lines.push(`Warning: ${warning.text}${warning.autoStops ? ": --auto cannot start this plan" : ""}`);
   for (const name of Object.keys(plan.selections)) {
     const selection = plan.selections[name];
     const asked = selection.request.replace(/\s+/g, " ").trim().slice(0, 120);
@@ -329,11 +332,13 @@ function planTable(id, hash, plan, run, scan) {
   return `${lines.join("\n")}\n`;
 }
 
-function fixedPlan(table, turns, gates, groups, projects, auto, decider, ws, host, selections) {
+function fixedPlan(table, turns, gates, groups, projects, auto, decider, ws, host, selections, route, agents) {
   return {
     ws,
     host,
     selections,
+    route,
+    agents,
     auto,
     decider,
     continues: null,
@@ -485,14 +490,12 @@ function runDirOf(flags) {
   return run;
 }
 
-function writeResolutions(run, planId, plan) {
-  const file = path.join(run, RESOLUTIONS);
-  try {
-    fs.writeFileSync(file, renderResolutions(planId, plan), { flag: "wx" });
-  } catch (error) {
-    if (error && error.code === "EEXIST") throw new Refusal(`${slashed(file)} already exists: a changed plan is a new run directory`);
-    throw error;
+function writeEvidence(run, planId, plan) {
+  const files = [[RESOLUTIONS, renderResolutions(planId, plan)], [POLICY, renderPolicy(planId, plan)]];
+  for (const [name] of files) {
+    if (fs.existsSync(path.join(run, name))) throw new Refusal(`${slashed(path.join(run, name))} already exists: a changed plan is a new run directory`);
   }
+  for (const [name, text] of files) fs.writeFileSync(path.join(run, name), text, { flag: "wx" });
 }
 
 function opInit(args) {
@@ -502,7 +505,10 @@ function opInit(args) {
   const input = readInput(requireFlag(flags, "input"));
   const { host, defaultDeadline } = normalizeHost(input.host);
   const selections = normalizeSelections(input.selections, host.harness);
+  const route = normalizeRoute(input.route);
+  const records = normalizeAgents(input.agents, host.harness);
   const turns = bindTurns(host, defaultDeadline, selections, input.turns.map(normalizeTurn));
+  const agents = checkAgents(host, records, turns);
   const gates = (input.gates ?? []).map(normalizeGate);
   const ledgerFile = path.join(run, LEDGER);
   if (readRecords(ledgerFile).some((entry) => entry.record.record === "plan")) {
@@ -539,8 +545,8 @@ function opInit(args) {
   }
   const prior = input.continues === undefined ? null : readContinued(input, run);
   const plan = prior === null
-    ? fixedPlan(table, turns, gates, groups, projects, input.auto ?? null, input.decider ?? "human", ws, host, selections)
-    : fixedPlan(table, turns, gates, groups, projects, prior.plan.auto, prior.plan.decider, ws, host, selections);
+    ? fixedPlan(table, turns, gates, groups, projects, input.auto ?? null, input.decider ?? "human", ws, host, selections, route, agents)
+    : fixedPlan(table, turns, gates, groups, projects, prior.plan.auto, prior.plan.decider, ws, host, selections, route, agents);
   if (prior !== null) plan.continues = checkContinuation(prior, plan);
   else {
     if (gates.some((gate) => gate.carries !== undefined)) throw new UsageError("a gate carries another gate only in a plan that continues a run");
@@ -558,7 +564,7 @@ function opInit(args) {
     if (!continued.won) throw new Refusal(`${slashed(prior.run)} is already continued by another plan`);
   }
   publish(sourcesFile, table);
-  writeResolutions(run, input.plan, plan);
+  writeEvidence(run, input.plan, plan);
   fs.writeFileSync(path.join(run, `${input.plan}-table.md`), shownTable);
   appendRecord(ledgerFile, { record: "plan", id: input.plan, hash, plan, approvalRef: input.approvalRef, shown: { same: scan.started, unmatched: scan.unmatched } });
   process.stdout.write(`OK init plan=${input.plan} hash=${hash} items=${table.items.length} turns=${turns.length} gates=${gates.length}\n${shownTable}`);
@@ -593,6 +599,10 @@ function opApprove(args) {
   const inexact = kind === "auto-invocation" ? inexactSelections(found.plan) : [];
   if (inexact.length > 0) {
     throw new Refusal(`needs-human: ${inexact.map((name) => `selection ${name} matched its request as ${found.plan.selections[name].match}`).join("; ")}: only an exact match may start unapproved: present plan ${planId} and wait for the user's approval`);
+  }
+  const agentStops = kind === "auto-invocation" ? agentWarnings(found.plan).filter((warning) => warning.autoStops) : [];
+  if (agentStops.length > 0) {
+    throw new Refusal(`needs-human: ${agentStops.map((warning) => warning.text).join("; ")}: present plan ${planId} and wait for the user's approval`);
   }
   const continues = found.plan.continues ?? null;
   if (kind === "auto-invocation" && continues !== null) {

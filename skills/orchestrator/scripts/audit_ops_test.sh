@@ -33,12 +33,26 @@ const SELECTION = {
   cc: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
 };
 
+const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
+
+function agentRecords(turns, host) {
+  const wanted = new Map([[host.agent + '\u0000', { name: host.agent, scope: null }]]);
+  for (const turn of turns) if (turn.mode !== null) wanted.set((turn.agent ?? host.agent) + '\u0000' + (turn.agentScope ?? ''), { name: turn.agent ?? host.agent, scope: turn.agentScope ?? null });
+  return [...wanted.values()]
+    .filter(({ name, scope }) => host.harness === 'cc' || name !== 'general-purpose' || scope !== null)
+    .map(({ name, scope }) => (host.harness === 'cc'
+      ? { name, scope: null, state: 'found', tools: null, disallowedTools: ['Agent'], grounds: 'the listing shows ' + name }
+      : { name, scope, state: 'found', effective_scope: scope, project_trusted: scope === null ? null : true, source: 'user', file: 'agents/' + name + '.md', tools: ['read', 'write', 'bash'], disallowedTools: null, model: null, grounds: 'resolve returned ' + name }));
+}
+
 function bound(input, host) {
   const selection = host.harness === 'pi' ? { ...SELECTION.pi, resolutionRef: host.expectedResolution } : { ...SELECTION.cc, model: host.model };
   return {
     ...input,
     host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800 },
     selections: { pro: selection },
+    route: ROUTE,
+    agents: input.agents ?? agentRecords(input.turns, host),
     turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
   };
 }
@@ -469,5 +483,28 @@ test('a run whose evidence matches its plan passes, whatever the harness', () =>
     const result = audit(staged);
     assert.equal(result.status, 0, result.out + result.err);
   }
+});
+test('the policy evidence must be the lines the plan derives: a missing file, an altered line and an extra line are findings', () => {
+  const turns = [
+    { key: '01', mode: 'survey', inputs: [] },
+    { key: '02', mode: 'execute', inputs: ['01'], agent: 'builder' },
+    { key: '03', mode: 'review-dev', inputs: ['02'] },
+  ];
+  const make = () => stage({ turns });
+  const missing = make();
+  fs.rmSync(path.join(missing.dir, 'policy.jsonl'));
+  assert.equal(violations(audit(missing)).some((line) => /policy\.jsonl cannot be read/.test(line)), true);
+  const altered = make();
+  const file = path.join(altered.dir, 'policy.jsonl');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"source":"user"', '"source":"project"'));
+  const found = violations(audit(altered));
+  assert.equal(found.some((line) => /policy\.jsonl has no line equal to the plan's r0-agent-builder/.test(line)), true, found.join('\n'));
+  assert.equal(found.some((line) => /policy\.jsonl holds a line the plan does not derive: r0-agent-builder/.test(line)), true, found.join('\n'));
+  const route = make();
+  fs.writeFileSync(path.join(route.dir, 'policy.jsonl'), fs.readFileSync(path.join(route.dir, 'policy.jsonl'), 'utf8').replace('"state":"available"', '"state":"unavailable"'));
+  assert.equal(violations(audit(route)).some((line) => /policy\.jsonl has no line equal to the plan's r0-route/.test(line)), true);
+  const extra = make();
+  fs.appendFileSync(path.join(extra.dir, 'policy.jsonl'), JSON.stringify({ record: 'agent', key: 'r0-agent-ghost' }) + '\n');
+  assert.equal(violations(audit(extra)).some((line) => /holds a line the plan does not derive: r0-agent-ghost/.test(line)), true);
 });
 NODE

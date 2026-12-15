@@ -32,12 +32,26 @@ const SELECTION = {
   cc: { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'sonnet', thinking: { state: 'undisclosed' }, grounds: 'profile pro' },
 };
 
+const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
+
+function agentRecords(turns, host) {
+  const wanted = new Map([[host.agent + '\u0000', { name: host.agent, scope: null }]]);
+  for (const turn of turns) if (turn.mode !== null) wanted.set((turn.agent ?? host.agent) + '\u0000' + (turn.agentScope ?? ''), { name: turn.agent ?? host.agent, scope: turn.agentScope ?? null });
+  return [...wanted.values()]
+    .filter(({ name, scope }) => host.harness === 'cc' || name !== 'general-purpose' || scope !== null)
+    .map(({ name, scope }) => (host.harness === 'cc'
+      ? { name, scope: null, state: 'found', tools: null, disallowedTools: ['Agent'], grounds: 'the listing shows ' + name }
+      : { name, scope, state: 'found', effective_scope: scope, project_trusted: scope === null ? null : true, source: 'user', file: 'agents/' + name + '.md', tools: ['read', 'write', 'bash'], disallowedTools: null, model: null, grounds: 'resolve returned ' + name }));
+}
+
 function bound(input, host, extra = {}) {
   const selection = host.harness === 'pi' ? { ...SELECTION.pi, resolutionRef: host.expectedResolution } : { ...SELECTION.cc, model: host.model };
   return {
     ...input,
     host: { harness: host.harness, agent: host.agent, deadline: host.timeout ?? 1800 },
     selections: { pro: selection, ...extra },
+    route: ROUTE,
+    agents: input.agents ?? agentRecords(input.turns, host),
     turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
   };
 }
@@ -102,10 +116,29 @@ function recordRaw(staged, body) {
   return cli(['record', '--run', staged.dir, '--input', file], scriptsDir, staged.env);
 }
 
+let doubling = false;
+
 function record(staged, body) {
   const result = recordRaw(staged, body);
   assert.equal(result.status, 0, `record ${body.kind} failed: ${result.err}`);
+  if (doubling) {
+    const named = `${body.kind}${body.what === undefined ? '' : ` ${body.what}`}${body.phase === undefined ? '' : ` ${body.phase}`}`;
+    const before = fs.readFileSync(staged.ledger, 'utf8');
+    const again = recordRaw(staged, body);
+    assert.equal(again.status, 0, `${named} recorded a second time failed: ${again.err}`);
+    assert.match(again.out, /duplicate/, `${named} recorded a second time is not named a duplicate: ${again.out}`);
+    assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before, `${named} recorded a second time changed the ledger`);
+  }
   return result;
+}
+
+function twice(build) {
+  doubling = true;
+  try {
+    return build();
+  } finally {
+    doubling = false;
+  }
 }
 
 function refused(result, pattern, label) {
@@ -2026,12 +2059,29 @@ test('records that name no such attempt or come out of order are refused', () =>
   misused(recordRaw(staged, { kind: 'nonsense' }), /kind/, 'unknown kind');
 });
 
-test('a judgement is recorded once and a second one for the same attempt is refused', () => {
+test('a judgement is recorded once: the same one again is a duplicate and a different one is refused', () => {
   const staged = stage();
   const action = dispatchOne(staged);
   const [attempt] = sendAndReply(staged, action);
   accept(staged, attempt);
-  refused(recordRaw(staged, { kind: 'judgement', attempt, accept: false, reason: 'changed my mind' }), /not awaiting a judgement/, 'second judgement');
+  const before = fs.readFileSync(staged.ledger, 'utf8');
+  assert.match(recordRaw(staged, { kind: 'judgement', attempt, accept: true, reason: 'meets the item, again' }).out, /duplicate/);
+  assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before);
+  refused(recordRaw(staged, { kind: 'judgement', attempt, accept: false, reason: 'changed my mind' }), /already judged accepted: a different judgement is not recorded/, 'second judgement');
+  assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before);
+});
+
+test('a decision is recorded once: the same answer again is a duplicate and a different one is refused', () => {
+  const staged = stage();
+  const asker = askDecision(staged);
+  const answer = { kind: 'decision', attempt: asker, answer: 'use B', option: 'listed', changes_plan: false };
+  record(staged, answer);
+  const before = fs.readFileSync(staged.ledger, 'utf8');
+  assert.match(recordRaw(staged, answer).out, /duplicate/);
+  assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before);
+  refused(recordRaw(staged, { ...answer, answer: 'use A' }), /was already answered/, 'another answer');
+  refused(recordRaw(staged, { ...answer, changes_plan: true }), /was already answered/, 'another reading of the plan');
+  assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before);
 });
 
 test('every prefix of a finished run replays to a defined state', () => {
@@ -2826,5 +2876,111 @@ test('a launch run again after a rejection resends the binding the plan approved
   assert.equal(again.attempt, '02#2');
   for (const field of ['expectedResolution', 'timeout', 'agent']) assert.equal(again.args[field], first.args[field], field);
   assert.equal(again.deadline, first.deadline);
+});
+const execState = require(path.join(scriptsDir, 'exec_state.js'));
+
+function everyPrefixDecides(staged) {
+  const entries = state.readRecords(staged.ledger);
+  let decided = 0;
+  for (let count = 1; count <= entries.length; count += 1) {
+    const loaded = execState.loadRun(staged.dir, entries.slice(0, count));
+    if (!loaded.started) continue;
+    const action = execState.decide(loaded).action;
+    assert.equal(typeof action === 'string' && action !== '', true, 'prefix of ' + count + ' lines decides nothing');
+    decided += 1;
+  }
+  assert.equal(decided > 0, true, 'no prefix of the run was started');
+  const audited = cli(['audit', '--run', staged.dir], scriptsDir, staged.env);
+  assert.equal(audited.status, 0, audited.out + audited.err);
+}
+
+test('a gated and a recovered Pi run: every record sent a second time changes nothing, and every prefix decides', () => {
+  const gated = stage(GATED);
+  twice(() => {
+    runTurn(gated);
+    runTurn(gated);
+    record(gated, { kind: 'answer', gate: '02', answer: 'approve', evidence: 'user message: approved' });
+    runTurn(gated);
+  });
+  everyPrefixDecides(gated);
+  const recovered = stage();
+  twice(() => {
+    failAt(recovered);
+    runInserted(recovered, '02a#1');
+    runInserted(recovered, '02b#1', { judge: true });
+    runTurn(recovered);
+  });
+  everyPrefixDecides(recovered);
+});
+
+test('a Pi run with a human decision, a launch refused and run again, a parent step and an interruption: the same', () => {
+  const decided = stage();
+  twice(() => {
+    const asker = askDecision(decided);
+    record(decided, { kind: 'decision', attempt: asker, answer: 'use B', option: 'listed', changes_plan: false });
+    accept(decided, asker, true);
+    runTurn(decided);
+  });
+  everyPrefixDecides(decided);
+  const refused = stage();
+  twice(() => {
+    dispatchOne(refused);
+    launchRefused(refused, '01#1', 'rejected', 'the host did not start the turn');
+    const again = dispatchOne(refused);
+    sendAndReply(refused, again);
+    accept(refused, '01#2', true);
+    runTurn(refused);
+    runTurn(refused);
+  });
+  everyPrefixDecides(refused);
+  const parent = parentStaged();
+  twice(() => {
+    const action = toParentStep(parent);
+    beginParent(parent, action.attempt);
+    parentReport(parent);
+    assert.equal(endParent(parent, action.attempt, { gist: 'done' }).status, 0);
+    runTurn(parent);
+  });
+  everyPrefixDecides(parent);
+  const interrupted = stage();
+  twice(() => {
+    runTurn(interrupted);
+    record(interrupted, INTERRUPT);
+  });
+  everyPrefixDecides(interrupted);
+});
+
+test('a Claude Code run with scans, a stalled attempt, its stop, its judge and its restart: the same', () => {
+  const staged = stage({ host: cc });
+  twice(() => {
+    stalledFirst(staged);
+    observeStop(staged, '01', 1);
+    scanClean(staged, '01#1');
+    allowRestart(staged, '01', 1);
+    const second = dispatchOne(staged);
+    sendAndReply(staged, second);
+    accept(staged, '01#2', true);
+    runTurn(staged);
+    runTurn(staged);
+  });
+  everyPrefixDecides(staged);
+});
+
+test('two siblings of a parallel group answering in either order give the same state', () => {
+  const turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'survey', inputs: [] }, { key: '03', mode: 'review-dev', inputs: ['01', '02'] }];
+  const items = [{ mode: 'survey', turns: ['01'] }, { mode: 'survey', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }];
+  const outcome = (order) => {
+    const staged = stage({ turns, items, groups: [['01', '02'], ['03']], doc: lf('# Plan', '1. survey a', '2. survey b', '3. review both') });
+    const action = dispatchOne(staged);
+    for (const attempt of order) {
+      const entry = action.calls.find((call) => call.attempt === attempt);
+      sendAndReply(staged, { calls: [entry] });
+    }
+    for (const attempt of order) accept(staged, attempt, true);
+    const report = cli(['report', '--run', staged.dir], scriptsDir, staged.env).out;
+    everyPrefixDecides(staged);
+    return { next: /next=([a-z-]+)/.exec(report)[1], table: report.split('\n').filter((line) => /^\|/.test(line)).sort() };
+  };
+  assert.deepEqual(outcome(['01#1', '02#1']), outcome(['02#1', '01#1']));
 });
 NODE

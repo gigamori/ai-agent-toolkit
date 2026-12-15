@@ -496,7 +496,11 @@ function opRecord(args) {
     if (view.phase !== "responded" || view.reported === null || view.reported.status !== "needs-decision" || view.effective === "needs-human") {
       throw new Refusal(`attempt ${input.attempt} did not ask a decision`);
     }
-    if (view.decision !== null) throw new Refusal(`the decision of attempt ${input.attempt} was already answered`);
+    if (view.decision !== null) {
+      const given = view.decision;
+      if (given.by === "human" && given.answer === input.answer && given.option === input.option && given.changes_plan === input.changes_plan) return reply("decision", input.attempt, "duplicate ", st);
+      throw new Refusal(`the decision of attempt ${input.attempt} was already answered`);
+    }
     const asked = decisionRequestOf(st.run, view);
     if (asked.workState === null) throw new Refusal(`attempt ${input.attempt} has no readable Work state in its Decision request`);
     const file = decisionFile(st.run, view);
@@ -506,6 +510,10 @@ function opRecord(args) {
     ].join("\n"));
     append({ record: "decision", attempt: input.attempt, answer: input.answer, option: input.option, changes_plan: input.changes_plan, work_state: asked.workState, by: "human", file: file.split(path.sep).join("/") });
     return reply("decision", input.attempt, "", st);
+  }
+  if (view.judgement !== null) {
+    if (view.judgement.by === "parent" && view.judgement.accept === input.accept) return reply("judgement", input.attempt, "duplicate ", st);
+    throw new Refusal(`attempt ${input.attempt} was already judged ${view.judgement.accept ? "accepted" : "rejected"}: a different judgement is not recorded`);
   }
   if (!awaitingJudgement(view)) {
     if (awaitingScan(view)) throw new Refusal(`attempt ${input.attempt} has no deny scan yet: record the scan observation before the judgement`);

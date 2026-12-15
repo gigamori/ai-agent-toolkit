@@ -50,11 +50,25 @@ function cli(scripts, args) {
 
 const PI_SELECTION = { source: 'skill', request: '(default profile)', match: 'exact', granularity: 'harness-ref', model: 'pi-claude-agent-sdk/sonnet', thinking: { state: 'fixed', value: 'high' }, resolutionRef: 'host-ref-x', grounds: 'profile pro' };
 
+const ROUTE = { state: 'available', constraints: null, grounds: 'the native route is listed' };
+
+function agentRecords(turns, host) {
+  const wanted = new Map([[host.agent + '\u0000', { name: host.agent, scope: null }]]);
+  for (const turn of turns) if (turn.mode !== null) wanted.set((turn.agent ?? host.agent) + '\u0000' + (turn.agentScope ?? ''), { name: turn.agent ?? host.agent, scope: turn.agentScope ?? null });
+  return [...wanted.values()]
+    .filter(({ name, scope }) => host.harness === 'cc' || name !== 'general-purpose' || scope !== null)
+    .map(({ name, scope }) => (host.harness === 'cc'
+      ? { name, scope: null, state: 'found', tools: null, disallowedTools: ['Agent'], grounds: 'the listing shows ' + name }
+      : { name, scope, state: 'found', effective_scope: scope, project_trusted: scope === null ? null : true, source: 'user', file: 'agents/' + name + '.md', tools: ['read', 'write', 'bash'], disallowedTools: null, model: null, grounds: 'resolve returned ' + name }));
+}
+
 function bound(input) {
   const needsDefault = input.selections === undefined && input.turns.some((turn) => turn.mode !== null && turn.selection === undefined);
   return {
     host: { harness: 'pi', agent: 'general-purpose', deadline: 1800 },
     ...(needsDefault ? { selections: { pro: PI_SELECTION } } : {}),
+    route: ROUTE,
+    agents: agentRecords(input.turns, input.host ?? { harness: 'pi', agent: 'general-purpose' }),
     ...input,
     turns: input.turns.map((turn) => (turn.mode === null || turn.selection !== undefined ? turn : { ...turn, selection: 'pro' })),
   };
@@ -1430,7 +1444,7 @@ test('the plan table names the route, each selection, and the model and deadline
   assert.match(table, /\| Agent \| Model \| Deadline \|/);
   assert.match(table, /\| 01 \| survey \| .* \| default \| pro: pi-claude-agent-sdk\/sonnet \(exact; thinking high\) \| 1800s \|/);
   assert.match(table, /\| 02 \| execute \| .* \| default \| deep: pi-claude-agent-sdk\/opus \(exact; thinking xhigh\) \| 900s \|/);
-  assert.match(table, /Route: native subagent on Pi; default agent general-purpose/);
+  assert.match(table, /Route: native subagent on Pi \(available\); default agent general-purpose/);
   assert.match(table, /Selection deep: pi-claude-agent-sdk\/opus \(exact; thinking xhigh\); runtime request "--model slot ultra"; harness-ref; resolution host-ref-deep/);
   assert.equal(table.includes('Not shown: model'), false);
   assert.equal(table.includes('Warning: selection'), false);
@@ -1440,7 +1454,7 @@ test('a Claude Code plan names the model alias and says its thinking is undisclo
   const staged = stage(undefined, { host: CC_HOST, selections: { pro: CC_SELECTION } });
   const result = init(staged);
   assert.equal(result.status, 0, result.err);
-  assert.match(result.out, /Route: native subagent on Claude Code; default agent orchestrator-turn/);
+  assert.match(result.out, /Route: native subagent on Claude Code \(available\); default agent orchestrator-turn/);
   assert.match(result.out, /\| 01 \| survey \| .* \| default \| pro: sonnet \(exact; thinking undisclosed\) \| 1800s \|/);
   assert.match(result.out, /Selection pro: sonnet \(exact; thinking undisclosed\); skill request "\(default profile\)"; harness-ref\n/);
 });
@@ -1545,5 +1559,191 @@ test('every inexact selection of the plan is named, and an exact one is not', ()
   const second = approve(exact, hashOf(init(exact)), scriptsDir, { kind: 'auto-invocation' });
   assert.match(second.err, /selection pro matched its request as prefix/);
   assert.equal(second.err.includes('selection deep'), false);
+});
+const BUILDER = { name: 'builder', scope: null, state: 'found', effective_scope: null, project_trusted: null, source: 'user', file: 'agents/builder.md', tools: ['read', 'write', 'bash'], disallowedTools: null, model: null, grounds: 'resolve returned builder' };
+const CC_BUILDER = { name: 'builder', state: 'found', tools: ['Read', 'Write', 'Bash'], disallowedTools: ['Agent'], grounds: 'the listing shows builder' };
+const withBuilder = (staged, agent = BUILDER) => {
+  staged.input.turns[1].agent = 'builder';
+  staged.input.agents = [agent];
+  return staged;
+};
+
+test('init fixes the route and the agent records in the hashed plan', () => {
+  const staged = withBuilder(stage());
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  const plan = state.readRecords(ledgerOf(staged))[0].record.plan;
+  assert.deepEqual(plan.route, { state: 'available', constraints: null, grounds: 'the native route is listed' });
+  assert.deepEqual(plan.agents, [{ ...BUILDER, description: null }]);
+});
+
+test('the plan hash follows the route and each field of an agent record', () => {
+  const base = withBuilder(stage());
+  const a = hashOf(init(base));
+  const changes = [
+    ['the route grounds', (i) => { i.route = { ...ROUTE, grounds: 'another listing' }; }],
+    ['the route constraints', (i) => { i.route = { ...ROUTE, constraints: 'no nesting' }; }],
+    ['the tools of an agent', (i) => { i.agents = [{ ...BUILDER, tools: ['read', 'write'] }]; }],
+    ['the source of an agent', (i) => { i.agents = [{ ...BUILDER, source: 'project', file: 'agents/b.md' }]; }],
+    ['the file of an agent', (i) => { i.agents = [{ ...BUILDER, file: 'agents/other.md' }]; }],
+    ['the grounds of an agent', (i) => { i.agents = [{ ...BUILDER, grounds: 'read again' }]; }],
+  ];
+  for (const [label, change] of changes) {
+    const staged = withBuilder(stage());
+    staged.input.source.file = base.input.source.file;
+    change(staged.input);
+    assert.notEqual(hashOf(init(staged)), a, `${label} must change the hash`);
+  }
+});
+
+test('init writes the route and the agent records to policy.jsonl from the plan, the route first', () => {
+  const staged = withBuilder(stage());
+  assert.equal(init(staged).status, 0);
+  const lines = fs.readFileSync(path.join(staged.dir, 'policy.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(lines[0], { record: 'route-policy', key: 'r0-route', route: 'native-subagent', state: 'available', constraints: null, grounds: 'the native route is listed' });
+  assert.deepEqual(lines[1], {
+    record: 'agent', key: 'r0-agent-builder', name: 'builder', scope: null, effective_scope: null, project_trusted: null, source: 'user', file: 'agents/builder.md',
+    tools: ['read', 'write', 'bash'], disallowedTools: null, model: null, description: null, state: 'found', grounds: 'resolve returned builder',
+  });
+  assert.equal(lines.length, 2);
+});
+
+test('init does not overwrite an earlier policy.jsonl, and then writes neither evidence file nor a ledger line', () => {
+  const staged = stage();
+  fs.writeFileSync(path.join(staged.dir, 'policy.jsonl'), 'earlier\n');
+  refused(init(staged), /policy\.jsonl already exists/, 'existing policy evidence');
+  assert.equal(fs.readFileSync(path.join(staged.dir, 'policy.jsonl'), 'utf8'), 'earlier\n');
+  assert.equal(fs.existsSync(path.join(staged.dir, 'resolutions.jsonl')), false);
+  assert.equal(fs.existsSync(ledgerOf(staged)), false);
+});
+
+test('the plan table lists each agent record and the route', () => {
+  const staged = withBuilder(stage());
+  staged.input.agents = [{ ...BUILDER, source: 'project', effective_scope: 'project', file: 'agents/builder.md', disallowedTools: ['Bash(rm:*)'] }];
+  const table = init(staged).out;
+  assert.match(table, /Route: native subagent on Pi \(available\); default agent general-purpose/);
+  assert.match(table, /Agent builder: found, project, tools read, write, bash, without Bash\(rm:\*\)/);
+  assert.equal(table.includes('Warning: agent'), false);
+});
+
+test('a scope that resolved elsewhere, and unknown tools, are warnings that do not stop an automatic start', () => {
+  const scoped = stage(undefined, { auto: 1 });
+  scoped.input.turns[1].agent = 'builder';
+  scoped.input.turns[1].agentScope = 'both';
+  scoped.input.agents = [{ ...BUILDER, scope: 'both', effective_scope: 'user', project_trusted: false }];
+  const result = init(scoped);
+  assert.match(result.out, /Warning: agent builder \(scope both\) resolved in scope user, not the scope both that was asked for\n/);
+  assert.equal(approve(scoped, hashOf(result), scriptsDir, { kind: 'auto-invocation' }).status, 0);
+  const unknown = stage(undefined, { auto: 1 });
+  unknown.input.turns[1].agent = 'builder';
+  unknown.input.agents = [{ name: 'builder', state: 'tools-unknown', source: 'user', grounds: 'the result carried no agent record' }];
+  const second = init(unknown);
+  assert.match(second.out, /Warning: agent builder has unknown tools, so whether it can write its deliverable is not checked\n/);
+  assert.match(second.out, /Agent builder: tools-unknown, user, tools unknown/);
+  assert.equal(approve(unknown, hashOf(second), scriptsDir, { kind: 'auto-invocation' }).status, 0);
+});
+
+test('a declared model that is not the turn\'s resolved model is a warning, and it stops an automatic start', () => {
+  const staged = stage(undefined, { auto: 1 });
+  withBuilder(staged);
+  staged.input.agents = [{ ...BUILDER, model: ['pi-claude-agent-sdk/opus'] }];
+  const result = init(staged);
+  assert.match(result.out, /Warning: agent builder declares model pi-claude-agent-sdk\/opus, but turn 02 runs pi-claude-agent-sdk\/sonnet; the call carries the approved binding: --auto cannot start this plan/);
+  const hash = hashOf(result);
+  refused(approve(staged, hash, scriptsDir, { kind: 'auto-invocation' }), /needs-human: agent builder declares model pi-claude-agent-sdk\/opus.*present plan r0 and wait/, 'automatic start with a model mismatch');
+  assert.equal(approve(staged, hash).status, 0, 'the user\'s own approval still starts the plan');
+  const matching = stage(undefined, { auto: 1 });
+  withBuilder(matching);
+  matching.input.agents = [{ ...BUILDER, model: ['pi-claude-agent-sdk/sonnet'] }];
+  assert.equal(approve(matching, hashOf(init(matching)), scriptsDir, { kind: 'auto-invocation' }).status, 0);
+});
+
+const onCc = (i, agents, hostAgent = 'orchestrator-turn') => {
+  i.host = { ...CC_HOST, agent: hostAgent };
+  i.selections = { pro: CC_SELECTION };
+  i.turns[1].agent = null;
+  i.agents = agents;
+};
+
+const badAgents = [
+  ['no route', (i) => { i.route = undefined; }, 64, /needs a route object/],
+  ['a route state outside the vocabulary', (i) => { i.route = { state: 'maybe', grounds: 'x' }; }, 64, /route\.state must be available or unavailable/],
+  ['a route with no grounds', (i) => { i.route = { state: 'available', grounds: ' ' }; }, 64, /route needs a non-empty grounds/],
+  ['route constraints that are not text', (i) => { i.route = { ...ROUTE, constraints: 42 }; }, 64, /route\.constraints must be text or null/],
+  ['a route field the plan does not know', (i) => { i.route = { state: 'available', grounds: 'x', reason: 'y' }; }, 64, /route has an unknown field \"reason\"/],
+  ['an unavailable native route', (i) => { i.route = { state: 'unavailable', grounds: 'delegation is off in this profile' }; }, 1, /blocked: the native subagent route is unavailable: delegation is off in this profile/],
+  ['agents that are not a list', (i) => { i.agents = { name: 'builder' }; }, 64, /agents must be a list/],
+  ['a turn\'s agent with no record', (i) => { i.agents = []; }, 64, /has no record for agent builder, which the plan uses/],
+  ['a record no turn uses', (i) => { i.agents = [BUILDER, { ...BUILDER, name: 'spare' }]; }, 64, /agent spare has a record, but the plan uses no such agent/],
+  ['two records for one agent', (i) => { i.agents = [BUILDER, BUILDER]; }, 64, /agent builder has two records/],
+  ['a record for the scope the turn did not ask for', (i) => { i.turns[1].agentScope = 'both'; }, 64, /has no record for agent builder \(scope both\)/],
+  ['an agent record field the plan does not know', (i) => { i.agents = [{ ...BUILDER, description: 'x' }]; }, 64, /agents\[0\] has an unknown field \"description\"/],
+  ['an agent record with no name', (i) => { i.agents = [{ ...BUILDER, name: '' }]; }, 64, /agents\[0\] needs the agent's name/],
+  ['an agent scope outside the vocabulary', (i) => { i.agents = [{ ...BUILDER, scope: 'galaxy' }]; }, 64, /scope must be user, project, both, or null/],
+  ['an agent state outside the vocabulary', (i) => { i.agents = [{ ...BUILDER, state: 'present' }]; }, 64, /state must be found, not-found, tools-unknown/],
+  ['an agent record with no grounds', (i) => { i.agents = [{ ...BUILDER, grounds: '' }]; }, 64, /needs a non-empty grounds/],
+  ['an agent source outside the vocabulary', (i) => { i.agents = [{ ...BUILDER, source: 'cloud' }]; }, 64, /source must be user, project, built-in, plugin, or null/],
+  ['a Pi agent record with no source', (i) => { i.agents = [{ ...BUILDER, source: null }]; }, 64, /needs the source the host published/],
+  ['tools that are not a list of names', (i) => { i.agents = [{ ...BUILDER, tools: 'write' }]; }, 64, /tools must be a list of names, or null/],
+  ['an agent that was not found', (i) => { i.agents = [{ name: 'builder', state: 'not-found', grounds: 'Unknown agent: builder' }]; }, 1, /agent builder was not found: the plan cannot be approved/],
+  ['a not-found record that still shows tools', (i) => { i.agents = [{ name: 'builder', state: 'not-found', tools: ['read'], grounds: 'x' }]; }, 64, /is not-found, so tools must be null/],
+  ['an agent whose tools hold no write tool and no shell', (i) => { i.agents = [{ ...BUILDER, tools: ['read', 'grep', 'find'] }]; }, 1, /agent builder cannot write the deliverable: its tools hold no write tool and no shell/],
+  ['tools-unknown with a tool list', (i) => { i.agents = [{ name: 'builder', state: 'tools-unknown', source: 'user', tools: ['read'], grounds: 'x' }]; }, 64, /tools-unknown, so tools and disallowedTools must be null/],
+  ['a Claude Code agent that can start a subagent', (i) => onCc(i, [{ name: 'orchestrator-turn', state: 'found', tools: null, disallowedTools: null, grounds: 'the listing shows it' }]), 1, /agent orchestrator-turn can start a subagent: its record does not show Agent withheld/],
+  ['a Claude Code agent whose tool list grants Task', (i) => onCc(i, [{ name: 'orchestrator-turn', state: 'found', tools: ['Read', 'Write', 'Task'], grounds: 'x' }]), 1, /can start a subagent/],
+  ['a Claude Code agent that withholds one agent type only', (i) => onCc(i, [{ name: 'orchestrator-turn', state: 'found', tools: null, disallowedTools: ['Agent(reviewer)'], grounds: 'x' }]), 1, /can start a subagent/],
+  ['the built-in general-purpose on Claude Code, which has no record to show Agent withheld', (i) => onCc(i, [], 'general-purpose'), 1, /agent general-purpose can start a subagent: the built-in shows no Agent withheld/],
+  ['a Claude Code agent record with a scope', (i) => onCc(i, [{ name: 'orchestrator-turn', scope: 'user', state: 'found', tools: null, disallowedTools: ['Agent'], grounds: 'x' }]), 64, /has a scope: Claude Code has no agent scopes/],
+  ['a Claude Code agent record with a source the listing does not show', (i) => onCc(i, [{ name: 'orchestrator-turn', state: 'found', source: 'user', tools: null, disallowedTools: ['Agent'], grounds: 'x' }]), 64, /has source: the Claude Code listing shows none, so it must be null/],
+  ['a Claude Code agent record that is tools-unknown', (i) => onCc(i, [{ name: 'orchestrator-turn', state: 'tools-unknown', grounds: 'x' }]), 64, /Claude Code lists its agents' tools/],
+];
+for (const [label, mutate, status, pattern] of badAgents) {
+  test(`init refuses ${label} and writes no ledger and no evidence`, () => {
+    const staged = withBuilder(stage());
+    mutate(staged.input);
+    const result = init(staged);
+    assert.equal(result.status, status, `${result.out}${result.err}`);
+    assert.match(result.err, pattern, label);
+    assert.equal(fs.existsSync(ledgerOf(staged)), false);
+    for (const name of ['resolutions.jsonl', 'policy.jsonl']) assert.equal(fs.existsSync(path.join(staged.dir, name)), false, name);
+  });
+}
+
+test('the tools that count as writing are the contract\'s names in any case, with a specifier ignored, and * means all', () => {
+  for (const tools of [['Read', 'Bash(git:*)'], ['read', 'WRITE'], ['grep', 'NotebookEdit'], ['read', 'powershell'], ['*'], null]) {
+    const staged = withBuilder(stage());
+    staged.input.agents = [{ ...BUILDER, tools }];
+    const result = init(staged);
+    assert.equal(result.status, 0, `${JSON.stringify(tools)}: ${result.err}`);
+  }
+});
+
+test('on Claude Code an agent withholds Agent when its disallowed tools hold Agent whole or its tool list holds none of Agent, Task and *', () => {
+  for (const given of [{ tools: null, disallowedTools: ['Agent'] }, { tools: ['Read', 'Write'], disallowedTools: null }, { tools: ['Read', 'Write', 'Agent(reviewer)'], disallowedTools: null }]) {
+    const staged = stage(undefined, { host: CC_HOST, selections: { pro: CC_SELECTION } });
+    staged.input.agents = [{ name: 'orchestrator-turn', state: 'found', grounds: 'the listing shows it', ...given }];
+    const result = init(staged);
+    assert.equal(result.status, 0, `${JSON.stringify(given)}: ${result.err}`);
+  }
+});
+
+test('on Pi the built-in general-purpose needs no record, and a user\'s own definition of it is checked like any agent', () => {
+  const none = stage();
+  assert.equal(init(none).status, 0);
+  const own = stage();
+  own.input.agents = [{ ...BUILDER, name: 'general-purpose', tools: ['read'] }];
+  refused(init(own), /agent general-purpose cannot write the deliverable/, 'a user\'s general-purpose with no write tool');
+});
+
+test('a diagnosis runs as the default agent, so the default agent needs its record even when every turn names its own agent', () => {
+  const staged = stage();
+  staged.input.host = { harness: 'pi', agent: 'reviewer', deadline: 1800 };
+  for (const turn of staged.input.turns) turn.agent = 'builder';
+  staged.input.agents = [BUILDER];
+  const result = init(staged);
+  assert.equal(result.status, 64, result.out + result.err);
+  assert.match(result.err, /has no record for agent reviewer, which the plan uses/);
+  staged.input.agents = [BUILDER, { ...BUILDER, name: 'reviewer', file: 'agents/reviewer.md' }];
+  assert.equal(init(staged).status, 0);
 });
 NODE
