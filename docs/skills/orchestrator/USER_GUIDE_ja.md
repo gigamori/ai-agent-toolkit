@@ -177,7 +177,7 @@ plan を作る前に、セッションは次の場合に入力をリジェクト
 
 **親ステップ。** どの autonomous mode の作業でもないステップは、セッション自身が行うことがある。その mode は表では `—`、報告では `parent` と示される。グループの中で単独で走り、どのターンもそれを入力として読まない。
 
-**分割。** ステップを複数のターンに分けるのは、mode、role、authority、deliverable、または明示された model・thinking・agent が変わるところだけで、ファイルやツール呼出しでは分けない。分割された各ターンは自分の `Part` を持つ。明示値を変えたいときは、別々の番号付きステップに書く。
+**分割。** ステップを複数のターンに分けるのは、mode・role・authority、または明示された model・thinking・agent が 1 つのセッションに収まらないとき、あるいはあなたが分割を求めたときだけで、ファイル、ツール呼出し、deliverable の名前では分けない。分割された各ターンは自分の `Part` を持つ。明示値を変えたいときは、別々の番号付きステップに書く。
 
 **ターンが受け取るもの:** `mode:`（と `role:`）ヘッダとその mode のルール、metadata を除いたステップの本文である `Task:`（分割なら `Part:` も）、`Common to every step:` のブロック、`plan`・`survey`・`execute` のターンには何が承認されたかを述べる 1 文、入力と文書を挙げた `Context to read:`、project があれば project のブロック、deliverable のパス、返答の契約。
 
@@ -197,7 +197,7 @@ metadata はステップの**最初の行**の、番号の後に置く。各キ�
 | `(model: VALUE)` | model の要求。ここに `basic`、`pro`、`ultra` を書くと拒否されるので、`(effort:)` を使う。 |
 | `(effort: basic\|pro\|ultra)` | ステップの effort。 |
 | `(thinking: LEVEL)` | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか。 |
-| `(workflow-step: ID)` | ステップを、有効な workflow spec の行に結び付ける。 |
+| `(workflow-step: ID)` | ステップを、有効な workflow spec の行に結び付ける。複数の行の仕事をするステップは `(workflow-step: implement, integration-test)` のように主の行を先頭にして並べる。 |
 | `(pj: NAME\|none)` | ステップの taskflow project、または無し。 |
 | `(agent: NAME)` | そのステップのターンを走らせる agent。 |
 
@@ -269,10 +269,10 @@ Claude Code では、呼出しが運ぶのは `sonnet`、`opus`、`haiku`、`fab
 ```
 Plan r0 (hash 7c3a…)
 
-| Step | Turn | Mode / Role | Part | Inputs | Deliverable | Gate | Agent | Model | Deadline | Project | Split | Group |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2: Design the fix and its tests. … | 02 | plan | — | 01 | 02-plan.md | gate: holds 03 | default | s-pro: sonnet (exact; thinking undisclosed) | 1200s | none | — | 2 |
-| 3: Implement the design. (model: opus) | 03 | execute | — | 02 | 03-execute.md | held by the gate on 02 | default | s-opus: opus (exact; thinking undisclosed) | 1800s | none | — | 3 |
+| Step | Turn | Mode / Role | Part | Inputs | Deliverable | Gate | Agent | Model | Deadline | Project | Split | Group | Runs |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2: Design the fix and its tests. … | 02 | plan | — | 01 | 02-plan.md | gate: holds 03 | default | s-pro: sonnet (exact; thinking undisclosed) | 1200s | none | — | 2 | always |
+| 3: Implement the design. (model: opus) | 03 | execute | — | 02 | 03-execute.md | held by the gate on 02 | default | s-opus: opus (exact; thinking undisclosed) | 1800s | none | — | 3 | always |
 
 Route: native subagent on Claude Code (available); default agent orchestrator-turn
 Agent orchestrator-turn: found, listed, all tools, without Agent
@@ -300,7 +300,8 @@ Human gate: turn 02 must be approved by a person before turn 03
 | Agent | `default`、または名前（Pi では `[scope]` 付き）。 |
 | Model | `<selection>: <model> (<match>; thinking <level or state>)`。 |
 | Project | taskflow project、または `none`。 |
-| Split | そのステップの前の境界について step-design 子が付けた理由（`deliverable`、`context`、`parallel`、`deadline`、`user` と文）。`none needed (workflow-step)` または `(marks)`、`edited by the user`、それ以外は `—`。 |
+| Runs | `always`、または前のステップを待つステップ（`(when: N)`、`steps.md` だけ）の `only when step <n> leaves work`。N のステップが `followup <step>: none` を報告し、親がそれを受け入れたとき、そのステップは省略される。 |
+| Split | そのステップの前の境界について step-design 子が付けた理由（`boundary`、`review`、`context`、`parallel`、`capacity`、`deliverable`、`user` と文）。`none needed (marks)` または `(run condition)`、`edited by the user`、それ以外は `—`。 |
 
 ### 表の下の行
 
@@ -353,7 +354,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 表は最初の行しか示さないので、承認する前に `steps.md` を読む。
 
-**`steps.md` の metadata。** ステップが `(model:)`、`(thinking:)`、`(pj:)`、`(agent:)` を持てるのは、文書のステップが同じ印を持つときだけ。auto-* の mode を持てるのは、元になった文書のステップがそれを持つときだけ。spec が有効なら、spec が挙げる ID について `(workflow-step: ID)` を足せる。`(effort:)` は自由。
+**`steps.md` の metadata。** ステップが `(model:)`、`(thinking:)`、`(pj:)`、`(agent:)` を持てるのは、文書のステップが同じ印を持つときだけ。auto-* の mode を持てるのは、元になった文書のステップがそれを持つときだけ。spec が有効なら、spec が挙げる ID について `(workflow-step: ID)`（複数の ID を 1 つの印に並べてもよい）を足せる。`(effort:)` は自由。ステップの末尾に `(when: N)` を付けられる。N はそのステップが入力に取る前のステップで、そのステップが仕事を残したときだけ走る。
 
 **検査されないこと。** `steps.md` があなたの作業をすべて残し、何も足していないかは、何も検査しない。それを読むのはあなたである。
 
@@ -630,7 +631,7 @@ project は plan を作るときに固定される。未知の project は run �
 **spec がすること。** todolist が正であることは変わらず、Step 0 も変わらない。spec が働くのは次の形だけ:
 
 - spec の列から外れたところが `Warnings:` に出る
-- 行の effort の固定は、`(workflow-step: ID)` でその行を名指すステップにだけ当たる
+- 行の effort の固定は、`(workflow-step: ID)` でその行を先頭に名指すステップにだけ当たる。spec は同じステップに入れない行の組を挙げられ、前の行が何かを見つけたときだけ要る行（`when` 列）を示せる。step-design 子はそれを `(when: N)` のステップとして組む
 - 後続 run がその上にステップを組むことがある
 
 spec の文面がターンのプロンプトに入ることはない。spec を書くには `WORKFLOW_SPEC_AUTHORING.md` を読む。

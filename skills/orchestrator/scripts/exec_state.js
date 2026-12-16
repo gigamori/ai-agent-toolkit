@@ -56,6 +56,41 @@ function parseReply(text) {
   return { status: match[1], file: match[2].trim(), gist: lines.slice(0, -1).join("\n").trim(), above: lines.length > 1 ? lines[lines.length - 2].trim() : null };
 }
 
+const FOLLOWUP_LINE = /^followup ([0-9]+): ?(.*?)\s*$/;
+
+function followupsIn(reported) {
+  const lines = reported.gist.split(/\r?\n/);
+  const found = [];
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const match = FOLLOWUP_LINE.exec(lines[at].trim());
+    if (match === null) break;
+    found.push({ step: Number(match[1]), value: match[2] });
+  }
+  return found;
+}
+
+function declaredFollowup(reported, step) {
+  if (reported === null) return "missing";
+  const own = followupsIn(reported).filter((entry) => entry.step === step);
+  if (own.length === 0) return "missing";
+  if (own.length > 1) return "duplicate";
+  return own[0].value === "none" || own[0].value === "required" ? own[0].value : "invalid";
+}
+
+function skippedOf(st, frontiers) {
+  const skippedItems = new Set();
+  for (const row of st.plan.items) {
+    if (row.when === null || row.when === undefined) continue;
+    const before = st.plan.items.find((entry) => entry.item === row.when).turns;
+    const none = before.length > 0 && before.every((key) => {
+      const frontier = frontiers.get(key);
+      return frontier.state === "complete" && frontier.view.reported !== null && declaredFollowup(frontier.view.reported, row.item) === "none";
+    });
+    if (skippedItems.has(row.when) || none) skippedItems.add(row.item);
+  }
+  return new Set(st.plan.items.filter((row) => skippedItems.has(row.item)).flatMap((row) => row.turns));
+}
+
 function adjudicationOf(reported) {
   const match = reported === null || reported.above === null ? null : ADJUDICATION.exec(reported.above);
   if (match === null) return null;
@@ -376,6 +411,7 @@ function decisionFilesOf(st, views, origin) {
 }
 
 function outputsOf(st, summary, origin) {
+  if (summary.skipped.has(origin)) return st.turns.get(origin).inputs.flatMap((input) => outputsOf(st, summary, input));
   const final = summary.frontiers.get(origin);
   return [slashed(deliverablePath(st.run, final.view.turn, final.view.n)), ...decisionFilesOf(st, summary.views, origin)];
 }
@@ -431,7 +467,9 @@ function decide(st, now = Date.now()) {
   const origins = st.plan.turns.map((turn) => turn.key);
   const frontiers = new Map(origins.map((origin) => [origin, frontierOf(st, views, origin)]));
   const completeKeys = new Set(origins.filter((origin) => frontiers.get(origin).state === "complete" || frontiers.get(origin).accepted === true));
-  const summary = { views, frontiers, completeKeys, gates: gateStates(st, completeKeys) };
+  const skipped = skippedOf(st, frontiers);
+  for (const key of skipped) completeKeys.add(key);
+  const summary = { views, frontiers, completeKeys, skipped, gates: gateStates(st, completeKeys) };
   const scanning = views.filter(awaitingScan);
   if (scanning.length > 0) return { ...summary, action: "deny-scan", attempts: scanning };
   const judging = views.filter(awaitingJudgement);
@@ -511,6 +549,10 @@ function remainingOf(st, summary, cause) {
     const origin = turn.key;
     const item = st.plan.items.find((row) => row.turns.includes(origin)).item;
     const base = { turn: origin, item, mode: turn.mode, part: turn.part };
+    if (summary.skipped.has(origin)) {
+      done.push({ ...base, outputs: [], skipped: true });
+      continue;
+    }
     if (summary.completeKeys.has(origin)) {
       done.push({ ...base, outputs: outputsOf(st, summary, origin) });
       continue;
@@ -550,7 +592,7 @@ function renderRemaining(run, remaining, auto) {
   const lines = [`# Remaining work of ${slashed(run)}`, "", `Cause: ${JSON.stringify(remaining.cause)}`];
   if (auto !== null) lines.push(`Automatic: limit ${auto.limit}, used ${auto.used}, ${auto.granted ? "the next plan may start unapproved" : "the next plan waits for the user's approval"}`);
   lines.push("", "## Done");
-  for (const entry of remaining.done) lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.outputs.join(", ")}`);
+  for (const entry of remaining.done) lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.skipped === true ? "skipped" : entry.outputs.join(", ")}`);
   lines.push("", "## Open");
   for (const entry of remaining.open) {
     const answer = entry.answer === undefined ? "" : `; answer: ${entry.answer}; work: ${entry.work_state}`;
@@ -727,6 +769,7 @@ function materialOf(st, view) {
   const section = exists ? sectionOf(text, VERIFICATION_HEADING) : null;
   const commands = commandsOf(st, view);
   const tree = changedFilesOf(st, view);
+  const dependents = st.plan.items.filter((row) => row.when === item.item);
   const material = {
     attempt: view.id,
     turn: view.turn.key,
@@ -743,7 +786,8 @@ function materialOf(st, view) {
     verification: section === null || section === "" ? null : section,
     deny_scan: view.scan === null ? null : view.scan.verdict,
     prompt_sent: view.prompt ?? "unknown",
-    self_reported: ["reply", "verification"],
+    self_reported: ["reply", "verification", ...(dependents.length === 0 ? [] : ["followups"])],
+    ...(dependents.length === 0 ? {} : { followups: dependents.map((row) => ({ step: row.item, declared: declaredFollowup(view.reported, row.item) })) }),
     commands,
     changed_files: tree.changed ?? null,
     ...(tree.note === undefined ? {} : { changed_files_note: tree.note }),

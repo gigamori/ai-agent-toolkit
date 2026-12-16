@@ -32,6 +32,7 @@ const COMMON_MARK = "Common to every step:";
 const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
 const FROM_MARK_RE = /[ \t]*\(\s*from\s*:\s*([^)]*?)\s*\)/;
 const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
+const WHEN_MARK_RE = /[ \t]*\(\s*when\s*:\s*([^)]*?)\s*\)/g;
 const SPLIT_REASON_RE = /^[ \t]*split-reason:[ \t]*(.*?)[ \t]*$/;
 const EXPLICIT_RE = /\(\s*(model|thinking|agent|effort|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
 const METADATA_RE = /[ \t]*\(\s*(?:model|thinking|pj|agent|effort|workflow-step)\s*:\s*[^)]*?\s*\)/g;
@@ -246,21 +247,80 @@ function explicitOf(line) {
   return found;
 }
 
-function readWorkflowIds(file) {
-  const text = slurp(file, (name) => fs.readFileSync(name, "utf8")).replace(/\r\n/g, "\n");
-  const ids = new Set();
-  let inTable = false;
-  for (const line of text.split("\n")) {
-    if (/^##[ \t]+Recommended step sequence[ \t]*$/.test(line)) {
-      inTable = true;
-    } else if (inTable && /^##[ \t]/.test(line)) {
-      break;
-    } else if (inTable && line.startsWith("|")) {
-      const cell = (line.split("|")[1] ?? "").trim();
-      if (cell !== "" && cell !== "id" && !/^:?-+:?$/.test(cell)) ids.add(cell);
+const cellsOf = (line) => {
+  const parts = line.split("|").map((cell) => cell.trim());
+  parts.shift();
+  if (line.trimEnd().endsWith("|")) parts.pop();
+  return parts;
+};
+const idsIn = (cell) => cell.split(",").map((part) => part.trim()).filter((part) => part !== "");
+
+function readWorkflow(file) {
+  const lines = slurp(file, (name) => fs.readFileSync(name, "utf8")).replace(/\r\n/g, "\n").split("\n");
+  const rows = new Map();
+  const apart = [];
+  let section = null;
+  let header = null;
+  for (const line of lines) {
+    if (/^##[ \t]/.test(line)) {
+      section = /^##[ \t]+Recommended step sequence[ \t]*$/.test(line) ? "sequence" : /^##[ \t]+Rows kept in separate turns[ \t]*$/.test(line) ? "apart" : null;
+      header = null;
+      continue;
+    }
+    if (section === null || !line.startsWith("|")) continue;
+    const cells = cellsOf(line);
+    if (cells.every((cell) => /^:?-+:?$/.test(cell) || cell === "")) continue;
+    if (header === null) {
+      header = cells.map((cell) => cell.toLowerCase());
+      continue;
+    }
+    if (section === "apart") {
+      apart.push({ left: idsIn(cells[0] ?? ""), right: idsIn(cells[1] ?? ""), reason: cells[2] ?? "" });
+      continue;
+    }
+    const at = (name) => header.indexOf(name);
+    const id = cells[at("id")] ?? "";
+    if (id === "") continue;
+    if (rows.has(id)) refuse(`workflowSpec ${file} lists row ${id} twice`);
+    const effort = at("effort") === -1 ? "" : cells[at("effort")] ?? "";
+    const when = at("when") === -1 ? "" : cells[at("when")] ?? "";
+    rows.set(id, { pin: ["basic", "pro", "ultra"].includes(effort) ? effort : null, when: when === "" || when === "-" ? null : when });
+  }
+  if (rows.size === 0) refuse(`workflowSpec ${file} has no recommended step table`);
+  for (const [id, row] of rows) {
+    if (row.when !== null && !rows.has(row.when)) refuse(`workflowSpec ${file}: row ${id}: its when cell names ${row.when}, which the sequence lacks`);
+  }
+  for (const pair of apart) {
+    const unknown = [...pair.left, ...pair.right].find((id) => !rows.has(id));
+    if (unknown !== undefined) refuse(`workflowSpec ${file}: Rows kept in separate turns names row ${unknown}, which the sequence lacks`);
+  }
+  return { rows, apart };
+}
+
+// The rows of the workflow a step's first line covers: the first is its main
+// row, the others are rows it handles in the same turn.
+function checkWorkflowRows(line, workflow, label, fail) {
+  const named = explicitOf(line)["workflow-step"];
+  if (named === undefined) return [];
+  const ids = named.split(",").map((part) => part.trim());
+  const seen = new Set();
+  for (const id of ids) {
+    if (id === "") fail(`${label} names an empty workflow row`);
+    if (seen.has(id)) fail(`${label} lists row ${id} twice`);
+    seen.add(id);
+    if (!workflow.rows.has(id)) fail(`${label} names row ${id}, which the workflow spec does not list`);
+  }
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const pair = workflow.apart.find((entry) => (entry.left.includes(ids[i]) && entry.right.includes(ids[j])) || (entry.left.includes(ids[j]) && entry.right.includes(ids[i])));
+      if (pair !== undefined) fail(`${label} covers rows ${ids[i]} and ${ids[j]} of the workflow, which it keeps in separate turns (${pair.reason})`);
     }
   }
-  if (ids.size === 0) refuse(`workflowSpec ${file} has no recommended step table`);
+  const main = workflow.rows.get(ids[0]).pin;
+  for (const id of ids.slice(1)) {
+    const pin = workflow.rows.get(id).pin;
+    if (pin !== null && pin !== main) fail(`${label} covers row ${id}, which pins effort ${pin}, beside its main row ${ids[0]}, which ${main === null ? "does not pin it" : `pins ${main}`}: split them`);
+  }
   return ids;
 }
 
@@ -307,18 +367,16 @@ function readSplitReasons(file) {
   return entries;
 }
 
-function judgeSplit({ label, previous, current, split, carriedEfforts, requestFile }) {
+function judgeSplit({ label, previous, current, split, carriedEfforts, requestFile, conditionDiffers = false }) {
   const before = explicitOf(previous);
   const after = explicitOf(current);
-  const workflowDiffers = before["workflow-step"] !== undefined && after["workflow-step"] !== undefined
-    && before["workflow-step"] !== after["workflow-step"];
   let marksDiffer = ["model", "thinking", "agent"].some((key) => (before[key] ?? null) !== (after[key] ?? null));
   if (!marksDiffer && before.effort !== undefined && after.effort !== undefined && before.effort !== after.effort
     && (carriedEfforts === null || (carriedEfforts.has(before.effort) && carriedEfforts.has(after.effort)))) {
     marksDiffer = true;
   }
   if (split === null) {
-    if (workflowDiffers) return { reason: null, exempt: "workflow-step" };
+    if (conditionDiffers) return { reason: null, exempt: "run condition" };
     if (marksDiffer) return { reason: null, exempt: "marks" };
     return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);
   }
@@ -366,17 +424,17 @@ function initialTable(inputFile) {
     if (steps) invalid(`${STEPS_FILE}: ${message} ${whole}`);
     refuse(`${message}, or launch again with --plan to have them designed ${whole}`);
   }
+  const workflow = input.workflowSpec === undefined ? null : readWorkflow(input.workflowSpec);
   if (steps) {
     if (found.lateCommon !== null) {
       invalid(`${STEPS_FILE} has "${COMMON_MARK}" on line ${found.lateCommon.line}, inside step ${found.lateCommon.step}: the block common to every step goes before the first numbered line`);
     }
     const carried = new Set(original.items.flatMap((text) => marksOfLine(text.split("\n", 1)[0])));
-    const workflowIds = input.workflowSpec === undefined ? null : readWorkflowIds(input.workflowSpec);
     for (let index = 0; index < found.items.length; index++) {
       const added = marksOfLine(found.items[index].split("\n", 1)[0]).find((mark) => {
         if (carried.has(mark)) return false;
         const step = /^\(workflow-step: (.*)\)$/.exec(mark);
-        if (step === null || workflowIds === null) return true;
+        if (step === null || workflow === null) return true;
         return false;
       });
       if (added !== undefined) {
@@ -397,11 +455,22 @@ function initialTable(inputFile) {
   const origins = new Array(count).fill(null);
   const bases = new Array(count).fill(null);
   const common = document ? readCommon(found.preamble, steps ? STEPS_FILE : "the source document", steps) : null;
+  const whens = new Array(count).fill(null);
   const judge = (index, split, label, carriedEfforts) => judgeSplit({
     label, previous: found.items[index - 1].split("\n", 1)[0],
     current: found.items[index].split("\n", 1)[0], split, carriedEfforts, requestFile,
+    conditionDiffers: whens[index - 1] !== whens[index],
   });
   if (steps) {
+    found.items.forEach((text, index) => {
+      const label = `${STEPS_FILE} step ${index + 1}`;
+      const marks = [...text.split("\n", 1)[0].matchAll(WHEN_MARK_RE)];
+      if (marks.length === 0) return;
+      const value = squeeze(marks[0][1]);
+      if (marks.length > 1) invalid(`${label} carries more than one (when:) mark`);
+      if (!/^[1-9][0-9]*$/.test(value) || Number(value) >= index + 1) invalid(`${label} (when: ${value}) must name one earlier step of this list by its number`);
+      whens[index] = Number(value);
+    });
     const carriedEfforts = new Set(original.items.map((text) => explicitOf(text.split("\n", 1)[0]).effort).filter((value) => value !== undefined));
     found.items.forEach((text, index) => {
       const label = `${STEPS_FILE} step ${index + 1}`;
@@ -426,7 +495,7 @@ function initialTable(inputFile) {
       const based = BASIS_MARK_RE.exec(first);
       if (based !== null) bases[index] = readBases(based[1]);
       const rowsOfText = texts[index].split("\n");
-      rowsOfText[0] = rowsOfText[0].replace(FROM_MARK_RE, "").replace(BASIS_MARK_RE, "");
+      rowsOfText[0] = rowsOfText[0].replace(FROM_MARK_RE, "").replace(BASIS_MARK_RE, "").replace(WHEN_MARK_RE, "");
       texts[index] = rowsOfText.join("\n");
       const autos = marksOfLine(first).filter((mark) => mark.startsWith("mode auto-"));
       if (autos.length === 0) return;
@@ -446,6 +515,15 @@ function initialTable(inputFile) {
       splits[index] = judge(index, split, label, null);
     }
   }
+  if (workflow !== null) {
+    found.items.forEach((text, index) => {
+      const label = steps ? `${STEPS_FILE} step ${index + 1}` : `item ${index + 1}`;
+      const fail = (message) => (steps ? invalid(message) : refuse(message));
+      const covered = checkWorkflowRows(text.split("\n", 1)[0], workflow, label, fail);
+      const plain = covered.find((id) => workflow.rows.get(id).when === null);
+      if (whens[index] !== null && plain !== undefined) fail(`${label} carries (when: ${whens[index]}) but covers row ${plain}, which the workflow does not declare conditional`);
+    });
+  }
   const table = {
     plan: input.plan,
     source: { kind: source.kind, file: source.file, heading_line: document ? source.heading_line : null, sha256: found.sha256 },
@@ -455,6 +533,7 @@ function initialTable(inputFile) {
       ...(splits[index] === null ? {} : { split: splits[index] }),
       ...(origins[index] === null ? {} : { origins: origins[index] }),
       ...(bases[index] === null ? {} : { bases: bases[index] }),
+      ...(whens[index] === null ? {} : { when: whens[index] }),
     })),
     ...(common === null ? {} : { common }),
   };

@@ -72,14 +72,17 @@ const SERIAL = [
   { key: '03', mode: 'review-dev', inputs: ['02'] },
 ];
 
-function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC, kind = 'user-plan', auto, decider, ws, at, host = pi, selections } = {}) {
+function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC, steps, kind = 'user-plan', auto, decider, ws, at, host = pi, selections } = {}) {
   const dir = at ?? path.join(root, `case${++counter}`, 'run');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'todolist.md');
   fs.writeFileSync(file, doc);
+  const stepsFile = path.join(dir, 'steps.md');
+  if (steps !== undefined) fs.writeFileSync(stepsFile, steps);
   const input = bound({
     plan: 'r0', approvalRef: 'ap1',
-    source: { kind: 'document', file: slashed(file), heading_line: 1 },
+    source: steps === undefined ? { kind: 'document', file: slashed(file), heading_line: 1 }
+      : { kind: 'document', file: slashed(stepsFile), heading_line: 1, from: { file: slashed(file), heading_line: 1 } },
     items: items ?? [{ mode: 'survey', turns: ['01'] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
     turns,
   }, host, selections);
@@ -2370,6 +2373,214 @@ test('a Claude Code run with scans, a stalled attempt, its stop, its judge and i
     runTurn(staged);
   });
   everyPrefixDecides(staged);
+});
+
+const COND_DOC = lf('# Plan', '1. implement the fix', '2. review the change', '3. remediate the findings', '4. check the build');
+const COND_STEPS = lf('# S', '1. implement the fix (from: 1)', '2. review the change (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate the findings (when: 2) (from: 3)', '4. check the build (from: 4)');
+const COND = {
+  doc: COND_DOC, steps: COND_STEPS,
+  items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }],
+  turns: [
+    { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] },
+    { key: '03', mode: 'execute', inputs: ['02'] }, { key: '04', mode: 'execute', inputs: ['03'] },
+  ],
+};
+
+function reviewed(gist, { plan = COND, accepted = true } = {}) {
+  const staged = stage(structuredClone(plan));
+  runTurn(staged);
+  const action = dispatchOne(staged);
+  const file = slashed(deliverablePath(staged.dir, { key: '02', mode: 'review-dev' }));
+  const [attempt] = sendAndReply(staged, action, { reply: lf(...gist, `status: ok; file: ${file}`) });
+  accept(staged, attempt, accepted);
+  return staged;
+}
+
+const turnsOf = (action) => action.calls.map((entry) => entry.turn);
+
+test('a prerequisite that wrote one followup none lets the code skip the step, and the step after it takes its input', () => {
+  const staged = reviewed(['no finding to fix', 'followup 3: none']);
+  const action = dispatchOne(staged);
+  assert.deepEqual(turnsOf(action), ['04']);
+  const review = slashed(deliverablePath(staged.dir, { key: '02', mode: 'review-dev' }));
+  const context = contextOf(action.calls[0]);
+  assert.equal(context.includes(review), true, 'the skipped step\'s input reaches the next step');
+  assert.equal(context.some((file) => file.includes('03-execute')), false, 'nothing of the skipped step is handed on');
+  assert.equal(claimsOf(staged).some((row) => row.keys.includes('03#1')), false, 'no attempt of the skipped step');
+});
+
+const keepsRunning = [
+  ['no line', ['all fine']],
+  ['required', ['two findings', 'followup 3: required']],
+  ['none written twice', ['followup 3: none', 'followup 3: none']],
+  ['none and required', ['followup 3: none', 'followup 3: required']],
+  ['a word that is not in the vocabulary', ['followup 3: maybe']],
+  ['another step\'s number', ['followup 4: none']],
+  ['a line that is not directly above the status line', ['followup 3: none', 'and then some prose']],
+];
+for (const [label, gist] of keepsRunning) {
+  test(`a prerequisite that wrote ${label} does not let the step be skipped`, () => {
+    const staged = reviewed(gist);
+    assert.deepEqual(turnsOf(dispatchOne(staged)), ['03']);
+  });
+}
+
+test('a skip waits for the prerequisite to be accepted: a rejected review with followup none is recovered, not skipped over', () => {
+  const staged = reviewed(['followup 3: none'], { accepted: false });
+  assert.equal(next(staged).action, 'stop', 'a review is not recovered: it stops');
+  assert.equal(claimsOf(staged).some((row) => row.keys.some((key) => key.startsWith('03') || key.startsWith('04'))), false);
+});
+
+test('a step that waits on a skipped step is skipped with it, and the next step reaches back to the last turn that ran', () => {
+  const doc = lf('# Plan', '1. implement', '2. review', '3. remediate', '4. retest', '5. check');
+  const steps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. retest (when: 3) (from: 4)', '5. check (from: 5)');
+  const plan = {
+    doc, steps,
+    items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }, { mode: 'execute', turns: ['05'] }],
+    turns: [
+      { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }, { key: '03', mode: 'execute', inputs: ['02'] },
+      { key: '04', mode: 'execute', inputs: ['03'] }, { key: '05', mode: 'execute', inputs: ['04'] },
+    ],
+  };
+  const staged = reviewed(['followup 3: none'], { plan });
+  const action = dispatchOne(staged);
+  assert.deepEqual(turnsOf(action), ['05']);
+  assert.equal(contextOf(action.calls[0]).includes(slashed(deliverablePath(staged.dir, { key: '02', mode: 'review-dev' }))), true);
+});
+
+test('a step runs when its prerequisite said required, and the chain below it runs on its own word', () => {
+  const doc = lf('# Plan', '1. implement', '2. review', '3. remediate', '4. retest', '5. check');
+  const steps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. retest (when: 3) (from: 4)', '5. check (from: 5)');
+  const plan = {
+    doc, steps,
+    items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }, { mode: 'execute', turns: ['05'] }],
+    turns: [
+      { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }, { key: '03', mode: 'execute', inputs: ['02'] },
+      { key: '04', mode: 'execute', inputs: ['03'] }, { key: '05', mode: 'execute', inputs: ['04'] },
+    ],
+  };
+  const staged = reviewed(['followup 3: required'], { plan });
+  const remediate = dispatchOne(staged);
+  assert.deepEqual(turnsOf(remediate), ['03']);
+  const file = slashed(deliverablePath(staged.dir, { key: '03', mode: 'execute' }));
+  const [attempt] = sendAndReply(staged, remediate, { reply: lf('fixed', 'followup 4: none', `status: ok; file: ${file}`) });
+  accept(staged, attempt);
+  const after = dispatchOne(staged);
+  assert.deepEqual(turnsOf(after), ['05'], 'step 4 is skipped on step 3\'s own word');
+  assert.equal(contextOf(after.calls[0]).includes(file), true);
+});
+
+const PARTS = {
+  doc: lf('# Plan', '1. implement', '2. review', '3. remediate'),
+  steps: lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)'),
+  items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02', '03'] }, { mode: 'execute', turns: ['04'] }],
+  turns: [
+    { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', part: 'the code', inputs: ['01'] },
+    { key: '03', mode: 'review-dev', part: 'the tests', inputs: ['01'] }, { key: '04', mode: 'execute', inputs: ['02', '03'] },
+  ],
+  groups: [['01'], ['02', '03'], ['04']],
+};
+
+function reviewedInParts(first, second) {
+  const staged = stage(structuredClone(PARTS));
+  runTurn(staged);
+  const action = dispatchOne(staged);
+  const replies = new Map([['02', first], ['03', second]]);
+  const attempts = action.calls.map((entry) => {
+    record(staged, { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` });
+    const file = slashed(deliverable(staged, entry.turn, 'review-dev'));
+    record(staged, { kind: 'response', attempt: entry.attempt, reply: lf(...replies.get(entry.turn), `status: ok; file: ${file}`) });
+    return entry.attempt;
+  });
+  for (const attempt of attempts) accept(staged, attempt);
+  return staged;
+}
+
+test('a step split into parts is skipped only when every part of its prerequisite wrote none', () => {
+  assert.equal(next(reviewedInParts(['followup 3: none'], ['followup 3: none'])).action, 'done');
+  assert.deepEqual(turnsOf(dispatchOne(reviewedInParts(['followup 3: none'], ['followup 3: none', 'followup 3: none']))), ['04']);
+  assert.deepEqual(turnsOf(dispatchOne(reviewedInParts(['followup 3: none'], ['all fine']))), ['04']);
+});
+
+test('the call of a turn that has a conditional step after it asks for the followup line, and no other call does', () => {
+  const staged = stage(structuredClone(COND));
+  const first = dispatchOne(staged);
+  assert.equal(first.calls[0].args.task.includes('followup 3'), false);
+  sendAndReply(staged, first);
+  accept(staged, '01#1');
+  const review = dispatchOne(staged);
+  const task = review.calls[0].args.task;
+  assert.match(task, /followup <number>: required/);
+  assert.match(task, /3: remediate the findings/, 'the step is named by its number and first line');
+  assert.equal(task.indexOf('followup 3') < task.indexOf('Reply contract'), true, 'the request comes before the reply contract');
+});
+
+test('a re-execution after a rejected closing turn asks for the followup line too, and a diagnosis does not', () => {
+  const plan = { ...structuredClone(COND), items: structuredClone(COND.items).map((item, index) => (index === 1 ? { mode: 'execute', turns: ['02'] } : item)), turns: structuredClone(COND.turns).map((turn) => (turn.key === '02' ? { ...turn, mode: 'execute' } : turn)) };
+  plan.steps = COND.steps;
+  const staged = stage(plan);
+  runTurn(staged);
+  const action = dispatchOne(staged);
+  const [attempt] = sendAndReply(staged, action);
+  accept(staged, attempt, false);
+  const debug = dispatchOne(staged);
+  assert.deepEqual(turnsOf(debug), ['02a']);
+  assert.equal(debug.calls[0].args.task.includes('followup <number>'), false);
+  const [diagnosis] = sendAndReply(staged, debug);
+  void diagnosis;
+  const again = dispatchOne(staged);
+  assert.deepEqual(turnsOf(again), ['02b']);
+  assert.match(again.calls[0].args.task, /followup <number>: required/);
+});
+
+test('the material the parent judges a prerequisite by carries what it declared for each step waiting on it', () => {
+  const declared = (gist) => next(reviewed(gist)).action;
+  void declared;
+  const staged = stage(structuredClone(COND));
+  runTurn(staged);
+  const action = dispatchOne(staged);
+  const file = slashed(deliverablePath(staged.dir, { key: '02', mode: 'review-dev' }));
+  const bodies = [['followup 3: none', 'none'], ['followup 3: required', 'required'], ['nothing said', 'missing'], ['followup 3: none\nfollowup 3: none', 'duplicate']];
+  for (const [index, [gist, expected]] of bodies.entries()) {
+    const copy = stage(structuredClone(COND));
+    runTurn(copy);
+    const sent = dispatchOne(copy);
+    deliverable(copy, '02', 'review-dev');
+    record(copy, { kind: 'sent', attempt: sent.calls[0].attempt, call_id: `run-${index}` });
+    record(copy, { kind: 'response', attempt: sent.calls[0].attempt, reply: lf(gist, `status: ok; file: ${file.replace(staged.dir, copy.dir)}`) });
+    const judge = next(copy);
+    assert.equal(judge.action, 'judge');
+    assert.deepEqual(judge.attempts[0].material.followups, [{ step: 3, declared: expected }], gist);
+  }
+  void action;
+});
+
+test('a skipped step is complete in the report and counted apart, and the run ends when the rest is done', () => {
+  const staged = reviewed(['followup 3: none']);
+  runTurn(staged);
+  assert.equal(next(staged).action, 'done');
+  const report = cli(['report', '--run', staged.dir]);
+  assert.match(report.out, /^OK report state=ended turns=4 complete=3 skipped=1 next=done$/m);
+  assert.match(report.out, /^\| 03 \| execute \| skipped \| - \| - \| - \| - \|$/m);
+  assert.match(report.out, /Not launches: .*, 1 skipped as conditional/);
+  everyPrefixDecides(staged);
+});
+
+test('an audit finds a reservation of a step the plan had already skipped', () => {
+  const staged = reviewed(['followup 3: none']);
+  state.claim(staged.ledger, { kind: 'attempt', keys: ['03#1'], data: { at: Date.now(), harness: 'pi', group: 3 }, withToken: true });
+  const audited = cli(['audit', '--run', staged.dir], scriptsDir, staged.env);
+  assert.equal(audited.status, 1, audited.out + audited.err);
+  assert.match(audited.out, /VIOLATION .*reserved 03#1, but the plan allowed 04#1 at that point/);
+});
+
+test('a remaining-work file lists a skipped step as done and skipped, and leaves it out of the open work', () => {
+  const staged = reviewed(['followup 3: none']);
+  record(staged, INTERRUPT);
+  const action = replanOf(staged);
+  assert.deepEqual(action.remaining.done.map((entry) => [entry.turn, entry.skipped === true]), [['01', false], ['02', false], ['03', true]]);
+  assert.deepEqual(action.remaining.open.map((entry) => entry.turn), ['04']);
+  assert.match(fs.readFileSync(path.join(staged.dir, 'remaining.md'), 'utf8'), /^- turn 03 \(item 3, execute\): skipped$/m);
 });
 
 NODE

@@ -534,12 +534,16 @@ function opReport(args) {
   }
   const decided = decide(st);
   const state = decided.action === "done" ? "ended" : decided.action === "stop" ? "stopped" : decided.action === "replan" ? "replan" : "waiting";
-  const lines = [`OK report state=${state} turns=${turns} complete=${decided.completeKeys.size} next=${decided.action}`];
+  const lines = [`OK report state=${state} turns=${turns} complete=${decided.completeKeys.size - decided.skipped.size}${decided.skipped.size > 0 ? ` skipped=${decided.skipped.size}` : ""} next=${decided.action}`];
   if (st.replanned !== null) lines.push(`Re-planned: remaining turns ${st.replanned.data.remaining.open.map((entry) => entry.turn).join(", ") || "none"}; continue from ${st.run.split(path.sep).join("/")}`);
   lines.push("| Turn | Mode | State | Attempt | Child said | Code decided | Parent judged |", "| --- | --- | --- | --- | --- | --- | --- |");
   const every = [...st.turns.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (const turn of every) {
     const views = decided.views.filter((view) => view.turn.key === turn.key);
+    if (views.length === 0 && decided.skipped.has(turn.key)) {
+      lines.push(`| ${turn.key} | ${turn.mode ?? "parent"} | skipped | - | - | - | - |`);
+      continue;
+    }
     if (views.length === 0) {
       lines.push(`| ${turn.key} | ${turn.mode ?? "parent"} | not started | - | - | - | - |`);
       continue;

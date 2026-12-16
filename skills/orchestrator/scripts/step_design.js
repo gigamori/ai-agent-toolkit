@@ -240,7 +240,7 @@ function promptOf({ document, request, situation, remaining, spec, contexts, ret
   const pieces = [readMode("_meta"), "mode: plan", readMode("plan"), readMode("_common"), fragments.stepDesignTask, fragments.stepDesignStep, inputs.join("\n")];
   if (situation === "draft") pieces.push(fragments.stepDesignDraft);
   if (situation === "continue") pieces.push(fill(fragments.stepDesignContinue, { "<remaining path>": slash(remaining) }));
-  pieces.push(fill(fragments.stepDesignCriteria, { "<request path>": slash(request) }), fragments.stepDesignSteps);
+  pieces.push(fill(fragments.stepDesignCriteria, { "<request path>": slash(request) }), fragments.stepDesignSteps, fragments.stepDesignWhen);
   if (spec !== null) pieces.push(fill(fragments.stepDesignWorkflow, { "<workflow spec path>": slash(spec) }));
   if (retry !== null) pieces.push(fill(fragments.stepDesignRetry, { "<reason>": retry }));
   pieces.push(fragments.stepDesignReply);

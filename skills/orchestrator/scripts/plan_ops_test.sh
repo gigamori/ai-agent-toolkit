@@ -1071,4 +1071,39 @@ test('a Claude Code table shows no environment line', () => {
   assert.doesNotMatch(result.out, /^Environment:/m);
   assert.equal(state.readRecords(ledgerOf(staged))[0].record.plan.host.environment, null);
 });
+
+const condDoc = lf('# Plan', '1. implement', '2. review', '3. remediate', '4. check');
+const condSteps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. check (from: 4)');
+const condItems = [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }];
+const condTurns = [
+  { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] },
+  { key: '03', mode: 'execute', inputs: ['02'] }, { key: '04', mode: 'execute', inputs: ['03'] },
+];
+const stageCond = (change = (staged) => staged) => change(stageSteps(condDoc, condSteps, structuredClone(condItems), structuredClone(condTurns)));
+
+test('a step that waits on an earlier step is recorded in the plan, shown as conditional and counted', () => {
+  const staged = stageCond();
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  const plan = state.readRecords(ledgerOf(staged))[0].record.plan;
+  assert.deepEqual(plan.items.map((item) => item.when), [null, null, 2, null]);
+  assert.match(result.out, /^\| 3: remediate \|.*\| only when step 2 leaves work \|$/m);
+  assert.match(result.out, /^\| 1: implement \|.*\| always \|$/m);
+  assert.match(result.out, /^Cost forecast: .*, conditional 1, /m);
+});
+
+const badConditions = [
+  ['a prerequisite no input of the conditional turn comes from', (staged) => { staged.input.turns[2].inputs = ['01']; }, /step 3 waits on step 2, but turn 03 takes no input from it/],
+  ['a prerequisite that is a parent step', (staged) => { staged.input.items[1] = { mode: null, turns: ['02'] }; staged.input.turns[1] = { key: '02', mode: null, inputs: ['01'] }; }, /step 3 waits on step 2, which is a parent step/],
+  ['a prerequisite that runs no turn', (staged) => { staged.input.items[1] = { mode: 'discuss', turns: [] }; staged.input.turns.splice(1, 1); staged.input.turns[1].inputs = ['01']; }, /step 3 waits on step 2, which runs no turn/],
+  ['a conditional step that is a human gate\'s target', (staged) => { staged.input.gates = [{ target: '03', holds: ['04'] }]; }, /step 3 is conditional, so no human gate can wait on its approval/],
+  ['a conditional step that runs no turn', (staged) => { staged.input.items[2] = { mode: 'discuss', turns: [] }; staged.input.turns.splice(2, 1); staged.input.turns[2].inputs = ['02']; }, /step 3 waits on step 2, but it runs no turn/],
+];
+for (const [label, change, pattern] of badConditions) {
+  test(`init refuses ${label} and writes no ledger`, () => {
+    const staged = stageCond((s) => { change(s); return s; });
+    refused(init(staged), pattern, label);
+    assert.equal(fs.existsSync(ledgerOf(staged)), false);
+  });
+}
 NODE

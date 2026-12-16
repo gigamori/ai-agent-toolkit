@@ -73,6 +73,7 @@ function costOf(st, decided) {
     ...launchesOf(launched),
     cancelled: views.filter((view) => view.phase === "cancelled").length,
     refusedAtLaunch: views.filter((view) => view.phase === "refused").length,
+    skipped: decided.skipped.size,
     reserved: views.filter((view) => view.phase === "reserved").length,
     unknown: views.filter((view) => view.phase === "abandoned").length,
     human: humanOf(st, all),
@@ -92,7 +93,7 @@ function costLines(cost) {
   const inserted = sum(kinds.map((kind) => cost.inserted[kind]));
   const lines = [
     `- Launches: ${cost.launched} (planned ${cost.planned}, retries ${cost.retries}, inserted ${inserted}${inserted === 0 ? "" : `: ${kinds.map((kind) => `${kind} ${cost.inserted[kind]}`).join(", ")}`})`,
-    `- Not launches: ${cost.cancelled} cancelled, ${cost.reserved} reserved and not sent, ${cost.unknown} with unknown start${cost.refusedAtLaunch === 0 ? "" : `, ${cost.refusedAtLaunch} refused at launch`}`,
+    `- Not launches: ${cost.cancelled} cancelled, ${cost.reserved} reserved and not sent, ${cost.unknown} with unknown start${cost.refusedAtLaunch === 0 ? "" : `, ${cost.refusedAtLaunch} refused at launch`}${cost.skipped === 0 ? "" : `, ${cost.skipped} skipped as conditional`}`,
   ];
   const answers = cost.human.gates + cost.human.decisions;
   if (answers === 0) lines.push("- Human: 0 answers");

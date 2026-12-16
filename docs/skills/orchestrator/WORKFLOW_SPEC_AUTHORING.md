@@ -21,7 +21,9 @@ recovery and decision caps are the skill's own):
 
 1. **Target task type** — one line naming the work.
 2. **Recommended step sequence** — an ordered table with stable `id`, `mode`,
-   `effort`, and `task` columns.
+   `effort`, an optional `when`, and `task` columns. A row's `when` names the id of
+   an earlier row: the row is needed only if that row's step finds something to do
+   (see "Conditional rows" below). A blank cell means the row is not conditional.
 3. **Failure policy** — the recovery and decision caps as they apply to this
    task type (the skill fixes both at two per planned turn; a spec states them
    and cannot change them), and what does or does not count as a check failure.
@@ -31,6 +33,30 @@ Each effort cell is exactly `(infer)`, `basic`, `pro`, or `ultra`. A spec must
 not name models or establish a general effort default keyed by mode. The shared
 profile resolves a selected effort to the harness model only after final-turn
 classification or an explicit bound pin.
+
+## Rows kept in separate turns (optional)
+
+A table under `## Rows kept in separate turns` with the columns `rows`, `rows` and
+`reason` lists the pairs of rows that one step may never cover together. Each of the
+first two cells holds one or more row ids separated by commas; every id on the left
+is kept apart from every id on the right. Use it where two rows are independent by
+construction (a review and the work it reviews; a candidate and its verification), so
+that merging them would remove the independence the workflow exists to keep. An id
+that is not in the sequence is a setup fault. The step-design child learns the pairs
+from the spec; `init` refuses a step that covers both rows of a pair.
+
+## Conditional rows
+
+A row whose `when` cell names an earlier row is built as a step that ends its first
+line with `(when: N)`, N being the number of the step that covers the named row. The
+step that N is closes with a line `followup <step>: none` (or `required`) when its
+work leaves nothing (or something) for the conditional step, and the code skips the
+conditional step only on an accepted `none`. Only the step-design child writes
+`(when:)`; a document list read as written has no conditional step. A step that
+carries `(when: N)` must cover only rows whose `when` is set (a step that covers no
+row may carry one when the request's own words make the work conditional). Do not
+make a row conditional when its work includes something that must be re-verified
+whatever the earlier step finds, or when a person's approval is attached to it.
 
 ## Turn-facing policy (optional)
 
@@ -60,8 +86,10 @@ spec as a skeleton, and the steps are not ones the orchestrator invents: each
 step carries `(workflow-step: ID)` for a row, the user approves the table, with
 the steps in full, before anything is delegated, and each approved item counts as
 the user's work. With an active spec, a `steps.md` the child writes for any run
-may carry `(workflow-step: ID)` for an ID the spec lists; the same ID stands on
-two steps only when they are next to each other and a reason sits between them.
+may carry `(workflow-step: ID)` for an ID the spec lists. A step that does the work of
+several rows lists them in one mark, main row first (`(workflow-step: implement,
+class-disposition)`); two steps may carry the same ID only with a reason for the
+boundary between them.
 
 What a spec author owes this use:
 
@@ -87,7 +115,7 @@ matching compares base modes (`auto-X` matches `X`); a row is not permission to
 infer an auto mode for a step. The designated step or invocation must name it.
 
 A numbered todolist step may carry at most one `(model: VALUE)`, one
-`(effort: basic|pro|ultra)`, one `(thinking: LEVEL)`, one `(workflow-step: ID)`,
+`(effort: basic|pro|ultra)`, one `(thinking: LEVEL)`, one `(workflow-step: ID[, ID…])`,
 and one `(pj: NAME|none)`
 (its taskflow project; see `USER_GUIDE.md`) anywhere on its first
 physical line after the ordinal. Metadata on continuation lines is ordinary task
@@ -104,9 +132,10 @@ remains open). A mark it leaves out is not in force: the plan table names it on
 a `Warning: marks the document gives and no step carries` line, and `--auto`
 does not start that plan.
 
-A workflow effort pin applies only when exactly one row's `id` is named by
-`(workflow-step: ID)`. A bound `(infer)` row does not pin effort: the session
-classifies the turn's effort itself. An unbound row is guidance only;
+A workflow effort pin comes from the main row of a step: the row its
+`(workflow-step: ID)` names first. A bound `(infer)` row does not pin effort: the
+session classifies the turn's effort itself. A further row the mark lists that pins
+an effort the main row does not pin is refused: that row goes in a step of its own. An unbound row is guidance only;
 position, matching mode, and semantic similarity never create a binding.
 
 1. `(effort: VALUE)` on the step decides it.

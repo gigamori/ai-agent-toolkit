@@ -14,23 +14,35 @@ Development / implementation work: investigate → design → build → name the
 
 ## Recommended step sequence
 
-| id | mode | effort | task |
-|---|---|---|---|
-| investigate | survey | (infer) | Investigate the relevant source |
-| design | plan | (infer) | Design — includes unit- and integration-test strategy from the spec |
-| design-review | review-dev | (infer) | Review the design |
-| implement | execute | (infer) | Implement + unit tests |
-| class-disposition | execute | (infer) | Class disposition — enumerate sites sharing implementation's shape; assign fix / leave + reason / out of scope + reason; do not fix unsanctioned sites |
-| integration-test | execute | (infer) | Run integration tests |
-| implementation-review | review-dev | (infer) | Review the implementation |
-| remediate | execute | (infer) | Remediate review findings |
-| docs-sync-judgement | survey | ultra | Docs-sync judgement — enumerate affected surfaces and a drift list, or record no update |
-| docs-sync-apply | execute | (infer) | Docs-sync apply — apply the drift list; report no-op if empty |
+| id | mode | effort | when | task |
+|---|---|---|---|---|
+| investigate | survey | (infer) | | Investigate the relevant source |
+| design | plan | (infer) | | Design — includes unit- and integration-test strategy from the spec |
+| design-review | review-dev | (infer) | | Review the design |
+| implement | execute | (infer) | | Implement + unit tests |
+| class-disposition | execute | (infer) | | Class disposition — enumerate sites sharing implementation's shape; assign fix / leave + reason / out of scope + reason; do not fix unsanctioned sites |
+| integration-test | execute | (infer) | | Run integration tests |
+| implementation-review | review-dev | (infer) | | Review the implementation |
+| remediate | execute | (infer) | implementation-review | Remediate review findings |
+| docs-sync-judgement | survey | ultra | | Docs-sync judgement — enumerate affected surfaces and a drift list, or record no update |
+| docs-sync-apply | execute | (infer) | docs-sync-judgement | Docs-sync apply — apply the drift list |
+
+A row with a `when` is needed only if the row it names finds something: that row's
+step reports `followup <step>: none` when it leaves no work, and the step built on the
+conditional row is then skipped.
 
 `(infer)` is no pin. A pin applies only to a todolist step declaring
 `(workflow-step: ID)`; a matching mode or position does not bind it. Step
 `docs-sync-judgement` pins `ultra` because cross-doc consistency and EN/JA
 equivalence are judgement-heavy.
+
+## Rows kept in separate turns
+
+| rows | rows | reason |
+|---|---|---|
+| design | design-review | the design is reviewed by someone other than its designer |
+| implement, class-disposition, integration-test, remediate | implementation-review | the implementation is reviewed by someone other than whoever wrote it |
+| docs-sync-judgement | docs-sync-apply | the cross-document judgement is pinned `ultra` and its drift list stays apart from the change that applies it |
 
 ## Building a follow-up run's steps
 
@@ -38,7 +50,10 @@ The rules are in `references/continuing.md` (Follow-up runs, case 3) and
 `references/step-design.md`. For this
 spec the step-design child also keeps these:
 
-- `implement` stays one numbered step;
+- an ordinary fix is one `execute` step covering `implement`, `class-disposition` and `integration-test`
+  (`(workflow-step: implement, class-disposition, integration-test)`), with the work of all three in its text;
+- `implementation-review` and the `remediate` step it feeds are separate steps; `remediate` is built with
+  `(when: <the review's step number>)`;
 - each step names the earlier steps whose deliverables it reads, giving an
   earlier run's deliverables by absolute path.
 
@@ -116,8 +131,13 @@ and record both.
 ## Authoring guidance
 
 - Test design belongs in step 2, derived from the spec.
-- A `review-dev` finding needs a following `execute` remediation turn.
+- A `review-dev` finding needs a following `execute` remediation turn; that turn is conditional on the review (`when`).
+- A normal fix does implementation, regression tests, class disposition and the integration run in one session. Its
+  change report's `## Verification` section holds each check run before and after the fix with its command and result,
+  and each site of the class with its treatment and reason; sites outside the request are not changed.
 - Class disposition is unconditional and names sites; it does not bulk-fix them.
-- Docs judgement and application stay separate; pin `ultra` only when a specific step needs it.
+- A documentation impact check on the files the change touches, and an update the request permits, belong in the
+  `implement` step's text. Cross-document consistency, or a request that names a docs-sync step, keeps `docs-sync-judgement`
+  pinned `ultra` and its application in a step of its own.
 - In a defect fix, name the `implement` step among the inputs of its `implementation-review` and `remediate` steps: their Defect-fix clauses read its change-report.
 - Steps built for a follow-up run apply these notes without reading any earlier deliverable; what a step needs from one reaches it as a path.

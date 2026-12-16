@@ -108,11 +108,11 @@ test('a Pi launch inherits the conversation, nests nothing, and holds the fixed 
   const paragraphs = call.task.split('\n\n');
   const mode = (name) => fs.readFileSync(path.join(scripts, '..', 'modes', `${name}.md`), 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
   assert.ok(call.task.startsWith(`${mode('_meta')}\n\nmode: plan\n\n${mode('plan')}\n\n${mode('_common')}\n\n${fragments.stepDesignTask}\n\n`));
-  for (const key of ['stepDesignTask', 'stepDesignStep', 'stepDesignSteps']) assert.ok(paragraphs.includes(fragments[key]), key);
+  for (const key of ['stepDesignTask', 'stepDesignStep', 'stepDesignSteps', 'stepDesignWhen']) assert.ok(paragraphs.includes(fragments[key]), key);
   assert.ok(paragraphs.includes(fragments.stepDesignCriteria.replace('<request path>', slash(path.join(dir, 'request.md')))));
   assert.ok(call.task.endsWith(`\n\n${fragments.stepDesignReply}`));
   assert.ok(call.task.includes(`- the document: ${slash(three)} (the section under the heading on line 1)`));
-  const order = ['Task: decide', 'Inputs, read by path:', 'Draw a boundary', 'Write the steps', 'End your reply'].map((text) => call.task.indexOf(text));
+  const order = ['Task: decide', 'Inputs, read by path:', 'Draw a boundary', 'Write the steps', 'A step whose work you can write now', 'End your reply'].map((text) => call.task.indexOf(text));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   for (const key of ['stepDesignContinue', 'stepDesignDraft', 'stepDesignWorkflow']) assert.ok(!call.task.includes(fixedLead(key)), key);
   assert.ok(!call.task.includes('Your previous reply was not taken'));

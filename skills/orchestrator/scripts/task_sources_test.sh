@@ -470,4 +470,178 @@ test('a document read as it is takes its boundary reasons from split-reasons.md 
   assert.deepEqual(t.items[2].split, { reason: 'deliverable', text: 'new: report; previous: patch' });
   assert.deepEqual(texts(t), ['a', 'b', 'c']);
 });
+
+const WORKFLOW = lf(
+  '# Workflow spec: demo', '',
+  '## Recommended step sequence', '',
+  '| id | mode | effort | when | task |', '|---|---|---|---|---|',
+  '| a | survey | (infer) | | find candidates |',
+  '| b | survey | (infer) | | check candidates |',
+  '| c | survey | ultra | | judge |',
+  '| d | execute | (infer) | c | apply what c finds |', '',
+  '## Rows kept in separate turns', '',
+  '| rows | rows | reason |', '|---|---|---|',
+  '| a | b | the finder is not the verifier |', '',
+  '## Failure policy', '', 'none',
+);
+const PLAIN_WORKFLOW = WORKFLOW.replace(/## Rows kept in separate turns[\s\S]*## Failure policy/, '## Failure policy');
+
+function stageWorkflow(steps, { spec = WORKFLOW, count = 2, ...rest } = {}) {
+  const staged = stageSteps(original, steps, { count, ...rest });
+  const file = path.join(staged.dir, 'workflow.md');
+  fs.writeFileSync(file, spec);
+  staged.payload.workflowSpec = file;
+  return staged;
+}
+const tail = ['2. three to five (split: context)', '   split-reason: reads other files'];
+
+test('rows of different workflow steps no longer excuse a boundary without a reason', () => {
+  const staged = stageWorkflow(lf('# S', '1. one and two (workflow-step: a)', '2. three to five (workflow-step: c)'));
+  reject(execute(staged.dir, staged.payload), /steps\.md step 2 has no reason for the boundary before it/);
+});
+
+test('a boundary between steps that carry different marks of the document still needs no reason', () => {
+  const doc = lf('# Plan', '1. one (model: opus)', '2. two (model: sonnet)');
+  const staged = stageSteps(doc, lf('# S', '1. one (model: opus)', '2. two (model: sonnet)'));
+  assert.deepEqual(ok(execute(staged.dir, staged.payload)).items[1].split, { reason: null, exempt: 'marks' });
+});
+
+const rowChecks = [
+  ['both sides of a pair the workflow keeps apart', 'a, b', /steps\.md step 1 covers rows a and b of the workflow, which it keeps in separate turns \(the finder is not the verifier\)/],
+  ['the same pair in the other order', 'b, a', /steps\.md step 1 covers rows b and a of the workflow, which it keeps in separate turns/],
+  ['a pinned row beside a main row that is not pinned', 'a, c', /steps\.md step 1 covers row c, which pins effort ultra, beside its main row a, which does not pin it/],
+  ['a row twice', 'c, c', /steps\.md step 1 lists row c twice/],
+  ['a row the workflow does not list', 'zzz', /steps\.md step 1 names row zzz, which the workflow spec does not list/],
+  ['a row the workflow does not list beside a listed one', 'c, zzz', /steps\.md step 1 names row zzz/],
+];
+for (const [label, ids, pattern] of rowChecks) {
+  test(`a step covering ${label} is exit 64`, () => {
+    const staged = stageWorkflow(lf('# S', `1. one and two (workflow-step: ${ids})`, ...tail));
+    reject(execute(staged.dir, staged.payload), pattern);
+  });
+}
+
+test('a step may cover several rows: the first is its main row and the mark stays in its text', () => {
+  for (const ids of ['c, a', 'a, d', 'b, d']) {
+    const staged = stageWorkflow(lf('# S', `1. one and two (workflow-step: ${ids})`, ...tail));
+    assert.equal(texts(ok(execute(staged.dir, staged.payload)))[0], `one and two (workflow-step: ${ids})`, ids);
+  }
+});
+
+test('a workflow with no pair table keeps nothing apart', () => {
+  const staged = stageWorkflow(lf('# S', '1. one and two (workflow-step: a, b)', ...tail), { spec: PLAIN_WORKFLOW });
+  ok(execute(staged.dir, staged.payload));
+});
+
+test('a document read as it is is checked against the workflow too, exit 1', () => {
+  const spec = path.join(workdir(), 'workflow.md');
+  fs.writeFileSync(spec, WORKFLOW);
+  const res = drive(lf('# P', '1. x (workflow-step: a, b)', '2. y'), { heading: 1, count: 2, input: (base) => ({ ...base, workflowSpec: spec }) });
+  refuse(res, /item 1 covers rows a and b of the workflow, which it keeps in separate turns/);
+});
+
+const specFaults = [
+  ['a pair table that names a row the sequence lacks', WORKFLOW.replace('| a | b | the finder', '| a | zzz | the finder'), /Rows kept in separate turns names row zzz/],
+  ['a when cell that names a row the sequence lacks', WORKFLOW.replace('| c | apply', '| zzz | apply'), /row d: its when cell names zzz/],
+];
+for (const [label, spec, pattern] of specFaults) {
+  test(`a workflow spec with ${label} is refused`, () => {
+    const staged = stageWorkflow(lf('# S', '1. one and two (workflow-step: a)', ...tail), { spec });
+    refuse(execute(staged.dir, staged.payload), pattern);
+  });
+}
+
+const whenTail = ['3. four (split: context)', '   split-reason: reads other files'];
+test('a (when: N) step records the step it waits on, and the mark leaves its text', () => {
+  const staged = stageSteps(original, lf('# S', '1. one and two', '2. three to five (when: 1)'));
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.equal(t.items[1].when, 1);
+  assert.equal('when' in t.items[0], false);
+  assert.deepEqual(texts(t), ['one and two', 'three to five']);
+});
+
+test('a boundary whose run condition differs needs no reason, and the table says so', () => {
+  const t = ok(driveSteps(original, lf('# S', '1. one and two', '2. three to five (when: 1)', '3. six'), { count: 3 }));
+  assert.deepEqual(t.items[1].split, { reason: null, exempt: 'run condition' });
+  assert.deepEqual(t.items[2].split, { reason: null, exempt: 'run condition' }, 'the step after a conditional one runs whatever it decides');
+});
+
+test('two steps that wait on the same step still need a reason for the boundary between them', () => {
+  reject(driveSteps(original, lf('# S', '1. one and two', '2. three (when: 1)', '3. four (when: 1)'), { count: 3 }), /steps\.md step 3 has no reason for the boundary before it/);
+});
+
+const badWhen = [
+  ['its own number', '2. three (when: 2)'],
+  ['a later step', '2. three (when: 3)'],
+  ['step zero', '2. three (when: 0)'],
+  ['a word', '2. three (when: first)'],
+  ['two steps', '2. three (when: 1, 2)'],
+  ['nothing', '2. three (when: )'],
+];
+for (const [label, line] of badWhen) {
+  test(`a (when:) naming ${label} is exit 64`, () => {
+    reject(driveSteps(original, lf('# S', '1. one and two', line, ...whenTail), { count: 3 }), /steps\.md step 2 \(when: [^)]*\) must name one earlier step of this list by its number/);
+  });
+}
+test('the first step cannot wait on anything', () => {
+  reject(driveSteps(original, lf('# S', '1. one and two (when: 1)', ...tail)), /steps\.md step 1 \(when: 1\) must name one earlier step/);
+});
+
+test('in a document read as it is, (when: N) is ordinary text', () => {
+  const t = ok(drive(lf('# P', '1. a', '2. b (when: 1)'), { heading: 1, count: 2 }));
+  assert.deepEqual(texts(t), ['a', 'b (when: 1)']);
+  assert.equal('when' in t.items[1], false);
+});
+
+test('a user-edited steps.md keeps its (when: N) and loses the mark from its text', () => {
+  const staged = stageSteps(original, lf('# S', '1. one and two', '2. three to five (when: 1)'));
+  staged.payload.userEdited = true;
+  const t = ok(execute(staged.dir, staged.payload));
+  assert.equal(t.items[1].when, 1);
+  assert.deepEqual(texts(t), ['one and two', 'three to five']);
+});
+
+test('(when: N) on a step covering a row the workflow does not call conditional is exit 64, on a conditional row it is taken', () => {
+  reject(execute(...(() => { const s = stageWorkflow(lf('# S', '1. one and two (workflow-step: c)', '2. three to five (workflow-step: b) (when: 1)')); return [s.dir, s.payload]; })()),
+    /steps\.md step 2 carries \(when: 1\) but covers row b, which the workflow does not declare conditional/);
+  const declared = stageWorkflow(lf('# S', '1. one and two (workflow-step: c)', '2. three to five (workflow-step: d) (when: 1)'));
+  assert.equal(ok(execute(declared.dir, declared.payload)).items[1].when, 1);
+  const worded = stageWorkflow(lf('# S', '1. one and two (workflow-step: c)', '2. three to five (when: 1)'));
+  assert.equal(ok(execute(worded.dir, worded.payload)).items[1].when, 1, 'a step with no workflow row is conditional by the request\'s own words');
+});
+const BUNDLED = (name) => path.join(path.dirname(script), '..', 'workflows', `${name}.md`);
+function stageBundled(name, first, second = '2. three to five (split: context)', reasonLine = '   split-reason: reads other files') {
+  const staged = stageSteps(original, lf('# S', first, second, ...(reasonLine === null ? [] : [reasonLine])));
+  staged.payload.workflowSpec = BUNDLED(name);
+  return staged;
+}
+
+const bundledAccepted = [
+  ['dev', 'an ordinary fix in one step', '1. fix it (workflow-step: implement, class-disposition, integration-test)'],
+  ['dev', 'a remediation that waits on the review', '1. review it (workflow-step: implementation-review)', '2. fix what it finds (workflow-step: remediate) (when: 1)', null],
+  ['research', 'validate and reason as one step', '1. check and organise (workflow-step: validate, reason)'],
+  ['research', 'a revision that waits on the challenge', '1. challenge it (workflow-step: challenge)', '2. revise it (workflow-step: revise) (when: 1)', null],
+];
+for (const [name, label, first, second, reason] of bundledAccepted) {
+  test(`the bundled ${name} workflow accepts ${label}`, () => {
+    ok(execute(...((s) => [s.dir, s.payload])(stageBundled(name, first, second, reason))));
+  });
+}
+
+const bundledRefused = [
+  ['dev', 'the implementation and its review in one step', '1. do it (workflow-step: implement, implementation-review)', /covers rows implement and implementation-review of the workflow, which it keeps in separate turns/],
+  ['dev', 'the design and its review in one step', '1. do it (workflow-step: design, design-review)', /keeps in separate turns/],
+  ['dev', 'a docs-sync judgement and its application in one step', '1. do it (workflow-step: docs-sync-judgement, docs-sync-apply)', /keeps in separate turns/],
+  ['dev', 'a pinned docs-sync judgement beside the implementation', '1. do it (workflow-step: implement, docs-sync-judgement)', /pins effort ultra, beside its main row implement/],
+  ['research', 'gathering and validating in one step', '1. do it (workflow-step: gather, validate)', /covers rows gather and validate of the workflow, which it keeps in separate turns/],
+  ['research', 'drafting and challenging in one step', '1. do it (workflow-step: draft, challenge)', /keeps in separate turns/],
+  ['research', 'a (when:) on a row the workflow does not call conditional', '1. a (workflow-step: gather)', /carries \(when: 1\) but covers row validate, which the workflow does not declare conditional/, '2. b (workflow-step: validate) (when: 1)'],
+];
+for (const [name, label, first, pattern, second] of bundledRefused) {
+  test(`the bundled ${name} workflow refuses ${label}`, () => {
+    const staged = stageBundled(name, first, second, second === undefined ? undefined : null);
+    reject(execute(staged.dir, staged.payload), pattern);
+  });
+}
+
 NODE

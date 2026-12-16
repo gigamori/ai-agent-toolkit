@@ -12,35 +12,46 @@ Without `--plan`, the input todolist must already contain the steps to run; with
 
 ## Recommended step sequence
 
-| id | mode | effort | task |
-|---|---|---|---|
-| method | plan | (infer) | Restate the question, audience, scope, constraints and deliverables from the input document, then define subquestions, acceptance criteria, candidate source classes, search and exclusion rules, evidence checks, and an answer-or-unknown stopping rule. State whether terminology or the entity set is too unclear to plan against. Surface unresolved ambiguity without narrowing the task; return `needs-decision` if continuing requires a requester choice, or `needs-human` if human action is required. |
-| scout | survey | (infer) | Run bounded reconnaissance for the terminology, key entities, likely sources, disagreements and edge cases the `method` plan flagged as unclear. Record findings as candidate material without changing the plan. |
-| refine-plan | plan | (infer) | Revise the `method` plan using the `scout` findings, inside the bounds of the input document, and write the complete revised plan. |
-| gather | survey | (infer) | Find candidate sources for the plan. Record provenance, date/version, coverage and which subquestion or criterion each source may address; do not treat discovery results as verified evidence. |
-| validate | survey | (infer) | Check candidate material in the original sources for relevance, provenance, period, scope, independence, methodology and limitations. Write the evidence register: one entry per claim, each with a stable evidence ID and a state of verified, contradictory, insufficient or excluded. |
-| reason | survey | (infer) | Organize verified evidence into supported findings, competing interpretations, contradictions and unknowns for each subquestion, citing evidence IDs. Add a section of plan-gap candidates: evidence-backed discoveries the plan does not represent, each with its possible impact. Do not resolve unsupported disagreements or change the plan. |
-| replan | plan | (infer) | Make only evidence-justified, in-scope changes required by the plan-gap candidates of the earlier `reason` deliverable: update subquestions, criteria, comparison dimensions, search tasks or report structure. Return `needs-decision` instead of changing the objective, scope, time range, population or authorized sources. Write the complete revised plan, or report no-op if no change is required. |
-| gap-fill | survey | (infer) | Gather only the evidence required by the gaps this step's text names and by the `replan` items. Record candidate sources and the exact gap each may resolve; do not promote them to verified evidence. If no gap remains, report no-op. |
-| revalidate | survey | (infer) | Validate the `gap-fill` candidates using the same rules as `validate`, and write the complete updated evidence register, keeping existing evidence IDs. If no new evidence was gathered, report no-op. |
-| re-reason | survey | (infer) | Update the findings, contradictions and unknowns that newly verified evidence materially affects, without changing the plan, and write the complete updated synthesis. If none is affected, report no-op. |
-| draft | execute | (infer) | Write the report to the report path the input document names, strictly from the plan and the evidence register, citing evidence IDs for every material claim and stating uncertainty, exclusions and limitations. Planned check: a command you write and run confirms that every evidence ID cited in the report is in the register with state verified or contradictory, and that every required deliverable section is present; record that exact command in your change-report. |
-| challenge | review-doc | (infer) | Review the report against the input document's bounds and audience, the plan, and the evidence register, including the counterevidence already recorded there. Check unsupported claims, citation support, contradictions, scope, consistency and clarity; do not expand scope or search for new evidence. |
-| revise | execute | (infer) | Revise the report at the report path for the findings of `challenge`, using only evidence already in the register. Planned check: the command recorded in the `draft` change-report, run again. If `challenge` reported no finding to revise, report no-op; the planned check does not apply. |
-| recheck | review-doc | (infer) | Review the claims, citations, contradictions and limitations `revise` changed against the evidence register and the input document. A clean pass ends the current round. If no revision occurred, report no-op. |
+| id | mode | effort | when | task |
+|---|---|---|---|---|
+| method | plan | (infer) |  | Restate the question, audience, scope, constraints and deliverables from the input document, then define subquestions, acceptance criteria, candidate source classes, search and exclusion rules, evidence checks, and an answer-or-unknown stopping rule. State whether terminology or the entity set is too unclear to plan against. Surface unresolved ambiguity without narrowing the task; return `needs-decision` if continuing requires a requester choice, or `needs-human` if human action is required. |
+| scout | survey | (infer) | method | Run bounded reconnaissance for the terminology, key entities, likely sources, disagreements and edge cases the `method` plan flagged as unclear. Record findings as candidate material without changing the plan. |
+| refine-plan | plan | (infer) | scout | Revise the `method` plan using the `scout` findings, inside the bounds of the input document, and write the complete revised plan. |
+| gather | survey | (infer) |  | Find candidate sources for the plan. Record provenance, date/version, coverage and which subquestion or criterion each source may address; do not treat discovery results as verified evidence. |
+| validate | survey | (infer) |  | Check candidate material in the original sources for relevance, provenance, period, scope, independence, methodology and limitations. Write the evidence register: one entry per claim, each with a stable evidence ID and a state of verified, contradictory, insufficient or excluded. |
+| reason | survey | (infer) |  | Organize verified evidence into supported findings, competing interpretations, contradictions and unknowns for each subquestion, citing evidence IDs. Add a section of plan-gap candidates: evidence-backed discoveries the plan does not represent, each with its possible impact. Do not resolve unsupported disagreements or change the plan. |
+| replan | plan | (infer) |  | Make only evidence-justified, in-scope changes required by the plan-gap candidates of the earlier `reason` deliverable: update subquestions, criteria, comparison dimensions, search tasks or report structure. Return `needs-decision` instead of changing the objective, scope, time range, population or authorized sources. Write the complete revised plan, or report no-op if no change is required. |
+| gap-fill | survey | (infer) |  | Gather only the evidence required by the gaps this step's text names and by the `replan` items. Record candidate sources and the exact gap each may resolve; do not promote them to verified evidence. If no gap remains, report no-op. |
+| revalidate | survey | (infer) | gap-fill | Validate the `gap-fill` candidates using the same rules as `validate`, and write the complete updated evidence register, keeping existing evidence IDs. |
+| re-reason | survey | (infer) | revalidate | Update the findings, contradictions and unknowns that newly verified evidence materially affects, without changing the plan, and write the complete updated synthesis. |
+| draft | execute | (infer) |  | Write the report to the report path the input document names, strictly from the plan and the evidence register, citing evidence IDs for every material claim and stating uncertainty, exclusions and limitations. Planned check: a command you write and run confirms that every evidence ID cited in the report is in the register with state verified or contradictory, and that every required deliverable section is present; record that exact command in your change-report. |
+| challenge | review-doc | (infer) |  | Review the report against the input document's bounds and audience, the plan, and the evidence register, including the counterevidence already recorded there. Check unsupported claims, citation support, contradictions, scope, consistency and clarity; do not expand scope or search for new evidence. |
+| revise | execute | (infer) | challenge | Revise the report at the report path for the findings of `challenge`, using only evidence already in the register. Planned check: the command recorded in the `draft` change-report, run again. |
+| recheck | review-doc | (infer) | revise | Review the claims, citations, contradictions and limitations `revise` changed against the evidence register and the input document. A clean pass ends the current round. |
+
+A row with a `when` is needed only if the row it names finds something: that row's step reports `followup <step>: none` when it leaves no work, and the step built on the conditional row is then skipped.
 
 `(infer)` does not pin effort.
 
 A first round runs `method`, `gather`, `validate`, `reason`, `draft` and `challenge`. Two pairs are optional in it:
 
-- `scout` with `refine-plan`, only when the `method` plan states that terminology or the entity set is too unclear to plan against;
-- `revise` with `recheck`; include both whenever a revision may be needed, since each reports no-op when its trigger did not occur.
+- `scout` with `refine-plan`, only when the `method` plan states that terminology or the entity set is too unclear to plan against; `scout` is built with `(when: <the method step>)`, `refine-plan` with `(when: <the scout step>)`;
+- `revise` with `recheck`; include both whenever a revision may be needed: `revise` is built with `(when: <the challenge step>)` and `recheck` with `(when: <the revise step>)`, so they are skipped when `challenge` finds nothing to revise.
 
 `replan`, `gap-fill`, `revalidate` and `re-reason` belong to a second round only: their targets come from the first round's `reason` deliverable, which does not exist while the first-round todolist is written. A second round runs `replan`, `gap-fill`, `revalidate` and `re-reason`, then `draft`, `challenge` and optionally `revise` with `recheck`. It takes the first round's plan, evidence register and synthesis as inputs by absolute path.
 
 The orchestrator warns when a todolist omits a recommended row. A warning naming only rows that the two paragraphs above leave out is expected.
 
 An unresolved question may remain explicitly labeled as unknown rather than trigger unbounded search.
+
+## Rows kept in separate turns
+
+| rows | rows | reason |
+|---|---|---|
+| gather, scout, gap-fill | validate, revalidate | a candidate is not promoted to evidence by whoever found it |
+| draft, revise | challenge, recheck | the report is reviewed by someone other than its writer |
+
+`validate` and `reason` (`revalidate` and `re-reason`) may share one `survey` step when the work is small and the sources are common: `(workflow-step: validate, reason)`.
 
 ## Building a follow-up run's steps
 

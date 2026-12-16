@@ -107,6 +107,21 @@ function checkPlan(table, turns, gates, groups) {
       refuse(`item ${row.item} is ${row.mode}, but the document carries no ${row.mode} mark for it`);
     }
   }
+  const itemOf = new Map(table.items.map((row) => [row.item, row]));
+  for (const row of table.items) {
+    if (row.when === undefined) continue;
+    const earlier = itemOf.get(row.when);
+    const label = `step ${row.item} waits on step ${row.when}`;
+    if (row.turns.length === 0 || row.mode === null) refuse(`${label}, but it runs no turn: only a step that runs a delegated turn can be conditional`);
+    if (earlier.turns.length === 0) refuse(`${label}, which runs no turn`);
+    if (earlier.mode === null) refuse(`${label}, which is a parent step: a parent step declares no follow-up`);
+    for (const key of row.turns) {
+      if (!byKey.get(key).inputs.some((input) => earlier.turns.includes(input))) refuse(`${label}, but turn ${key} takes no input from it`);
+    }
+    for (const gate of gates) {
+      if (row.turns.includes(gate.target)) refuse(`step ${row.item} is conditional, so no human gate can wait on its approval: turn ${gate.target} is the target of a gate`);
+    }
+  }
   const carriedBy = new Set();
   for (const gate of gates) {
     if (gate.carries !== undefined) {
@@ -236,14 +251,15 @@ function planTable(id, hash, plan, run, scan) {
   const heldBy = new Map();
   for (const gate of plan.gates) for (const key of gate.holds) heldBy.set(key, gate.target ?? `carried:${gate.carries}`);
   const byKey = new Map(plan.turns.map((turn) => [turn.key, turn]));
-  const header = ["Step", "Turn", "Mode / Role", "Part", "Inputs", "Deliverable", "Gate", "Agent", "Model", "Deadline", "Project", "Split", "Group"];
+  const header = ["Step", "Turn", "Mode / Role", "Part", "Inputs", "Deliverable", "Gate", "Agent", "Model", "Deadline", "Project", "Split", "Group", "Runs"];
+  const runs = (item) => (item.when === null || item.when === undefined ? "always" : `only when step ${item.when} leaves work`);
   const groupNumber = new Map();
   plan.groups.forEach((group, position) => group.forEach((key) => groupNumber.set(key, position + 1)));
   const rows = [];
   for (const item of plan.items) {
     const step = `${item.item}: ${item.text.split("\n", 1)[0].trim()}`;
     if (item.turns.length === 0) {
-      rows.push([step, dash, `${item.mode} / not run`, ...Array(8).fill(dash), splitCell(item.split), dash]);
+      rows.push([step, dash, `${item.mode} / not run`, ...Array(8).fill(dash), splitCell(item.split), dash, runs(item)]);
       continue;
     }
     for (const key of item.turns) {
@@ -256,7 +272,7 @@ function planTable(id, hash, plan, run, scan) {
         turn.mode === null ? dash : path.posix.basename(deliverablePath(run, turn)), gateCell,
         turn.agent === null ? "default" : `${turn.agent}${turn.agentScope === null ? "" : ` [${turn.agentScope}]`}`,
         turn.selection === null ? dash : `${turn.selection}: ${selectionCell(plan.selections[turn.selection])}`, turn.deadline === null ? dash : `${turn.deadline}s`,
-        turn.project ?? "none", splitCell(item.split), groupNumber.get(key),
+        turn.project ?? "none", splitCell(item.split), groupNumber.get(key), runs(item),
       ]);
     }
   }
@@ -280,7 +296,7 @@ function planTable(id, hash, plan, run, scan) {
   lines.push(`Decider: ${plan.decider}`);
   const sourceItems = isObject(plan.source.from) ? plan.source.from.items : plan.items.length;
   const parentSteps = plan.turns.filter((turn) => turn.mode === null).length;
-  lines.push(`Cost forecast: source items ${sourceItems}, plan steps ${plan.items.length}, delegations ${plan.turns.length - parentSteps}, parent steps ${parentSteps}, conditional 0, groups ${plan.groups.length}, step-design launches used ${designLaunches(run)}`);
+  lines.push(`Cost forecast: source items ${sourceItems}, plan steps ${plan.items.length}, delegations ${plan.turns.length - parentSteps}, parent steps ${parentSteps}, conditional ${plan.items.filter((item) => item.when !== null).length}, groups ${plan.groups.length}, step-design launches used ${designLaunches(run)}`);
   if (plan.ws !== null) lines.push(`Work place: ${plan.ws}`);
   const editing = plan.turns.filter((turn) => editsTree(turn.mode)).map((turn) => turn.key);
   if (editing.length > 0) {
@@ -319,7 +335,7 @@ function fixedPlan(table, turns, gates, groups, projects, auto, decider, ws, hos
     projects,
     source: table.source,
     common: table.common ?? null,
-    items: table.items.map((row) => ({ item: row.item, text: row.text, mode: row.mode, turns: row.turns, split: row.split ?? null, origins: row.origins ?? null, bases: row.bases ?? null })),
+    items: table.items.map((row) => ({ item: row.item, text: row.text, mode: row.mode, turns: row.turns, split: row.split ?? null, origins: row.origins ?? null, bases: row.bases ?? null, when: row.when ?? null })),
     turns,
     gates,
   };

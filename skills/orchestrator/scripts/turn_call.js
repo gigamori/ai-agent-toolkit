@@ -32,11 +32,16 @@ function projectOf(found, turn) {
   return turn.project === null ? null : { name: turn.project, ...found.plan.projects[turn.project] };
 }
 
+function followupsFor(plan, row) {
+  return plan.items.filter((item) => item.when === row.item).map((item) => ({ step: item.item, text: withoutMetadata(item.text).split("\n", 1)[0].trim() }));
+}
+
 function deriveCall({ run, plan, turn: turnKey, description, inputs: given, attempt = 1, approvals = [] }) {
   const { absolute, found, start, sources } = startedPlan(run, plan);
   const turn = found.plan.turns.find((candidate) => candidate.key === turnKey);
   const row = found.plan.items.find((item) => item.turns.includes(turnKey));
   const byKey = new Map(found.plan.turns.map((candidate) => [candidate.key, candidate]));
+  const followups = followupsFor(found.plan, row);
   const inputs = given !== undefined ? given : turn.inputs.map((key) => {
     if (byKey.get(key).mode === null) throw new Refusal(`turn ${turnKey} takes input ${key}, a parent step with no deliverable path`);
     return deliverablePath(absolute, byKey.get(key));
@@ -49,6 +54,7 @@ function deriveCall({ run, plan, turn: turnKey, description, inputs: given, atte
     task: withoutMetadata(row.text),
     part: turn.part,
     inputs,
+    ...(followups.length === 0 ? {} : { followups }),
     project: projectOf(found, turn),
     deliverable: deliverablePath(absolute, turn, attempt),
     sources,
@@ -64,6 +70,7 @@ function deriveInsertedCall({ run, plan, insert, description, lastReply = null, 
   if (origin === undefined) throw new Refusal(`plan ${plan} has no turn ${insert.origin}`);
   const diagnosis = insert.kind === "recovery-debug" || insert.kind === "decision-turn" || (insert.kind === "decision-rerun" && insert.role === "debug");
   const row = found.plan.items.find((item) => item.turns.includes(origin.key));
+  const followups = diagnosis ? [] : followupsFor(found.plan, row);
   return buildCall({
     ...insertedFields(found.plan, origin, diagnosis, description),
     kind: insert.kind,
@@ -72,6 +79,7 @@ function deriveInsertedCall({ run, plan, insert, description, lastReply = null, 
     task: withoutMetadata(row.text),
     part: origin.part,
     inputs: insert.inputs,
+    ...(followups.length === 0 ? {} : { followups }),
     project: projectOf(found, origin),
     deliverable: deliverablePath(absolute, insert, attempt),
     ...(insert.kind === "decision-turn" ? { remaining: insert.remaining } : {}),

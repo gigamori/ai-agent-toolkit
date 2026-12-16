@@ -177,7 +177,7 @@ There is no `--agent`: use `(agent: NAME)` on a step, or your launch message's w
 
 **Parent steps.** A step no autonomous mode does may be done by the session itself. Its mode shows `—` in the table and `parent` in the report. It runs alone in its group, and no turn reads it as an input.
 
-**Splitting.** A step is split into several turns only where the mode, role, authority, deliverable, or an explicit model, thinking or agent changes, never on files or tool calls. Each turn of a split gets its own `Part`. For different explicit values, write separate numbered steps.
+**Splitting.** A step is split into several turns only where a mode, role or authority, or an explicit model, thinking or agent, cannot hold in one session, or you asked for the split, never on files, tool calls or the name of a deliverable. Each turn of a split gets its own `Part`. For different explicit values, write separate numbered steps.
 
 **What a turn receives:** the `mode:` (and `role:`) header and the mode's rules; `Task:`, the step's text without metadata (and `Part:` for a split); your `Common to every step:` block; for `plan`, `survey` and `execute` turns, a sentence on what you approved; `Context to read:` with its inputs and the document; a project block where it has one; its deliverable path; and its reply contract.
 
@@ -197,7 +197,7 @@ Metadata goes on a step's **first line**, after the number, each key at most onc
 | `(model: VALUE)` | A model request; `basic`, `pro` or `ultra` here is refused, so use `(effort:)`. |
 | `(effort: basic\|pro\|ultra)` | The step's effort. |
 | `(thinking: LEVEL)` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
-| `(workflow-step: ID)` | Binds the step to a row of the active workflow spec. |
+| `(workflow-step: ID)` | Binds the step to a row of the active workflow spec; a step that does the work of several rows lists them (`(workflow-step: implement, integration-test)`), main row first. |
 | `(pj: NAME\|none)` | The step's taskflow project, or none. |
 | `(agent: NAME)` | The agent its turns run as. |
 
@@ -269,10 +269,10 @@ So the built-in `general-purpose` never runs a turn on Claude Code; any other ag
 ```
 Plan r0 (hash 7c3a…)
 
-| Step | Turn | Mode / Role | Part | Inputs | Deliverable | Gate | Agent | Model | Deadline | Project | Split | Group |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2: Design the fix and its tests. … | 02 | plan | — | 01 | 02-plan.md | gate: holds 03 | default | s-pro: sonnet (exact; thinking undisclosed) | 1200s | none | — | 2 |
-| 3: Implement the design. (model: opus) | 03 | execute | — | 02 | 03-execute.md | held by the gate on 02 | default | s-opus: opus (exact; thinking undisclosed) | 1800s | none | — | 3 |
+| Step | Turn | Mode / Role | Part | Inputs | Deliverable | Gate | Agent | Model | Deadline | Project | Split | Group | Runs |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2: Design the fix and its tests. … | 02 | plan | — | 01 | 02-plan.md | gate: holds 03 | default | s-pro: sonnet (exact; thinking undisclosed) | 1200s | none | — | 2 | always |
+| 3: Implement the design. (model: opus) | 03 | execute | — | 02 | 03-execute.md | held by the gate on 02 | default | s-opus: opus (exact; thinking undisclosed) | 1800s | none | — | 3 | always |
 
 Route: native subagent on Claude Code (available); default agent orchestrator-turn
 Agent orchestrator-turn: found, listed, all tools, without Agent
@@ -300,7 +300,8 @@ Human gate: turn 02 must be approved by a person before turn 03
 | Agent | `default`, or a name (with `[scope]` on Pi). |
 | Model | `<selection>: <model> (<match>; thinking <level or state>)`. |
 | Project | The taskflow project, or `none`. |
-| Split | The step-design child's reason for the boundary before the step (`deliverable`, `context`, `parallel`, `deadline`, `user`, with text); `none needed (workflow-step)` or `(marks)`; `edited by the user`; else `—`. |
+| Runs | `always`, or `only when step <n> leaves work` for a step that waits on an earlier step (`(when: N)`, only in `steps.md`): the step is skipped when step N reports `followup <step>: none` and the parent accepted that. |
+| Split | The step-design child's reason for the boundary before the step (`boundary`, `review`, `context`, `parallel`, `capacity`, `deliverable`, `user`, with text); `none needed (marks)` or `(run condition)`; `edited by the user`; else `—`. |
 
 ### Lines below the table
 
@@ -353,7 +354,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 The table shows only first lines, so read `steps.md` before approving.
 
-**Metadata in `steps.md`.** A step may carry `(model:)`, `(thinking:)`, `(pj:)` or `(agent:)` only if a document step carries the same mark, and an auto-* mode only if the document steps it comes from carry it. With an active spec it may add `(workflow-step: ID)` for a listed ID; `(effort:)` is free.
+**Metadata in `steps.md`.** A step may carry `(model:)`, `(thinking:)`, `(pj:)` or `(agent:)` only if a document step carries the same mark, and an auto-* mode only if the document steps it comes from carry it. With an active spec it may add `(workflow-step: ID)` for a listed ID, or several IDs in one mark; `(effort:)` is free. It may end a step with `(when: N)`, N being an earlier step the step takes as an input: the step then runs only if that step leaves it work.
 
 **Not checked.** Nothing checks that `steps.md` keeps all your work and adds none: that reading is yours.
 
@@ -630,7 +631,7 @@ A **workflow spec** advises on a task type. Turn one on with `--workflow=<name>`
 **What a spec does.** Your todolist stays authoritative and Step 0 is unchanged. A spec acts only in these ways:
 
 - departures from its sequence appear under `Warnings:`;
-- a row's effort pin applies only to a step naming it with `(workflow-step: ID)`;
+- a row's effort pin applies only to a step naming it first in `(workflow-step: ID)`; a spec can list rows that never share a step, and mark rows needed only if an earlier row finds something (a `when` column), which the step-design child builds as `(when: N)` steps;
 - a follow-up run may build its steps on it.
 
 Spec text never enters a turn's prompt. To write one, read `WORKFLOW_SPEC_AUTHORING.md`.

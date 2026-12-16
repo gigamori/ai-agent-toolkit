@@ -117,7 +117,7 @@ function approvalSentence(input, from) {
 }
 
 function prompt(input, handoff) {
-  const { mode, kind, role, task, part, inputs, project, deliverable, remaining } = input;
+  const { mode, kind, role, task, part, inputs, project, deliverable, remaining, followups } = input;
   const base = baseMode(mode);
   const hasAsk = ["plan", "survey", "execute"].includes(base);
   if (hasAsk && !["user-plan", "auto-invocation"].includes(input.approval)) fail("approval: expected user-plan or auto-invocation");
@@ -165,6 +165,12 @@ function prompt(input, handoff) {
   }
   if (mode === "execute") pieces.push(fragments.equivalentReadings);
   if (hasAsk || base === "debug") pieces.push(fragments.askRouting);
+  if (Array.isArray(followups) && followups.length > 0) {
+    const listed = followups.map((entry) => `- followup ${entry.step} (step ${entry.step}: ${entry.text})`).join("\n");
+    const sentence = fragments.followup.replaceAll("<steps>", () => listed);
+    checkBody(sentence, "followups", false);
+    pieces.push(sentence);
+  }
   let reply = kind === "decision-turn" ? fragments.inserted : base === "execute" ? fragments.execute : fragments.other;
   reply = reply.replace("<the `## Decision request` clause above, verbatim>", fragments.decisionRequest)
     .replace("<the placement rules above, verbatim>", fragments.placement);
