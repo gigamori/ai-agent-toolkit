@@ -208,4 +208,4 @@ function buildCall(input) {
   }
   return result;
 }
-module.exports = { buildCall };
+module.exports = { buildCall, checkBody };

@@ -17,6 +17,7 @@ const DECISION_CAP = 2;
 const ADJUDICATION = /^adjudication: work-state=(complete|stopped); option=(listed|unlisted); plan=(unchanged|changed)$/;
 const VERIFICATION_HEADING = "## Verification";
 const DECISION_HEADING = "## Decision request";
+const FAILURE_HEADING = "## Failure report";
 const NON_EXECUTE_STATUSES = ["ok", "blocked", "needs-human", "needs-decision"];
 const PARENT_STATUSES = ["ok", "blocked", "needs-human"];
 const SCAN_VERDICTS = ["CLEAN", "DENIED", "NO-TRANSCRIPT"];
@@ -33,6 +34,12 @@ const HEADING_LIMIT = 60;
 const COMMAND_LIMIT = 30;
 const COMMAND_CHARS = 200;
 const WORK_STATE = /^[\s>*_-]*Work state\W+(complete|stopped)\b/mi;
+const LABEL = (word) => new RegExp(`^[\\s>*_-]*${word}`, "mi");
+const FAILURE_FIELDS = [
+  ["Error", /^[\s>*_-]*Error(?!\s+output)\b/mi], ["Reproduction", LABEL("Reproduction\\b")],
+  ["Error output", LABEL("Error output\\b")], ["Target file(s)", LABEL("Target file")], ["Context", LABEL("Context\\b")],
+];
+const DECISION_FIELDS = [["Question", LABEL("Question\\b")], ["Options", LABEL("Options\\b")], ["Impact on remaining steps", LABEL("Impact on remaining steps")], ["Work state", WORK_STATE]];
 
 const slashed = (p) => p.split(path.sep).join("/");
 const oneLine = (text) => String(text).replace(/\s+/g, " ").trim();
@@ -155,6 +162,10 @@ function readRecordReply(source) {
 
 function checkRecordReply(run, attempt, turn) {
   if (attempt.response === undefined) return null;
+  const lines = attempt.response.reply.split(/\r?\n/).filter((line) => line.trim() !== "");
+  if (attempt.claim.data.harness === "pi" && lines.length > 0 && lines.every((line) => line.startsWith("[subagent] "))) {
+    return { verdict: "none", detail: "the response holds only the host's [subagent] lines: there is no child reply to compare" };
+  }
   const source = recordSource(run, attempt, turn);
   if (source === null) return null;
   if (source.none !== undefined) return { verdict: "none", detail: source.none };
@@ -221,6 +232,7 @@ function viewOf(st, attempt, now) {
   else if (attempt.response !== undefined) phase = "responded";
   else if (attempt.observations.some((row) => row.what === "launch-refused")) phase = "refused";
   else if (attempt.sent !== undefined) phase = "sent";
+  if (phase === "reserved" && st.interrupted !== null) phase = "cancelled";
   const view = {
     id: attempt.id, turn, n: attempt.n, phase, attempt, conflict: attempt.conflict,
     harness: attempt.claim.data.harness, group: attempt.claim.data.group,
@@ -382,7 +394,7 @@ function insertionFor(st, summary, origin, need) {
     let write = null;
     if (need.reason === "rejected") {
       const why = failed.judgement === null ? "no reason recorded" : failed.judgement.reason;
-      write = { path: reasonFile, text: `The parent did not accept the work of turn ${failed.turn.key} (${failed.judgement && failed.judgement.by === "code" ? "found by the code" : "judged by the parent"}).\nReason: ${why}\n` };
+      write = { path: reasonFile, text: `The parent did not accept the work of turn ${failed.turn.key} (${failed.judgement && failed.judgement.by === "code" ? "found by the code" : "judged by the parent"}).\nReason: ${why}\n${observedOf(st, failed)}` };
       inputs.push(reasonFile);
     }
     inputs.push(...decisions);
@@ -603,6 +615,15 @@ function sectionOf(text, heading) {
   return collected.join("\n").trim().slice(0, SECTION_LIMIT);
 }
 
+function reportProblem(run, turn, status, n) {
+  const failed = status === "failed" && turn.mode !== null && baseOf(turn.mode) === "execute";
+  if (!failed && status !== "needs-decision") return null;
+  const text = readDeliverable(run, turn, n);
+  const section = text === null ? null : sectionOf(text, failed ? FAILURE_HEADING : DECISION_HEADING);
+  const missing = (failed ? FAILURE_FIELDS : DECISION_FIELDS).filter(([, pattern]) => section === null || !pattern.test(section)).map(([name]) => name);
+  return missing.length === 0 ? null : `the ${failed ? "Failure report" : "Decision request"} lacks: ${missing.join(", ")}`;
+}
+
 function decisionRequestOf(run, view) {
   const text = readDeliverable(run, view.turn, view.n);
   const section = text === null ? null : sectionOf(text, DECISION_HEADING);
@@ -658,6 +679,25 @@ function commandsOf(st, view) {
   const clip = (command) => (command.length > COMMAND_CHARS ? command.slice(0, COMMAND_CHARS) : command);
   const shown = rows.slice(-COMMAND_LIMIT).map((row) => ({ ...row, command: clip(row.command) }));
   return { calls: shown, omitted: rows.length - shown.length };
+}
+
+function observedOf(st, view) {
+  const lines = ["What the code observed of that attempt:"];
+  const tree = changedFilesOf(st, view);
+  if (tree.applies && tree.changed === undefined) lines.push(`- Changed files: not observed (${tree.note})`);
+  else if (tree.applies) {
+    const { scope, repo, files, omitted, head_moved: moved } = tree.changed;
+    const named = files.length === 0 ? "none" : files.map((entry) => `${entry.path} (${entry.change})`).join(", ");
+    lines.push(`- Changed files (${scope}, in ${repo}): ${named}${omitted > 0 ? `; ${omitted} more` : ""}${moved ? "; HEAD moved" : ""}`);
+  }
+  const commands = commandsOf(st, view);
+  if (commands === null) lines.push("- Commands the child ran: not read (the child's record was not found or does not match its reply)");
+  else {
+    const result = (row) => (row.outcome === "ok" ? "ok" : row.outcome === "failed" ? `failed${row.exit === null ? "" : ` (exit ${row.exit})`}` : "result unknown");
+    const ran = commands.calls.length === 0 ? "none" : commands.calls.map((row) => `\`${oneLine(row.command)}\` ${result(row)}`).join("; ");
+    lines.push(`- Commands the child ran: ${ran}${commands.omitted > 0 ? ` (${commands.omitted} earlier not shown)` : ""}`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 function usageOf(st, view) {
@@ -716,7 +756,7 @@ function materialOf(st, view) {
 
 module.exports = {
   RESERVE_MS, SCAN_VERDICTS, OBSERVATIONS, VERIFICATION_HEADING,
-  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, decisionRequestOf, remainingOf, renderRemaining,
+  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, remainingOf, renderRemaining,
   decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
   describe, checkRecordReply, lastReplyOf, IN_MEMORY,
 };

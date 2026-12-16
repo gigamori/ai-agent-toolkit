@@ -177,17 +177,17 @@ dead deletes it. Nothing links back to it and no check fails when it drifts.
 
 ## Git Bash on Windows — temporary paths
 
-On Git Bash, the `judge_gate_test.sh` case for an MSYS citation refused
+On Git Bash, a `judge_gate_test.sh` case that cited an MSYS path refused
 `/tmp/...` under the default temporary mount (94 of 95 cases passed). Setting
 `TMPDIR` to a drive-prefixed scratch directory (such as `/c/.../tmp/judge`)
 made the same case pass and the same suite report 95 of 95, with no judge-code
 changes. Observed 2026-11-26 by running the suite under both configurations.
 `cygpath -u` returns `/tmp/...` for a file under that mount, and the path
 helpers (`gate_util.js::nativePath`) translate only the drive form
-(`/c/...`). Since 2026-11-27 `judge_gate_test.sh`
-builds the drive form from `cygpath -m` instead, so it passes under the default
-`TMPDIR` (observed 2026-11-27 under Git Bash with `TMPDIR` unset). Paths under
-MSYS virtual mounts remain unsupported.
+(`/c/...`). Every orchestrator suite that hands a temporary path to a node
+helper therefore builds the drive form from `cygpath -m` (its `native()`), and
+passes under the default `TMPDIR` (observed 2026-11-27 under Git Bash with
+`TMPDIR` unset). Paths under MSYS virtual mounts remain unsupported.
 
 ## Claude Code transcripts — how a permission denial is serialized
 

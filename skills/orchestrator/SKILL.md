@@ -257,7 +257,7 @@ Record `decision` with the answer verbatim, then do what the ruling asks of you 
 
 **`gate-question`**. Tell the person which work the gate is about (the target turn and the action's `deliverable`; for a carried gate, the earlier run's work its `carried` entry names) and which turns it holds, and ask whether they approve it. End your turn. Record `answer` with `approve` or `reject` and their words as `evidence`. A `reject` re-plans; the work it asks for goes into the next plan.
 
-**Interrupt.** When the user says, during a run, that its remaining steps should change, record `interrupt` with their words. Turns already sent are collected; nothing new starts; the run then re-plans.
+**Interrupt.** When the user says, during a run, that its remaining steps should change, record `interrupt` with their words. Turns already sent are collected; a call `next` gave you that you have not sent is withdrawn, so do not send it; nothing new starts; the run then re-plans.
 
 **Steer.** Where the harness lets you steer a running child (harness reference), record `steer-accepted` once the host accepted a steer for that attempt: its `ok`, `failed` or `needs-decision` then counts as `needs-human`, because a steered child may stop before its work is done.
 

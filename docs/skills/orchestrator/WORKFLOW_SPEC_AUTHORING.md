@@ -100,8 +100,9 @@ The step-design child may regroup a document's list into a `steps.md`
 `(agent:)`, `(workflow-step:)` or auto-* mark the document carries then stays in
 force only where the child copies it onto a step's first line (it may add none of
 those, except a `(workflow-step: ID)` for an ID an active spec lists; `(effort:)`
-remains open). A mark it leaves out is not in force, which the plan table shows
-only through each turn's Model, Agent and Project cells.
+remains open). A mark it leaves out is not in force: the plan table names it on
+a `Warning: marks the document gives and no step carries` line, and `--auto`
+does not start that plan.
 
 A workflow effort pin applies only when exactly one row's `id` is named by
 `(workflow-step: ID)`. A bound `(infer)` row does not pin effort: the session

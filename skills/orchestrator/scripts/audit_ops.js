@@ -4,7 +4,7 @@ const path = require("path");
 
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { canonical, readRecords } = require("./run_state");
-const { decide, loadRun } = require("./exec_state");
+const { decide, loadRun, viewOf } = require("./exec_state");
 const { buildCalls, readJsonFile } = require("./exec_ops");
 
 const MAX_PRINTED = 20;
@@ -109,7 +109,17 @@ function opAudit(args) {
   if (actual !== null) {
     const listed = new Set();
     for (const call of actual) {
+      checks += 2;
+      if (listed.has(call.attempt)) {
+        found.push(`calls: attempt ${call.attempt} has more than one call`);
+        continue;
+      }
       listed.add(call.attempt);
+      const recorded = full.attempts.get(call.attempt);
+      if (recorded !== undefined && viewOf(full, recorded, Date.now()).phase === "cancelled") {
+        found.push(`calls: attempt ${call.attempt} was recorded as never sent, but a call is listed for it`);
+        continue;
+      }
       const want = expected.get(call.attempt);
       checks += 1;
       if (want === undefined) {

@@ -5,7 +5,8 @@ const path = require("path");
 
 const { Refusal, UsageError, foldPath, parseArguments, readJson, requireFlag, samePath } = require("./gate_util");
 const { appendRecord, claim, holds, planHash, readRecords, replay } = require("./run_state");
-const { currentSha256, initialTable, marksOfLine, publish, publishProblem } = require("./task_sources");
+const { currentSha256, initialTable, marksOfLine, publish, publishProblem, withoutMetadata } = require("./task_sources");
+const { checkBody } = require("./assemble_turn");
 const { deliverablePath } = require("./turn_call");
 const { editsTree, loadRun } = require("./exec_state");
 const { workTree } = require("./work_tree");
@@ -64,7 +65,6 @@ function normalizeGate(gate, index) {
 
 function checkPlan(table, turns, gates, groups) {
   const refuse = (message) => { throw new Refusal(message); };
-  if (turns.length === 0) refuse("a plan needs at least one turn");
   const byKey = new Map();
   for (const turn of turns) {
     if (byKey.has(turn.key)) refuse(`turn key ${turn.key} appears twice`);
@@ -72,7 +72,10 @@ function checkPlan(table, turns, gates, groups) {
   }
   const groupOf = new Map();
   groups.forEach((group, position) => {
-    for (const key of group) groupOf.set(key, position);
+    for (const key of group) {
+      if (groupOf.has(key)) refuse(`turn ${key} is in two groups`);
+      groupOf.set(key, position);
+    }
   });
   for (const key of byKey.keys()) {
     if (!groupOf.has(key)) refuse(`turn ${key} is in no group`);
@@ -259,6 +262,7 @@ function planTable(id, hash, plan, run, scan) {
   }
   const lines = [`Plan ${id} (hash ${hash})`, "", `| ${header.join(" | ")} |`, `| ${header.map(() => "---").join(" | ")} |`,
     ...rows.map((row) => `| ${row.map(cell).join(" | ")} |`), ""];
+  if (plan.turns.length === 0) lines.push("No turn runs: every step is interactive, for the user to take up");
   lines.push(`Route: native subagent on ${plan.host.harness === "pi" ? "Pi" : "Claude Code"} (${plan.route.state}); default agent ${plan.host.agent}`);
   const environment = environmentLine(plan);
   if (environment !== null) lines.push(environment);
@@ -471,6 +475,10 @@ function opInit(args) {
   const table = initialTable(sourcesFile);
   const groups = input.groups ?? turns.map((turn) => [turn.key]);
   checkPlan(table, turns, gates, groups);
+  const delegated = new Set(turns.filter((turn) => turn.mode !== null).map((turn) => turn.key));
+  for (const row of table.items) if (row.turns.some((key) => delegated.has(key))) checkBody(withoutMetadata(row.text), `item ${row.item}`);
+  for (const turn of turns) if (delegated.has(turn.key)) checkBody(turn.part, `turn ${turn.key} part`);
+  if (delegated.size > 0) checkBody(table.common, "common");
   let ws = null;
   if (input.ws !== undefined) {
     ws = slashed(path.resolve(input.ws));

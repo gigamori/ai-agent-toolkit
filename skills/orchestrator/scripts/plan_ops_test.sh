@@ -339,6 +339,7 @@ const parallelTurns = [
 const badGroups = [
   ['a turn left out of the groups', [['01'], ['02', '04']], /turn 03 is in no group/],
   ['an input in the same group', [['01', '02'], ['04'], ['03']], /turn 02 takes input 01 from the same or a later group/],
+  ['a turn in two groups', [['01'], ['02', '04'], ['04'], ['03']], /turn 04 is in two groups/],
 ];
 for (const [label, groups, pattern] of badGroups) {
   test(`init refuses ${label}`, () => {
@@ -363,6 +364,39 @@ test('a gate must hold turns that run in a later group than its target', () => {
     groups: [['01'], ['02', '03']], gates: [{ target: '02', holds: ['03'] }],
   });
   refused(init(staged), /holds turn 03, which runs in the same or an earlier group/, 'gate within a group');
+});
+
+test('a document of interactive steps only makes a plan with no turn: the table shows them not run, and the started run is done', () => {
+  const staged = stage(lf('# Plan', 'Common to every step:', 'follow pj: alpha', '1. discuss the options with the user', '2. explain the result'), { items: [{ mode: 'discuss', turns: [] }, { mode: 'explain', turns: [] }], turns: [] });
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, /turns=0/);
+  assert.match(result.out, /discuss \/ not run/);
+  assert.match(result.out, /^No turn runs: /m);
+  assert.equal(approve(staged, hashOf(result)).status, 0);
+  assert.match(cli(scriptsDir, ['next', '--run', staged.dir]).out, /action=done/);
+});
+
+test('a bare project tag or a Project rules line in the text a turn will get is refused at init, but not inside backticks or in an interactive step', () => {
+  const bad = [
+    ['a continuation line', lf('# Plan', '1. survey the layout', '   note the pj: alpha conventions', '2. implement the fix', '3. review the change'), /item 1:2: bare project tag/],
+    ['a Project rules line', lf('# Plan', '1. survey the layout', '2. implement the fix', '   Project rules: keep it short', '3. review the change'), /item 2:2: project rules block/],
+    ['the common block', lf('# Plan', 'Common to every step:', 'follow pj: alpha', '1. survey the layout', '2. implement the fix', '3. review the change'), /common:1: bare project tag/],
+  ];
+  for (const [label, doc, pattern] of bad) {
+    const staged = stage(doc);
+    refused(init(staged), pattern, label);
+    assert.equal(fs.existsSync(ledgerOf(staged)), false, `${label}: a refused plan leaves no history`);
+  }
+  const parted = stage();
+  parted.input.turns[1].part = 'the pj: alpha half';
+  refused(init(parted), /turn 02 part:1: bare project tag/, 'a part');
+  const quoted = stage(lf('# Plan', '1. survey the layout', '   note the `pj: alpha` conventions', '2. implement the fix', '3. review the change'));
+  assert.equal(init(quoted).status, 0, 'a tag in backticks is quoted');
+  const asked = stage(lf('# Plan', '1. discuss pj: alpha with the user', '2. implement the fix'), {
+    items: [{ mode: 'discuss', turns: [] }, { mode: 'execute', turns: ['01'] }], turns: [{ key: '01', mode: 'execute', inputs: [] }],
+  });
+  assert.equal(init(asked).status, 0, 'an interactive step is never sent');
 });
 
 function makeWorkspace(withRules = false) {

@@ -230,6 +230,22 @@ test('a sent attempt the host showed no call for, and a call for an attempt noth
   assert.match(unknown[0], /a call is listed for attempt 07#1, which no reservation holds/);
 });
 
+test('two calls for one attempt, and a call for an attempt recorded as cancelled, are violations', () => {
+  const staged = stage();
+  const calls = runTurns(staged, 2);
+  const twice = violations(audit(staged, withCalls(staged, [...calls, calls[1]])));
+  assert.equal(twice.length, 1, twice.join('\n'));
+  assert.match(twice[0], /attempt 02#1 has more than one call/);
+  const cancelled = stage();
+  const action = next(cancelled);
+  record(cancelled, { kind: 'cancel', attempt: '01#1', token: action.token });
+  const again = sendOnly(cancelled);
+  assert.equal(again.attempt, '01#2');
+  const found = violations(audit(cancelled, withCalls(cancelled, [{ attempt: '01#1', args: action.calls[0].args }, { attempt: again.attempt, args: again.args }])));
+  assert.equal(found.length, 1, found.join('\n'));
+  assert.match(found[0], /attempt 01#1 was recorded as never sent, but a call is listed for it/);
+});
+
 test('a ledger that does not read, or whose plan was altered, is refused and not reported as a finding', () => {
   const broken = stage();
   fs.appendFileSync(broken.ledger, 'not json\n');

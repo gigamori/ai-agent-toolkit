@@ -6,7 +6,7 @@ const path = require("path");
 
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { appendRecord, canonical, claim, holdsToken } = require("./run_state");
-const { JUDGE_VERDICTS, OBSERVATIONS, PARENT_STATUSES, SCAN_VERDICTS, STOP_VERDICTS, TIME_BOUND_CAUSES, awaitingJudgement, changedFilesOf, checkRecordReply, describe, editsTree, lastReplyOf, treeFile, awaitingScan, carriedGate, decide, gateId, decisionFile, decisionRequestOf, deliverableProblem, loadRun, materialOf, outputsOf, parseReply, remainingOf, renderRemaining, stemOf, stopCause, viewOf } = require("./exec_state");
+const { JUDGE_VERDICTS, OBSERVATIONS, PARENT_STATUSES, SCAN_VERDICTS, STOP_VERDICTS, TIME_BOUND_CAUSES, awaitingJudgement, changedFilesOf, checkRecordReply, describe, editsTree, lastReplyOf, treeFile, awaitingScan, carriedGate, decide, gateId, decisionFile, decisionRequestOf, deliverableProblem, loadRun, materialOf, reportProblem, outputsOf, parseReply, remainingOf, renderRemaining, stemOf, stopCause, viewOf } = require("./exec_state");
 const { deliverablePath, deriveCall, deriveInsertedCall } = require("./turn_call");
 const { changedSince, snapshotTree } = require("./work_tree");
 const { costLines, costOf } = require("./run_cost");
@@ -355,7 +355,12 @@ function opRecord(args) {
   const now = Date.now();
   const append = (row) => appendRecord(st.ledgerFile, { ...row, at: now });
   if (input.kind === "interrupt") {
+    if (!st.started) throw new Refusal(`plan ${st.planId} has not been started: there is nothing to interrupt`);
     if (st.interrupted !== null) return reply("interrupt", null, "duplicate ", st);
+    const now = decide(st).action;
+    if (st.replanned !== null || now === "replan") throw new Refusal("the run re-plans for another cause: its remaining work belongs to the next plan");
+    if (now === "done") throw new Refusal("the run has ended: no remaining step is left to change");
+    if (now === "stop") throw new Refusal("the run has stopped: nothing of it runs again");
     append({ record: "interrupt", evidence: input.evidence });
     return reply("interrupt", null, "", st);
   }
@@ -416,6 +421,7 @@ function opRecord(args) {
   }
   if (input.kind === "cancel") {
     if (attempt.cancelled !== undefined) return reply("cancel", input.attempt, "duplicate ", st);
+    if (attempt.abandoned !== undefined) throw new Refusal(`attempt ${input.attempt} was abandoned: whether it was sent is unknown, so it is never cancelled and reserved again`);
     if (view.phase === "refused") throw new Refusal(`attempt ${input.attempt} was refused at launch: it is recorded as refused, never cancelled`);
     if (attempt.sent !== undefined) throw new Refusal(`attempt ${input.attempt} was already sent: a sent attempt cannot be cancelled`);
     if (!holdsToken(st.replayed, "attempt", input.attempt, input.token)) throw new Refusal(`the token does not match the reservation of attempt ${input.attempt}`);
@@ -450,12 +456,12 @@ function opRecord(args) {
     observeTreeAfter(st, input.attempt);
     const reported = parseReply(input.reply);
     if (reported !== null) {
-      if (reported.status === "ok") {
+      const incomplete = reportProblem(st.run, view.turn, reported.status, view.n);
+      if (incomplete !== null) append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: incomplete, by: "code" });
+      else if (reported.status === "ok") {
         const problem = deliverableProblem(st.run, view.turn, view.n);
         if (problem !== null && view.turn.role === "closing") append({ record: "judgement", attempt: input.attempt, accept: false, by: "code", reason: problem });
         else if (problem !== null) append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: problem, by: "code" });
-      } else if (reported.status === "needs-decision" && decisionRequestOf(st.run, view).workState === null) {
-        append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: "the Decision request has no `Work state: complete|stopped` line", by: "code" });
       }
     }
     return reply("response", input.attempt, "", st);

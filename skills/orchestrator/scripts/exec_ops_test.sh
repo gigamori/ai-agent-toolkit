@@ -372,10 +372,11 @@ test('the second failed cycle is the last: the third failure is blocked and no t
 test('a failed non-execute turn never enters recovery', () => {
   const staged = stage();
   const action = dispatchOne(staged);
-  sendAndReply(staged, action, { status: 'failed', body: FAILURE });
+  sendAndReply(staged, action, { status: 'failed', body: lf('# Survey', 'it failed') });
   const stop = next(staged);
   assert.equal(stop.action, 'stop');
   assert.equal(stop.causes[0].effective, 'needs-human');
+  assert.equal('detail' in stop.causes[0], false, 'a mode that is not execute is never asked for a Failure report');
   assert.equal(claimsOf(staged).length, 1);
 });
 
@@ -1935,7 +1936,7 @@ for (const host of [pi, cc]) {
       const stop = next(staged);
       assert.equal(stop.action, 'stop', JSON.stringify(stop));
       assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.reported]), [['02#1', 'reported', 'needs-human', 'needs-decision']]);
-      assert.equal(stop.causes[0].detail, 'the Decision request has no `Work state: complete|stopped` line');
+      assert.equal(stop.causes[0].detail, 'the Decision request lacks: Work state');
       assert.deepEqual(incompleteRows(staged).map((row) => [row.attempt, row.by]), [['02#1', 'code']], 'the code records the reading once');
     });
   }
@@ -2146,6 +2147,140 @@ test('a denied attempt whose child record also differs stays blocked and is not 
   const stop = next(staged);
   assert.equal(stop.action, 'stop', JSON.stringify(stop));
   assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [[entry.attempt, 'reported', 'blocked']], 'a denial is blocked whatever the child record says');
+});
+
+const REQUEST_FIELDS = ['**Question**: which store?', '**Options**: A (fast), B (safe)', '**Impact on remaining steps**: none', '**Work state**: complete'];
+const requestWithout = (field) => lf('# Change report', '', '## Decision request', ...REQUEST_FIELDS.filter((line) => !line.startsWith(`**${field}**`)));
+const failureWithout = (field) => FAILURE.split('\n').filter((line) => !line.startsWith(`**${field}**`)).join('\n');
+const FAILURE_NAMES = ['Error', 'Reproduction', 'Error output', 'Target file(s)', 'Context'];
+
+for (const host of [pi, cc]) {
+  test(`a Decision request missing Question, Options or Impact stops the run as reported, naming the field, on ${host.harness}`, () => {
+    for (const field of ['Question', 'Options', 'Impact on remaining steps']) {
+      const staged = stage({ host });
+      scanned(staged, askDecision(staged, requestWithout(field)));
+      const stop = next(staged);
+      assert.equal(stop.action, 'stop', `${field}: ${JSON.stringify(stop)}`);
+      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.detail]), [['02#1', 'reported', 'needs-human', `the Decision request lacks: ${field}`]], field);
+    }
+  });
+
+  test(`a failed execute turn whose Failure report lacks a field stops as reported and reserves no diagnosis, on ${host.harness}`, () => {
+    for (const field of FAILURE_NAMES) {
+      const staged = stage({ host });
+      const [attempt] = failAt(staged, failureWithout(field));
+      scanned(staged, attempt);
+      const stop = next(staged);
+      assert.equal(stop.action, 'stop', `${field}: ${JSON.stringify(stop)}`);
+      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.detail]), [['02#1', 'reported', 'needs-human', `the Failure report lacks: ${field}`]], field);
+      assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1']], `${field}: a diagnosis was reserved`);
+    }
+    const bare = stage({ host });
+    scanned(bare, failAt(bare, lf('# Change report', '', '## Verification', 'ran npm test: 1 failed'))[0]);
+    assert.equal(next(bare).causes[0].detail, `the Failure report lacks: ${FAILURE_NAMES.join(', ')}`);
+  });
+}
+
+test('a reservation that was abandoned cannot be cancelled afterwards, so its turn is never reserved again', () => {
+  const staged = stage();
+  const action = dispatchOne(staged);
+  record(staged, { kind: 'abandon', attempt: '01#1' });
+  refused(recordRaw(staged, { kind: 'cancel', attempt: '01#1', token: action.token }), /abandoned/, 'cancel after abandon');
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.equal(stop.causes[0].why, 'abandoned');
+  assert.equal(claimsOf(staged).length, 1);
+});
+
+const SUBAGENT_LINES = lf('[subagent] evidence=host-ref-x', '[subagent] outcome=stopped cause=timeout elapsed=1800s');
+
+for (const order of ['path-first', 'respond-first']) {
+  test(`a Pi response holding only the host's [subagent] lines is not compared with the child session, so the run stops as stop-unconfirmable, ${order}`, () => {
+    const staged = stage();
+    const [entry] = dispatchOne(staged).calls;
+    record(staged, { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` });
+    inOrder(staged, order, entry, SUBAGENT_LINES, piSession(staged, 'I will read notes.txt first.'));
+    assert.deepEqual(recordChecks(staged, entry.attempt).map((row) => row.verdict), ['none']);
+    const stop = next(staged);
+    assert.equal(stop.action, 'stop', JSON.stringify(stop));
+    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[entry.attempt, 'stop-unconfirmable']]);
+  });
+}
+
+test('a response is still compared when it holds the child reply after the [subagent] lines, when it is empty, and on Claude Code', () => {
+  for (const [label, response] of [['the reply after the lines', `${SUBAGENT_LINES}\nI will read notes.txt first.\nstatus: ok; file: -`], ['an empty response', '']]) {
+    const staged = stage();
+    const [entry] = dispatchOne(staged).calls;
+    record(staged, { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` });
+    inOrder(staged, 'path-first', entry, response, piSession(staged, 'I will read notes.txt first.'));
+    assert.deepEqual(recordChecks(staged, entry.attempt).map((row) => row.verdict), ['mismatch'], label);
+  }
+  const staged = stage({ host: cc });
+  const { entry } = sendOne(staged, dispatchOne(staged, cc), { host: cc });
+  ccTranscript(staged, entry.args.description, 'I will read notes.txt first.');
+  record(staged, { kind: 'response', attempt: entry.attempt, reply: SUBAGENT_LINES });
+  assert.deepEqual(recordChecks(staged, entry.attempt).map((row) => row.verdict), ['mismatch'], 'Claude Code has no [subagent] lines of its own');
+});
+
+test('an interruption withdraws a reservation that was never sent: the run re-plans at once, the turn stays not started, and it can no longer be sent', () => {
+  const staged = stage();
+  runTurn(staged);
+  dispatchOne(staged);
+  record(staged, INTERRUPT);
+  const action = replanOf(staged);
+  assert.equal(openOf(action)['02'].state, 'not-started');
+  refused(recordRaw(staged, { kind: 'sent', attempt: '02#1', call_id: 'run-02#1' }), /cancelled/, 'send after the interruption');
+  assert.equal(claimsOf(staged).length, 2);
+});
+
+test('an interruption is refused before the start, after the end, after a stop and after a re-plan for another cause', () => {
+  const unstarted = stage({ started: false });
+  refused(recordRaw(unstarted, INTERRUPT), /not been started/, 'before the start');
+  const ended = stage(SOLO);
+  runTurn(ended);
+  assert.equal(next(ended).action, 'done');
+  refused(recordRaw(ended, INTERRUPT), /ended/, 'after the end');
+  assert.match(cli(['report', '--run', ended.dir]).out, /state=ended/);
+  const stopped = stage();
+  dispatchOne(stopped);
+  record(stopped, { kind: 'abandon', attempt: '01#1' });
+  refused(recordRaw(stopped, INTERRUPT), /stopped/, 'after a stop');
+  const rejected = stage(GATED);
+  runTurn(rejected);
+  runTurn(rejected);
+  record(rejected, { kind: 'answer', gate: '02', answer: 'reject', evidence: 'user message: redo the design' });
+  refused(recordRaw(rejected, INTERRUPT), /re-plan/, 'after a gate re-plan');
+  assert.deepEqual(replanOf(rejected).cause.gate, '02');
+});
+
+test('the reason file of a rejected execute turn carries what the code observed: the changed files and the commands with their results', () => {
+  const repo = gitRepo();
+  const staged = stage({ ws: repo.ws });
+  runTurn(staged);
+  const action = dispatchOne(staged);
+  fs.writeFileSync(repo.file('a.txt'), 'changed\n');
+  const { entry, reply } = sendOne(staged, action);
+  const session = piSession(staged, reply.trimEnd(), 'stop', [
+    { command: 'npm test', result: { error: true, text: 'boom\nCommand exited with code 1' } },
+    { command: 'git diff', result: { error: false, text: 'diff' } },
+  ]);
+  record(staged, { kind: 'observation', attempt: entry.attempt, what: 'child-session', path: session });
+  record(staged, { kind: 'response', attempt: entry.attempt, reply });
+  assert.equal(recordChecks(staged, entry.attempt)[0].verdict, 'match');
+  record(staged, { kind: 'judgement', attempt: entry.attempt, accept: false, reason: 'the item asks for b.txt too' });
+  dispatchOne(staged);
+  const text = fs.readFileSync(path.join(staged.dir, '02a-reason.md'), 'utf8');
+  assert.match(text, /Reason: the item asks for b\.txt too/);
+  assert.match(text, /^- Changed files .*a\.txt \(modified\)/m);
+  assert.match(text, /^- Commands the child ran: `npm test` failed \(exit 1\); `git diff` ok$/m);
+  const unobserved = stage();
+  runTurn(unobserved);
+  const [other] = sendAndReply(unobserved, dispatchOne(unobserved));
+  accept(unobserved, other, false);
+  dispatchOne(unobserved);
+  const plain = fs.readFileSync(path.join(unobserved.dir, '02a-reason.md'), 'utf8');
+  assert.match(plain, /^- Changed files: not observed \(.+\)$/m);
+  assert.match(plain, /^- Commands the child ran: not read \(.+\)$/m);
 });
 
 const execState = require(path.join(scriptsDir, 'exec_state.js'));
