@@ -25,7 +25,9 @@ Detecting the mode:
 - Otherwise infer from the request: "review / audit / check / does this follow best practices" → Review; "fix / update / add to / rename / change" an existing skill → Fix; anything else → Create.
 - If a target path is given but has no `SKILL.md`, say so — don't silently fall back to Create mode for a path the user explicitly pointed at.
 
-**Review mode**: skip Phases 1-3 entirely. First read the target as the agent that will run it: where would that agent go wrong, and which of its demands could go without changing the result? Then run the Phase 4 checks (Summary Checklist, Security & Naming, Structure, Scripts sections) against the existing files. Report both the first read's findings and the checklist deviations.
+**All modes**: aim for better results in ordinary use, not zero model errors. Before adding or recommending a safeguard, ask: what realistic request or context would lead the target model to make this mistake, and what would the user lose? Weigh the likely frequency and impact against the cost of diluting other instructions or constraining valid work. Usually accept rare, minor misses. For failures that must never occur, use enforcement outside the prompt, such as a validator.
+
+**Review mode**: skip Phases 1-3 entirely. First read the target as the agent that will run it: where might it go wrong in ordinary use, and which demands could go without changing the result? Then apply Phase 4 and the Summary Checklist to the existing files.
 
 **Fix mode**: skip Phase 1 (Discovery) and Phase 2 (Design) unless the requested change is broad enough to need re-scoping. Go directly to the relevant part of Phase 3 (Implementation) for the specific change, then Phase 4 (Verification).
 
@@ -366,8 +368,10 @@ redo steps that aren't affected by it, and don't refactor unrelated parts of the
 
 ### Phase 4: Verification (also the Review-mode checklist)
 
-In **Review mode**, run this list read-only against the existing skill and report
-each failing item as a finding (file + what's wrong); do not edit anything.
+In **Review mode**, check the existing skill read-only. Report violations of explicit
+requirements (file + unmet requirement) separately from practical findings from
+either pass (file + how the outcome suffers). A missed recommendation or a
+contrived failure alone is not a defect. No material findings is a valid result.
 
 1. Verify the SKILL.md is under 500 lines
 2. Check that the description is specific and includes trigger terms

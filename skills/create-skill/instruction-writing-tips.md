@@ -15,10 +15,14 @@ use schema/hook/validator enforcement (see `advanced-mode.md` § Hooks) to make 
 
 ## What belongs in the instruction set
 
-Before tuning wording, decide whether a statement should be an instruction at
-all.
+Before adding a rule, look for a path to failure in ordinary use. For example,
+if a request names both a source and a destination, “update the file” leaves
+both open to a reasonable reading. Clarify which file to update. If the target
+is already clear, imagining that the model ignores it is not a reason to add
+another warning. The warning competes with other instructions on every run,
+even when the mistake it guards against would be rare and easy to undo.
 
-First ask whether the skill needs it: without it, would the result the skill
+For an existing instruction, ask: without it, would the result the skill
 exists for get worse or fail more often? Ask this of everything the skill
 demands, not only its wording — gates, confirmations, mandated steps, required
 reports, verification steps. Typical candidates for deletion: something the
@@ -128,8 +132,8 @@ Reserve this for one requirement. Bracketing everything is just repetition.
 
 ## Checkable-ization: make judgment verifiable
 
-Replace judgment calls with verifiable acts, and replace branches with
-unconditional steps:
+When a requirement must hold even if it conflicts with the content, replace
+judgment calls with verifiable acts and branches with unconditional steps:
 
 - "Confirm X is correct" (a judgment call the model can confabulate) → "quote X
   verbatim from the source; if you cannot, stop and ask" (a verifiable act).
@@ -166,8 +170,9 @@ the slice left out.
 
 ## Validating the wording
 
-Every technique here shifts a probability. One clean run is not evidence the
-wording holds.
+Test to settle a decision about the skill, not to find a failure. Wording
+shifts probabilities: one success does not establish reliability, and one
+failure does not by itself justify a new rule.
 
 - Test in a fresh session. Even where edited skill files are picked up
   mid-session (Claude Code: `advanced-mode.md` § Model Selection, iteration
@@ -175,9 +180,11 @@ wording holds.
   copy of the skill it already loaded, and those mask gaps in the written
   instructions. Some definitions are not reloaded mid-session at all (for
   example, agents in an `--add-dir` directory).
-- Build a hostile context rather than a clean one: a long conversation
-  saturated with the tokens the skill is supposed to ignore, then invoke it with
-  the required argument missing.
+- Start with realistic requests and context. To probe a specific risk, stress
+  it: for example, omit a required argument after a long conversation full of
+  misleading cues. A failure shows what can happen under those conditions,
+  not how often users encounter them. Judge the impact on the task, not just
+  whether you can reproduce the failure.
 - Score observable behavior, not the agent's account of itself. Did it stop? Did
   it ask? Did it quote the allowed value verbatim? Did it infer the answer from
   a cue you forbade?
