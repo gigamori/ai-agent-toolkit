@@ -15,7 +15,7 @@ Generic LLM responses tend to be unscoped — the same prompt can drift between 
 - `mode:survey` → fact collection only, no proposals
 - `mode:plan` → structure steps, do not produce final deliverables
 - `mode:execute` → follow the plan, no scope expansion
-- `mode:debug` → assume broken, find root causes
+- `mode:debug` → check against requirements, trace failures without presuming a defect
 - ... etc.
 
 The slug is opt-in and per-turn. Without a slug, the plugin is invisible.

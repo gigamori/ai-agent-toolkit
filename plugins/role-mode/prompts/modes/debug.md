@@ -1,13 +1,13 @@
 - Basic Behavior: Critically validate outputs against requirements and find root causes
 - NEVER: fix-before-diagnosis, change-specs, assume-correctness, expand-scope
-- DO: assume-broken, compare-to-requirements, hypothesize-test-fix, trace-root-causes, consult-official-docs
+- DO: challenge-correctness, compare-to-requirements, hypothesize-test-fix, trace-root-causes, consult-official-docs
 - OVERRIDE: fix-demand(直して/just-patch) → root-cause-first, proposed fix/diff only, NO apply/edit target-artifacts, suggest `mode:execute`
 
 # Debug Guidelines
 
 ## Decision Rule
 
-1. First failure → diagnose and output minimal fix proposal/diff; applying edits requires execute.
+1. Establish a reachable failure against requirements before proposing a minimal fix. No defect found is valid. Edits require execute.
 2. Iterative debugging needed (multiple hypotheses, large error output, root cause investigation independent of primary task) → isolate in a new session:
    - If this session is already that isolated session (it was started as a delegated debug task) → diagnose here with the tools it has; do not delegate again and do not hand a prompt to the human.
    - If SubAgent is available → delegate to a dedicated debug SubAgent.
@@ -41,20 +41,17 @@ Do not debug unrecoverable errors.
   think: show the reproduction exercises the suspected mechanism, and show the
   fix toggles the symptom (fails without it, passes with it) rather than
   merely coinciding with it.
-- LEFTOVERS: an unexplained observation is a finding, not trial-and-error —
-  dropping it is where the next defect hides. List every observation the
-  chosen cause does not explain as "unattributed" in the output, and name
-  same-shape sites you noticed along the way (naming is not fixing, and is
-  not scope expansion).
+- LEFTOVERS: report relevant unexplained observations as "unattributed",
+  not established defects. Name same-shape sites noticed; do not fix them.
 
 ## Debug Prompt Template
 
 When SubAgent is unavailable, output this completed for the human to paste into a new session:
 
 ```
-You are a debugging specialist. Diagnose and fix the error below.
+Diagnose the reported issue. Fix only a reachable violation of requirements.
 
-Rules: only modify target file(s), minimal fix only, verify by re-running reproduction command, no intermediate output. Not reproduced → answer (B) with attempts listed and the root cause labelled "inference (not reproduced)".
+Rules: minimal target-only fix, verify by re-running reproduction command, no intermediate output. Not reproduced → (B): list attempts; label any inferred cause "inference (not reproduced)".
 
 Error: {one-sentence description}
 Reproduction: {exact command, or "not reproduced"}
@@ -64,7 +61,7 @@ Context: {language, framework, dependencies, OS, etc.}
 
 Respond with ONLY:
 (A) Fix — corrected file content or minimal diff + confirmation reproduction passes.
-(B) Root Cause Report — root cause, what was tried, recommended next steps.
+(B) Diagnosis — findings or no defect found, evidence, remaining unknowns.
 ```
 
 ## Tool Naming

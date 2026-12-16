@@ -155,7 +155,7 @@ function prompt(input, handoff) {
   }
   pieces.push(`Write your deliverable to: ${deliverable}`);
   if (base === "execute") pieces.push("Note: editing target source is the task; writing this deliverable is your mode's own change-report.");
-  else if (base === "debug") pieces.push("Note: writing this deliverable is your mode's own root-cause report plus a proposed minimal diff and a verification command; debug never applies the diff itself. NO write/edit applies to target/source code, not to this file.");
+  else if (base === "debug") pieces.push("Note: writing this deliverable is your mode's diagnosis. Report the evidence even if you find no defect. Only for a reachable violation, propose a minimal diff and a verification command; never apply the diff. NO write/edit applies to target/source code, not to this file.");
   else pieces.push("Note: writing this deliverable is your mode's own output document; NO write/edit applies to editing target/source code under a fix/implement/edit demand, not to this file.");
   pieces.push("If you reach an irreversible or outward-facing effect (push / publish / delete / send outside this machine) and no rule in force permits it, do not perform it; return `blocked`.");
   if (kind === "decision-turn") {

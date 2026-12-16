@@ -208,7 +208,7 @@ These stop the run `blocked` before approval: an empty value, a duplicate key, a
 **Effort** comes from, in order:
 
 1. the step's `(effort:)`;
-2. the workflow row its `(workflow-step: ID)` names, when the row pins one;
+2. the first workflow row named in `(workflow-step: …)`, when that row pins one;
 3. the session's classification, `pro` when unsure.
 
 File count, tool-call count, mode name and deliverable length do not raise effort by themselves.
@@ -477,8 +477,8 @@ Each fact is marked self-reported, observed or unknown. Diagnosis and decision t
 
 An `execute` turn that reports `failed`, or whose work was not accepted, gets a recovery cycle:
 
-1. **`recovery-debug`** (mode `debug`, default agent). It reads the failed deliverable and any rejection reason, diagnoses, and proposes a fix and a check. It never applies the fix.
-2. **`recovery-reexecute`** (the original mode and agent). It applies only that fix, runs the named checks, and is judged like the original.
+1. **`recovery-debug`** (mode `debug`, default agent). It reads the failed deliverable and any rejection reason, and reports its diagnosis. Only a demonstrated defect calls for a proposed fix and a check. It never applies the fix.
+2. **`recovery-reexecute`** (the original mode and agent). It applies only the proposed fix and runs the named checks. Without a proposed fix it verifies the result without changing the target. The parent judges it like the original.
 
 Inserted turns take the key plus a letter (`03a-debug.md`, `03b-execute.md`). After two cycles per planned turn, the run stops `blocked` (`recovery-cap`). A `failed` reply carries a `## Failure report` (Error, Reproduction, Error output, Target file(s), Context), which the diagnosis reads.
 

@@ -254,6 +254,20 @@ test('a document mark that no step carries is a warning in the table and stops a
   assert.equal(approve(kept, hashOf(keptResult), scriptsDir, { kind: 'auto-invocation' }).status, 0);
 });
 
+test('merging dev rows keeps each workflow mark and warns only for a missing row', () => {
+  const doc = lf('# Plan', '1. Fix (workflow-step: implement)', '2. Test (workflow-step: integration-test)');
+  for (const merged of [true, false]) {
+    const ids = merged ? 'implement, integration-test' : 'implement';
+    const staged = stageSteps(doc, lf('# S', `1. Fix and test (workflow-step: ${ids}) (from: 1, 2)`),
+      [{ mode: 'execute', turns: ['01'] }], [{ key: '01', mode: 'execute' }]);
+    staged.input.workflowSpec = path.join(scriptsDir, '..', 'workflows', 'dev.md');
+    const result = init(staged);
+    assert.equal(result.status, 0, result.err);
+    if (merged) assert.doesNotMatch(result.out, /no step carries/);
+    else assert.match(result.out, /no step carries \(document item 2: \(workflow-step: integration-test\)\)/);
+  }
+});
+
 test('an auto item whose step names no origin is refused', () => {
   const staged = stageSteps(autoDoc, lf('# S', '1. fix a', '2. review b (split: context)', '   split-reason: reads other files'), twoItems, twoTurns);
   refused(init(staged), /item 1 is auto-execute, but the document carries no auto-execute mark for it/, 'no origin');

@@ -11,11 +11,9 @@
 
 # Review lens — Development-artifact review (design-primary)
 
-When the review target is a system design (primary) or an implementation
-(secondary), use this tree as your lens.
-Each node is a trigger, not a checklist: per node, recall relevant
-considerations, apply them to the design, and report issues + why.
-Add concerns matching a node's intent even if unlisted.
+Triggers, not a checklist. Ground findings in violated requirements
+or concrete consequences. For runtime defects, establish a reachable
+path. Rarity affects priority, not correctness.
 
 ## Behaves correctly?  [dynamic / runtime]
   (AI-executed target: runtime nodes here are deterministic-software-oriented — translate or skip per "trigger, not checklist".)
@@ -49,7 +47,7 @@ Add concerns matching a node's intent even if unlisted.
 ## AI-executed target?  [non-deterministic / cognitive-load]
 (additive to the nodes above; fires for prompt / skill / agent / LLM-run spec)
 - Substrate fit: verifiable/repeatable → code (incl. LLM-authored-then-run); open/novel/judgment → LLM; mis-allocation either way = defect; deterministic check at load-bearing boundaries; few code↔LLM crossings
-- Non-determinism: robustness across runs + the non-compliance path, not single-trace correctness; evaluate by sampling
-- Cognitive-load budget: rules/branches/params/dispositions trade followability for coverage
+- Non-determinism: plausible failure paths in ordinary use; assess frequency by sampling, not a single trace
+- Cognitive load: weigh failure frequency and impact against added rules' cost to overall reliability
 - Likelihood steering: salience / placement / low-token reminders / examples over verbose rules (tradeoff: decay, over-steer)
 - Concentrate: one un-droppable invariant; spec degrades by silent partial-drop

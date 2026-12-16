@@ -15,7 +15,7 @@ role slug は実運用ではほぼ指定されないため、`mode:` のみの�
 - `mode:survey` → 事実収集のみ、提案しない
 - `mode:plan` → 手順を構造化、最終成果物は作らない
 - `mode:execute` → 計画通りに実装、scope 拡張禁止
-- `mode:debug` → broken 前提で原因究明
+- `mode:debug` → 欠陥を前提にせず、要件と照合して失敗の原因を追う
 - ... 等
 
 slug は opt-in / per-turn。slug 無しのときプラグインは不可視。

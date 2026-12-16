@@ -208,7 +208,7 @@ metadata はステップの**最初の行**の、番号の後に置く。各キ�
 **effort** は次の順で決まる:
 
 1. ステップの `(effort:)`
-2. `(workflow-step: ID)` が名指す workflow の行（その行が effort を固定しているとき）
+2. `(workflow-step: …)` が先頭に名指す workflow の行（その行が effort を固定しているとき）
 3. セッションの分類。判断がつかなければ `pro`
 
 ファイル数、ツール呼出しの数、mode 名、deliverable の長さは、それだけでは effort を上げない。
@@ -477,8 +477,8 @@ Pi では、`subagent` ツール自身の説明が指示するとおり、セッ
 
 `failed` を報告した、または作業が受け入れられなかった `execute` ターンには、リカバリのサイクルが回る:
 
-1. **`recovery-debug`**（mode `debug`、既定の agent）。失敗した deliverable と却下の理由（あれば）を読んで診断し、修正と検証を提案する。修正を自分で適用することはない。
-2. **`recovery-reexecute`**（元の mode と agent）。その修正だけを適用し、名指された検証を走らせ、元のターンと同じように判断される。
+1. **`recovery-debug`**（mode `debug`、既定の agent）。失敗した deliverable と却下の理由（あれば）を読んで診断結果を報告する。欠陥を確認したときだけ修正と検証を提案する。修正を自分で適用することはない。
+2. **`recovery-reexecute`**（元の mode と agent）。提案された修正だけを適用し、名指された検証を走らせる。修正案がなければ対象を変更せずに結果を検証する。親は元のターンと同じ基準で判定する。
 
 挿入されたターンは、キーに英字を足した名前を取る（`03a-debug.md`、`03b-execute.md`）。plan のターン 1 つにつき 2 サイクルを過ぎると、run は `blocked` で止まる（`recovery-cap`）。`failed` の返答は `## Failure report`（Error、Reproduction、Error output、Target file(s)、Context）を持ち、診断がそれを読む。
 

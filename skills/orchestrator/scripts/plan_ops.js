@@ -148,13 +148,20 @@ function droppedMarks(plan) {
   const from = plan.source.from;
   if (!isObject(from) || !Array.isArray(from.marks)) return [];
   const named = new Set(plan.items.flatMap((item) => item.origins ?? []));
-  const carried = new Set(plan.items.flatMap((item) => marksOfLine(item.text.split("\n", 1)[0])));
+  const individualMarks = (mark) => {
+    const workflow = /^\(workflow-step: (.*)\)$/.exec(mark);
+    return workflow === null ? [mark] : workflow[1].split(",").map((id) => `(workflow-step: ${id.trim()})`);
+  };
+  const carried = new Set(plan.items.flatMap((item) => marksOfLine(item.text.split("\n", 1)[0]).flatMap(individualMarks)));
   const found = [];
-  for (const { item, mark } of from.marks) {
-    if ((plan.continues !== null && !named.has(item)) || carried.has(mark)) continue;
-    const last = found[found.length - 1];
-    if (last !== undefined && last.item === item) last.marks.push(mark);
-    else found.push({ item, marks: [mark] });
+  for (const { item, mark: original } of from.marks) {
+    if (plan.continues !== null && !named.has(item)) continue;
+    for (const mark of individualMarks(original)) {
+      if (carried.has(mark)) continue;
+      const last = found[found.length - 1];
+      if (last !== undefined && last.item === item) last.marks.push(mark);
+      else found.push({ item, marks: [mark] });
+    }
   }
   return found.map(({ item, marks }) => `document item ${item}: ${marks.join(", ")}`);
 }
