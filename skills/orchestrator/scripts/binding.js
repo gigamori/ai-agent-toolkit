@@ -37,6 +37,7 @@ function normalizeEnvironment(harness, environment) {
 }
 
 function normalizeHost(host) {
+  if (host.harness !== "pi" && host.harness !== "cc") throw new UsageError("host.harness must be pi or cc");
   return { host: { harness: host.harness, agent: host.agent, environment: normalizeEnvironment(host.harness, host.environment) }, defaultDeadline: host.deadline ?? null };
 }
 

@@ -848,6 +848,9 @@ const badBindings = [
   ['no deadline on the turn or the host', (i) => { i.host = { harness: 'pi', agent: 'general-purpose' }; }, 64, /turn 01 needs a deadline, or host\.deadline for every turn/],
   ['a Claude Code model that is not an alias the host takes', (i) => { i.host = CC_HOST; i.selections = { pro: { ...CC_SELECTION, model: 'gpt-6' } }; }, 64, /model must be sonnet, opus, haiku, fable on Claude Code/],
   ['a Claude Code selection that asks for thinking', (i) => { i.host = CC_HOST; i.selections = { pro: { ...CC_SELECTION, thinking: { state: 'fixed', value: 'high' } } }; }, 1, /a Claude Code call publishes no per-call thinking/],
+  ['a host harness spelled CC instead of cc', (i) => { i.host = { ...CC_HOST, harness: 'CC' }; i.selections = { pro: CC_SELECTION }; }, 64, /host\.harness must be pi or cc/],
+  ['a host harness spelled claude-code instead of cc', (i) => { i.host = { ...CC_HOST, harness: 'claude-code' }; i.selections = { pro: CC_SELECTION }; }, 64, /host\.harness must be pi or cc/],
+  ['a host that names no harness', (i) => { i.host = { agent: 'general-purpose', deadline: 1800 }; }, 64, /host\.harness must be pi or cc/],
 ];
 for (const [label, mutate, status, pattern] of badBindings) {
   test(`init refuses ${label} and writes no ledger`, () => {

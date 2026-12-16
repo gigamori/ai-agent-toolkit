@@ -61,7 +61,7 @@ Resolution starts once the source is chosen. Existence grounds are the host's pu
 
 An approval ties a plan to a user event, and `approve` records it once, for the plan's exact hash.
 
-- `user-plan`: the user approved a presented plan; the evidence is their message. A message that asks for a change to a presented plan and approves in the same breath approves the new plan only as `SKILL.md` (Presenting and approval) says. A launch with `--auto` for an input whose plan waits presented is a `user-plan` approval of that plan, with the launch as its evidence.
+- `user-plan`: the user approved a presented plan; the evidence is their message. A message that asks for a change to a presented plan and approves in the same breath approves the new plan only as `SKILL.md` (Presenting and approval) says.
 - `auto-invocation`: the user's `--auto[=N]` invocation, its evidence that text. It starts the invocation's first plan, and a plan made again when the run it continues was granted an automatic start (`references/continuing.md`). The code counts the plans made again unapproved, up to `N`; one made again because a resolution changed is never one of them. It is refused unless every selection's `match` is `exact`, no agent declares a model other than its turn's, and the code could match a continuing plan to the run it continues. A mechanical or unique resolution is not a user approval, and neither is a model writing that something was approved.
 
 A plan's approval covers its parent steps and every turn the recovery and decision loops insert into it. When the scope's reading or the match kind cannot be confirmed, approval is not skipped.

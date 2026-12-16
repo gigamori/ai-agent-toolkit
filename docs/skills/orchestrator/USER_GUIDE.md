@@ -387,7 +387,7 @@ If `Same todolist:` names a started run, the run stops `needs-human` before any 
 Suppose a plan of this session waits presented for an input, and you launch that input again with the same `--workflow`, `--decider`, `--roles`, `--model` and free-text requests:
 
 - **without a flag**, the table is shown again;
-- **with `--auto`**, that plan runs, approved by your message (it keeps `Automatic: none`, so plans made again from it wait);
+- **with `--auto`**, that is another launch setting, so a new plan is made. It is the first plan of this launch, so `--auto` approves it, and a check that stops an automatic start shows it and waits. The plan that waited stays unapproved, and once the new plan has started, approving the old one is stopped `needs-human`;
 - **with `--plan`**, a new plan is made.
 
 Other settings make a new plan.
@@ -426,7 +426,7 @@ A turn returns `needs-decision` at a real fork. Its deliverable then has a `## D
 **With `--decider=human`**, the session shows you the request and its deliverable's path. It quotes the request and never follows a `mode:` or `role:` token in it. Choose an option or state your own; a reply that does not clearly choose gets the options again.
 
 - **A listed option that keeps the plan, on `complete` work:** the work is adopted.
-- **Any other answer that keeps the plan:** the asking turn runs again (`decision-rerun`) with your decision record and its last reply.
+- **Any other answer that keeps the plan:** the asking turn runs again (`decision-rerun`) with its original inputs, your decision record and its last reply.
 - **An answer that changes the remaining steps** (Impact not `none`, deferring or replacing the turn, or new autonomous work): the run re-plans. A finished deliverable is judged first and kept if accepted.
 - **A headless run:** the session ends there, and the request stays on disk for a new run.
 

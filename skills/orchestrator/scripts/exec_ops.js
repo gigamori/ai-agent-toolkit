@@ -454,6 +454,8 @@ function opRecord(args) {
         const problem = deliverableProblem(st.run, view.turn, view.n);
         if (problem !== null && view.turn.role === "closing") append({ record: "judgement", attempt: input.attempt, accept: false, by: "code", reason: problem });
         else if (problem !== null) append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: problem, by: "code" });
+      } else if (reported.status === "needs-decision" && decisionRequestOf(st.run, view).workState === null) {
+        append({ record: "observation", attempt: input.attempt, what: "report-incomplete", detail: "the Decision request has no `Work state: complete|stopped` line", by: "code" });
       }
     }
     return reply("response", input.attempt, "", st);

@@ -223,6 +223,26 @@ test('a recovery turn is told what it does, right before the files it reads', ()
     assert.ok(!prompt.includes(fragmentText.recoveryDebug) && !prompt.includes(fragmentText.recoveryReexecute));
   }
 });
+test('a decision-rerun that comes from a recovery turn is told what that recovery turn was told, right before the files it reads', () => {
+  const cases = [[{kind:'decision-rerun', mode:'debug', taskSource:undefined, recovery:'recovery-debug'}, fragmentText.recoveryDebug], [{kind:'decision-rerun', recovery:'recovery-reexecute'}, fragmentText.recoveryReexecute]];
+  for (const [overrides, sentence] of cases) {
+    const paragraphs = paragraphsOf(args(overrides).task);
+    assert.equal(paragraphs.indexOf(sentence), contextAt(paragraphs) - 1, `${overrides.recovery}: sentence not right before Context to read`);
+    checkRejected(generate({...overrides, inputs:[]}), new RegExp(`inputs: a ${overrides.recovery} turn reads the earlier turn's file first`));
+  }
+  const plain = args({kind:'decision-rerun', mode:'review-dev', taskSource:undefined}).task;
+  assert.ok(!plain.includes(fragmentText.recoveryDebug) && !plain.includes(fragmentText.recoveryReexecute), 'a rerun of a planned turn carries a recovery sentence');
+});
+test('the previous-attempt sentence of a re-execution rerun points to this prompt, not to a Task line that says to do the work again', () => {
+  const record = path.join(ws, '01b-execute-last-reply.md');
+  const rerun = {kind:'decision-rerun', recovery:'recovery-reexecute', taskSource:undefined, lastReply:record};
+  const onPi = args(rerun);
+  const onCc = args({...rerun, harness:'cc', description:'d', model:'sonnet'});
+  for (const text of [`${onPi.task}\n\n${onPi.handoff}`, onCc.prompt]) {
+    assert.ok(text.includes('what to do now comes from this prompt and the decision among your inputs'), 'the sentence does not point to the prompt');
+    assert.ok(!text.includes('what to do now comes from your Task line'), 'the sentence points to the Task line the recovery turn must not redo');
+  }
+});
 test('a turn a human gate held says a person approved the gate\'s work, by path or as carried', () => {
   const target = path.join(ws, '01-plan $&.md');
   const held = paragraphsOf(args({approvals:[target, null]}).task);

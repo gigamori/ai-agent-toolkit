@@ -134,9 +134,10 @@ function prompt(input, handoff) {
   if (sourceTable.common !== undefined) pieces.push(`${COMMON_MARK}\n${sourceTable.common}`);
   if (hasAsk) pieces.push(approvalSentence(input, sourceTable.from));
   for (const sentence of gateSentences(input.approvals)) pieces.push(sentence);
-  if (kind === "recovery-debug" || kind === "recovery-reexecute") {
-    if (inputs.length === 0) fail(`inputs: a ${kind} turn reads the earlier turn's file first`);
-    pieces.push(kind === "recovery-debug" ? fragments.recoveryDebug : fragments.recoveryReexecute);
+  const recovery = kind === "recovery-debug" || kind === "recovery-reexecute" ? kind : input.recovery;
+  if (recovery === "recovery-debug" || recovery === "recovery-reexecute") {
+    if (inputs.length === 0) fail(`inputs: a ${recovery} turn reads the earlier turn's file first`);
+    pieces.push(recovery === "recovery-debug" ? fragments.recoveryDebug : fragments.recoveryReexecute);
   }
   const context = inputs.includes(sourceTable.document) ? inputs : [...inputs, sourceTable.document];
   pieces.push(`Context to read: ${context.join(", ")}`);

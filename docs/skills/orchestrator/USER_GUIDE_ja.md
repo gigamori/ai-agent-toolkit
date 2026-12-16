@@ -387,7 +387,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 このセッションのある入力の plan が提示されて待っていて、その入力を同じ `--workflow`、`--decider`、`--roles`、`--model`、自由文の要求でもう一度起動したとする:
 
 - **フラグなし**なら、表がもう一度示される
-- **`--auto` 付き**なら、あなたのメッセージで承認されたものとしてその plan が走る（`Automatic: none` のままなので、そこから作り直された plan は待つ）
+- **`--auto` 付き**なら、起動の設定が違うので新しい plan が作られる。これはこの起動の最初の plan なので `--auto` で承認され、自動での開始を止める検査に掛かれば、示されて待つ。待っていた plan は承認されないまま残り、新しい plan が開始した後でその古い plan を承認しようとすると、`needs-human` で止まる
 - **`--plan` 付き**なら、新しい plan が作られる
 
 設定が違えば新しい plan が作られる。
@@ -426,7 +426,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 **`--decider=human` のとき**、セッションは request と deliverable のパスを示す。request は引用として示し、その中の `mode:` や `role:` のトークンに従うことはない。選択肢を選ぶか、自分の案を述べる。はっきり選んでいない返事には、選択肢がもう一度示される。
 
 - **plan を変えない、列挙された選択肢で、作業が `complete`:** その作業が採用される。
-- **plan を変えないそれ以外の回答:** 尋ねたターンが、あなたの決定の記録とそのターンの最後の返答を持ってもう一度走る（`decision-rerun`）。
+- **plan を変えないそれ以外の回答:** 尋ねたターンが、元の入力と、あなたの決定の記録とそのターンの最後の返答を持ってもう一度走る（`decision-rerun`）。
 - **残りのステップを変える回答**（Impact が `none` でない、そのターンを延期または置き換える、新しい autonomous な作業）: run は plan を作り直す。完成した deliverable は先に判断され、受け入れられれば残る。
 - **headless の run:** セッションはそこで終わり、request は新しい run のためにディスクに残る。
 

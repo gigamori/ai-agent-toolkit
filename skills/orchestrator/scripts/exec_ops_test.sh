@@ -1055,6 +1055,48 @@ test('a decision-rerun reads the asking attempt\'s last reply, which the code pu
   assert.equal(ccRerun.calls[0].args.handoff, undefined);
 });
 
+const SOLO = { turns: [turnOf('01', 'execute')], items: [{ mode: 'execute', turns: ['01'] }], doc: lf('# Plan', '1. implement the fix') };
+const runFile = (staged, name) => slashed(path.join(staged.dir, name));
+const contextOf = (call) => (call.args.task ?? call.args.prompt).split('\n\n').find((paragraph) => paragraph.startsWith('Context to read: ')).slice('Context to read: '.length).split(', ');
+
+function answerKeepingPlan(staged, attempt) {
+  record(staged, { kind: 'decision', attempt, answer: 'use B', option: 'listed', changes_plan: false });
+}
+
+test('a decision-rerun of a planned turn reads that turn\'s inputs first, then its deliverable and the decision', () => {
+  const staged = stage();
+  answerKeepingPlan(staged, askDecision(staged, DECISION('stopped')));
+  const rerun = dispatchOne(staged);
+  assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['02a#1']);
+  assert.deepEqual(contextOf(rerun.calls[0]), [runFile(staged, '01-survey.md'), runFile(staged, '02-execute.md'), runFile(staged, '02-decision-1.md'), runFile(staged, 'todolist.md')], 'the rerun reads the survey the asking turn read, ahead of the asking deliverable');
+});
+
+test('a decision-rerun of a diagnosis reads the deliverable that was not accepted first, with the reason file, then the diagnosis and the decision', () => {
+  const staged = stage(SOLO);
+  const [first] = sendAndReply(staged, dispatchOne(staged));
+  accept(staged, first, false);
+  const diagnosis = runInserted(staged, '01a#1', { status: 'needs-decision', body: DECISION('stopped') });
+  answerKeepingPlan(staged, diagnosis.calls[0].attempt);
+  const rerun = dispatchOne(staged);
+  assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['01b#1']);
+  assert.deepEqual(contextOf(rerun.calls[0]), [runFile(staged, '01-execute.md'), runFile(staged, '01a-reason.md'), runFile(staged, '01a-debug.md'), runFile(staged, '01a-decision-1.md'), runFile(staged, 'todolist.md')], 'the rerun of a diagnosis reads what it diagnoses first, as the diagnosis did');
+});
+
+test('a decision-rerun of a re-execution reads the diagnosis first, and a rerun of that rerun lists each file once', () => {
+  const staged = stage(SOLO);
+  sendAndReply(staged, dispatchOne(staged), { status: 'failed', body: FAILURE });
+  runInserted(staged, '01a#1');
+  answerKeepingPlan(staged, runInserted(staged, '01b#1', { status: 'needs-decision', body: DECISION('stopped') }).calls[0].attempt);
+  const rerun = dispatchOne(staged);
+  assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['01c#1']);
+  assert.deepEqual(contextOf(rerun.calls[0]), [runFile(staged, '01a-debug.md'), runFile(staged, '01b-execute.md'), runFile(staged, '01b-decision-1.md'), runFile(staged, 'todolist.md')], 'the rerun of a re-execution reads the diagnosis first, as the re-execution did');
+  sendAndReply(staged, rerun, { status: 'needs-decision', body: DECISION('stopped') });
+  answerKeepingPlan(staged, '01c#1');
+  const again = dispatchOne(staged);
+  assert.deepEqual(again.calls.map((entry) => entry.attempt), ['01d#1']);
+  assert.deepEqual(contextOf(again.calls[0]), [runFile(staged, '01a-debug.md'), runFile(staged, '01b-execute.md'), runFile(staged, '01b-decision-1.md'), runFile(staged, '01c-execute.md'), runFile(staged, '01c-decision-1.md'), runFile(staged, 'todolist.md')], 'the second rerun keeps the diagnosis first and names the first decision once');
+});
+
 test('a steer the host accepted turns an ok reply into needs-human', () => {
   const staged = stage();
   const action = dispatchOne(staged);
@@ -1609,6 +1651,10 @@ test('a reply in hand before the stop observation classifies the turn; one after
   assert.equal(next(inHand, cc).action, 'deny-scan');
   scanClean(inHand, '01#1');
   assert.equal(next(inHand, cc).action, 'judge');
+  record(inHand, { kind: 'judgement', attempt: '01#1', accept: true, reason: 'meets the item' });
+  const after = next(inHand, cc);
+  assert.equal(after.action, 'dispatch', `the classified turn completes and its stop is never asked for: ${JSON.stringify(after)}`);
+  assert.deepEqual(after.calls.map((entry) => entry.attempt), ['02#1']);
 
   const late = stage({ host: cc });
   stalledFirst(late);
@@ -1820,6 +1866,287 @@ for (const host of [pi, cc]) {
     assert.equal(rerun.args.agent ?? rerun.args.subagent_type, 'builder');
   });
 }
+
+const FRAGMENTS = JSON.parse(fs.readFileSync(path.join(scriptsDir, 'prompt_fragments.json'), 'utf8'));
+const instructionsIn = (call) => ['recoveryDebug', 'recoveryReexecute'].filter((name) => (call.args.task ?? call.args.prompt).includes(FRAGMENTS[name]));
+const scanned = (staged, attempt) => {
+  if (staged.host.harness === 'cc') scanClean(staged, attempt);
+};
+
+for (const host of [pi, cc]) {
+  test(`a decision-rerun of a re-execution carries the re-execution instruction, and so does a rerun of that rerun, on ${host.harness}`, () => {
+    const staged = stage({ ...SOLO, host });
+    const [first] = sendAndReply(staged, dispatchOne(staged), { status: 'failed', body: FAILURE });
+    scanned(staged, first);
+    runInserted(staged, '01a#1');
+    scanned(staged, '01a#1');
+    runInserted(staged, '01b#1', { status: 'needs-decision', body: DECISION('stopped') });
+    scanned(staged, '01b#1');
+    answerKeepingPlan(staged, '01b#1');
+    const rerun = dispatchOne(staged);
+    assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['01c#1']);
+    assert.deepEqual(instructionsIn(rerun.calls[0]), ['recoveryReexecute'], 'the rerun of a re-execution is told to apply only the diagnosed fix');
+    sendAndReply(staged, rerun, { status: 'needs-decision', body: DECISION('stopped') });
+    scanned(staged, '01c#1');
+    answerKeepingPlan(staged, '01c#1');
+    const again = dispatchOne(staged);
+    assert.deepEqual(again.calls.map((entry) => entry.attempt), ['01d#1']);
+    assert.deepEqual(instructionsIn(again.calls[0]), ['recoveryReexecute'], 'a rerun of a rerun keeps the instruction of the recovery turn it comes from');
+  });
+
+  test(`a decision-rerun of a diagnosis carries the diagnosis instruction on ${host.harness}`, () => {
+    const staged = stage({ ...SOLO, host });
+    const [first] = sendAndReply(staged, dispatchOne(staged));
+    accept(staged, first, false);
+    runInserted(staged, '01a#1', { status: 'needs-decision', body: DECISION('stopped') });
+    scanned(staged, '01a#1');
+    answerKeepingPlan(staged, '01a#1');
+    const rerun = dispatchOne(staged);
+    assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['01b#1']);
+    assert.deepEqual(instructionsIn(rerun.calls[0]), ['recoveryDebug'], 'the rerun of a diagnosis is told it diagnoses an earlier turn that did not finish');
+  });
+
+  test(`a decision-rerun of a planned turn carries no recovery instruction on ${host.harness}`, () => {
+    const staged = stage({ host });
+    const asked = askDecision(staged, DECISION('stopped'));
+    scanned(staged, asked);
+    answerKeepingPlan(staged, asked);
+    const rerun = dispatchOne(staged);
+    assert.deepEqual(rerun.calls.map((entry) => entry.attempt), ['02a#1']);
+    assert.deepEqual(instructionsIn(rerun.calls[0]), [], 'a turn that never failed is not told to diagnose or to apply a fix');
+  });
+}
+
+const REQUEST = (...fields) => lf('# Change report', '', '## Decision request', '**Question**: which store?', '**Options**: A (fast), B (safe)', '**Impact on remaining steps**: none', ...fields);
+const UNREADABLE_WORK_STATES = [
+  ['a heading', REQUEST('### Work state', 'stopped')],
+  ['a numbered item', REQUEST('4. **Work state**: stopped')],
+  ['a value outside complete and stopped', REQUEST('**Work state**: halfway')],
+  ['no Work state field', REQUEST()],
+];
+const incompleteRows = (staged) => rows(staged).filter((row) => row.record === 'observation' && row.what === 'report-incomplete');
+
+for (const host of [pi, cc]) {
+  for (const [name, body] of UNREADABLE_WORK_STATES) {
+    test(`a Decision request with ${name} for its Work state stops the run as reported, with the reading that failed, on ${host.harness}`, () => {
+      const staged = stage({ host });
+      const asked = askDecision(staged, body);
+      scanned(staged, asked);
+      const stop = next(staged);
+      assert.equal(stop.action, 'stop', JSON.stringify(stop));
+      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.reported]), [['02#1', 'reported', 'needs-human', 'needs-decision']]);
+      assert.equal(stop.causes[0].detail, 'the Decision request has no `Work state: complete|stopped` line');
+      assert.deepEqual(incompleteRows(staged).map((row) => [row.attempt, row.by]), [['02#1', 'code']], 'the code records the reading once');
+    });
+  }
+
+  test(`a Decision request with a readable Work state is still a question, and under --decider=llm still reaches a decision turn, on ${host.harness}`, () => {
+    const staged = stage({ host });
+    const asked = askDecision(staged, DECISION('stopped'));
+    scanned(staged, asked);
+    const question = next(staged);
+    assert.equal(question.action, 'decision-question', JSON.stringify(question));
+    assert.equal(question.work_state, 'stopped');
+    assert.deepEqual(incompleteRows(staged), []);
+    const judged = stage({ host, decider: 'llm' });
+    scanned(judged, askDecision(judged, DECISION('stopped')));
+    const turn = dispatchOne(judged);
+    assert.deepEqual(turn.calls.map((entry) => [entry.attempt, entry.kind]), [['02a#1', 'decision-turn']]);
+  });
+
+  test(`under --decider=llm a Decision request with no readable Work state stops before any decision turn is reserved, on ${host.harness}`, () => {
+    for (const [name, body] of UNREADABLE_WORK_STATES) {
+      const staged = stage({ host, decider: 'llm' });
+      scanned(staged, askDecision(staged, body));
+      const stop = next(staged);
+      assert.equal(stop.action, 'stop', `${name}: ${JSON.stringify(stop)}`);
+      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [['02#1', 'reported']], name);
+      assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1']], `${name}: a decision turn was reserved`);
+    }
+  });
+
+  test(`a diagnosis that says ok with no deliverable stops as reported with the code's reading, and a child's own blocked carries no such reading, on ${host.harness}`, () => {
+    const staged = stage({ ...SOLO, host });
+    const [first] = sendAndReply(staged, dispatchOne(staged), { status: 'failed', body: FAILURE });
+    scanned(staged, first);
+    sendAndReply(staged, dispatchOne(staged), { write: false });
+    scanned(staged, '01a#1');
+    const stop = next(staged);
+    assert.equal(stop.action, 'stop', JSON.stringify(stop));
+    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.detail]), [['01a#1', 'reported', 'needs-human', 'the deliverable file does not exist']]);
+    const blocked = stage({ host });
+    const [attempt] = sendAndReply(blocked, dispatchOne(blocked), { status: 'blocked' });
+    scanned(blocked, attempt);
+    const plain = next(blocked);
+    assert.equal(plain.action, 'stop', JSON.stringify(plain));
+    assert.equal(plain.causes[0].why, 'reported');
+    assert.equal('detail' in plain.causes[0], false, 'a cause the child gave itself has no reading of the code to add');
+  });
+}
+
+const failedThenDiagnosed = (staged) => {
+  const [first] = failAt(staged);
+  scanned(staged, first);
+  const diagnosis = dispatchOne(staged);
+  assert.deepEqual(diagnosis.calls.map((entry) => entry.attempt), ['02a#1'], 'the failed attempt is followed by its diagnosis');
+  return { first, diagnosis };
+};
+
+const stalledThenDiagnosed = (staged) => {
+  stalledFirst(staged);
+  observeStop(staged, '01', 1);
+  scanClean(staged, '01#1');
+  allowRestart(staged, '01', 1);
+  const again = dispatchOne(staged);
+  assert.deepEqual(again.calls.map((entry) => entry.attempt), ['01#2']);
+  sendAndReply(staged, again, { status: 'failed', body: FAILURE });
+  scanClean(staged, '01#2');
+  const diagnosis = dispatchOne(staged);
+  assert.deepEqual(diagnosis.calls.map((entry) => entry.attempt), ['01a#1']);
+  return diagnosis;
+};
+
+const ends = (staged, diagnosis) => {
+  sendAndReply(staged, diagnosis);
+  scanned(staged, diagnosis.calls[0].attempt);
+};
+
+const otherReply = replyOf('ok', 'elsewhere.md');
+const lateReply = (staged) => replyOf('ok', pathAt(staged, '01', 'execute', 1));
+const mismatchingSession = (staged) => piSession(staged, replyOf('failed', pathAt(staged, '02', 'execute', 1)).replace('did the work', 'did half the work'));
+
+for (const host of [pi, cc]) {
+  test(`a different second reply to an attempt the series has moved past stops the run as conflicting-results, names that attempt only, and reserves nothing after the diagnosis, on ${host.harness}`, () => {
+    const staged = stage({ host });
+    const { first, diagnosis } = failedThenDiagnosed(staged);
+    assert.match(record(staged, { kind: 'response', attempt: first, reply: otherReply }).out, /conflict/);
+    ends(staged, diagnosis);
+    const stop = next(staged);
+    assert.equal(stop.action, 'stop', JSON.stringify(stop));
+    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [[first, 'conflicting-results', 'needs-human']]);
+    assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], 'a conflict on the failed attempt must not release the re-implementation');
+  });
+
+  test(`a different second reply to an attempt stops a series whose newest turn has no live attempt, instead of reserving that turn again, on ${host.harness}`, () => {
+    const staged = stage({ host });
+    const { first, diagnosis } = failedThenDiagnosed(staged);
+    record(staged, { kind: 'cancel', attempt: '02a#1', token: diagnosis.token });
+    record(staged, { kind: 'response', attempt: first, reply: otherReply });
+    const stop = next(staged);
+    assert.equal(stop.action, 'stop', JSON.stringify(stop));
+    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[first, 'conflicting-results']]);
+    assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], 'the cancelled diagnosis is not reserved again');
+  });
+
+  test(`under --decider=llm a different second reply to the asking turn after the adjudication stops the run as conflicting-results and reserves no diagnosis, on ${host.harness}`, () => {
+    const staged = stage({ ...SOLO, host, decider: 'llm' });
+    const [asked] = sendAndReply(staged, dispatchOne(staged), { status: 'needs-decision', body: DECISION('complete') });
+    scanned(staged, asked);
+    const turn = dispatchOne(staged);
+    assert.deepEqual(turn.calls.map((entry) => entry.attempt), ['01a#1']);
+    scanned(staged, adjudicate(staged, turn));
+    const judge = next(staged);
+    assert.equal(judge.action, 'judge', JSON.stringify(judge));
+    assert.deepEqual(judge.attempts.map((entry) => entry.attempt), [asked]);
+    assert.match(record(staged, { kind: 'response', attempt: asked, reply: otherReply }).out, /conflict/);
+    const stop = next(staged);
+    assert.equal(stop.action, 'stop', JSON.stringify(stop));
+    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [[asked, 'conflicting-results', 'needs-human']]);
+    assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['01a#1']], 'a conflict on the asking turn is not a rejection: no diagnosis is reserved');
+    assert.equal(fs.existsSync(path.join(staged.dir, '01b-reason.md')), false, 'no reason file says the parent did not accept work it never judged');
+  });
+}
+
+test('a late reply of an attempt the series has moved past stops the run as late-reply and reserves nothing after the diagnosis, on cc', () => {
+  const staged = stage({ ...SOLO, host: cc });
+  const diagnosis = stalledThenDiagnosed(staged);
+  assert.match(record(staged, { kind: 'response', attempt: '01#1', reply: lateReply(staged) }).out, /late/);
+  ends(staged, diagnosis);
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [['01#1', 'late-reply', 'needs-human']]);
+  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['01#2'], ['01a#1']], 'a late reply of the stopped attempt must not release the re-implementation');
+});
+
+test('a late reply of an earlier attempt stops a series whose newest turn has no live attempt, instead of reserving that turn again, on cc', () => {
+  const staged = stage({ ...SOLO, host: cc });
+  const diagnosis = stalledThenDiagnosed(staged);
+  record(staged, { kind: 'cancel', attempt: '01a#1', token: diagnosis.token });
+  assert.match(record(staged, { kind: 'response', attempt: '01#1', reply: lateReply(staged) }).out, /late/);
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [['01#1', 'late-reply']]);
+  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['01#2'], ['01a#1']], 'the cancelled diagnosis is not reserved again');
+});
+
+test('a different second reply to an earlier attempt while the newest attempt is past its time bound asks for that attempt\'s stop observation before the run stops, on cc', () => {
+  const staged = stage({ host: cc });
+  const { first, diagnosis } = failedThenDiagnosed(staged);
+  sendOnly(staged, diagnosis);
+  timeBound(staged, '02a#1');
+  assert.match(record(staged, { kind: 'response', attempt: first, reply: otherReply }).out, /conflict/);
+  const observe = next(staged);
+  assert.equal(observe.action, 'stop-observe', JSON.stringify(observe));
+  assert.deepEqual(observe.attempts.map((entry) => entry.attempt), ['02a#1'], 'a child that may still run is stopped before the run ends');
+  observeStop(staged, '02a', 1);
+  scanClean(staged, '02a#1');
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[first, 'conflicting-results']]);
+  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']]);
+});
+
+test('a late reply of an earlier attempt while the newest attempt is past its time bound asks for that attempt\'s stop observation before the run stops, on cc', () => {
+  const staged = stage({ ...SOLO, host: cc });
+  const diagnosis = stalledThenDiagnosed(staged);
+  sendOnly(staged, diagnosis);
+  timeBound(staged, '01a#1');
+  assert.match(record(staged, { kind: 'response', attempt: '01#1', reply: lateReply(staged) }).out, /late/);
+  const observe = next(staged);
+  assert.equal(observe.action, 'stop-observe', JSON.stringify(observe));
+  assert.deepEqual(observe.attempts.map((entry) => entry.attempt), ['01a#1'], 'a child that may still run is stopped before the run ends');
+  observeStop(staged, '01a', 1);
+  scanClean(staged, '01a#1');
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [['01#1', 'late-reply']]);
+  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['01#2'], ['01a#1']]);
+});
+
+test('a child session that differs from the reply of an attempt the series has moved past stops the run as record-mismatch and reserves nothing after the diagnosis, on pi', () => {
+  const staged = stage();
+  const { first, diagnosis } = failedThenDiagnosed(staged);
+  record(staged, { kind: 'observation', attempt: first, what: 'child-session', path: mismatchingSession(staged) });
+  assert.equal(recordChecks(staged, first)[0].verdict, 'mismatch');
+  ends(staged, diagnosis);
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [[first, 'record-mismatch', 'needs-human']]);
+  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], 'a child session that disagrees with the reply must not release the re-implementation');
+});
+
+test('a child session that differs from the reply of an earlier attempt stops a series whose newest turn has no live attempt, instead of reserving that turn again, on pi', () => {
+  const staged = stage();
+  const { first, diagnosis } = failedThenDiagnosed(staged);
+  record(staged, { kind: 'cancel', attempt: '02a#1', token: diagnosis.token });
+  record(staged, { kind: 'observation', attempt: first, what: 'child-session', path: mismatchingSession(staged) });
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[first, 'record-mismatch']]);
+  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], 'the cancelled diagnosis is not reserved again');
+});
+
+test('a denied attempt whose child record also differs stays blocked and is not relabelled record-mismatch, on cc', () => {
+  const staged = stage({ host: cc });
+  const { entry, reply } = sendOne(staged, dispatchOne(staged, cc), { host: cc });
+  ccTranscript(staged, entry.args.description, 'another reply\nstatus: ok; file: -');
+  record(staged, { kind: 'response', attempt: entry.attempt, reply });
+  assert.equal(recordChecks(staged, entry.attempt)[0].verdict, 'mismatch');
+  record(staged, { kind: 'observation', attempt: entry.attempt, what: 'deny-scan', verdict: 'DENIED' });
+  const stop = next(staged);
+  assert.equal(stop.action, 'stop', JSON.stringify(stop));
+  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [[entry.attempt, 'reported', 'blocked']], 'a denial is blocked whatever the child record says');
+});
 
 const execState = require(path.join(scriptsDir, 'exec_state.js'));
 

@@ -231,6 +231,7 @@ function viewOf(st, attempt, now) {
     stop: attempt.observations.find((row) => row.what === "stop-observed") ?? null,
     restartJudge: attempt.observations.find((row) => row.what === "restart-judge") ?? null,
     refusal: attempt.observations.find((row) => row.what === "launch-refused") ?? null,
+    incomplete: attempt.observations.find((row) => row.what === "report-incomplete") ?? null,
     late: attempt.late !== undefined,
     record: (attempt.observations.find((row) => row.what === "record-reply") ?? { verdict: null }).verdict,
     prompt: (attempt.observations.find((row) => row.what === "record-reply") ?? { prompt: null }).prompt ?? null,
@@ -294,17 +295,21 @@ function frontierOf(st, views, origin) {
   const originTurn = st.turns.get(origin);
   const cause = (why, effective, view) => ({
     state: "cause",
-    cause: { attempt: view === null ? null : view.id, turn: view === null ? last.key : view.turn.key, effective, reported: view === null || view.reported === null ? null : view.reported.status, why },
+    cause: { attempt: view === null ? null : view.id, turn: view === null ? last.key : view.turn.key, effective, reported: view === null || view.reported === null ? null : view.reported.status, why, ...(view === null || view.incomplete === null ? {} : { detail: view.incomplete.detail }) },
   });
-  if (lv === null) return last.kind === "planned" ? { state: "unstarted" } : { state: "need", need: { type: "reissue", def: last } };
-  const late = mine.find((view) => view.late);
+  const whole = views.filter((view) => view.turn.origin === origin && view.phase !== "cancelled");
+  if (lv !== null && lv.phase === "sent" && lv.timeBound !== null && lv.stop === null) return { state: "need-stop", view: lv };
+  const late = whole.find((view) => view.late);
   if (late !== undefined) return cause("late-reply", "needs-human", late);
+  const conflicting = whole.find((view) => view.conflict);
+  if (conflicting !== undefined) return cause("conflicting-results", "needs-human", conflicting);
+  const mismatched = whole.find((view) => view.record === "mismatch" && view.effective !== "blocked");
+  if (mismatched !== undefined) return cause("record-mismatch", "needs-human", mismatched);
+  if (lv === null) return last.kind === "planned" ? { state: "unstarted" } : { state: "need", need: { type: "reissue", def: last } };
   if (lv.phase === "abandoned") return cause("abandoned", "needs-human", lv);
   if (lv.expired) return cause("reservation-expired", "needs-human", lv);
   if (lv.phase === "refused") return refusalGate(lv, cause);
   if (lv.phase === "reserved" || (lv.phase === "sent" && lv.timeBound === null)) return { state: "live" };
-  if (lv.conflict) return cause("conflicting-results", "needs-human", lv);
-  if (lv.record === "mismatch" && lv.effective !== "blocked") return cause("record-mismatch", "needs-human", lv);
   if (awaitingScan(lv)) return { state: "pending" };
   if (lv.timeBound !== null && lv.scan !== null && lv.scan.verdict === "DENIED") return cause("stop-not-denial", "needs-human", lv);
   if (lv.phase === "sent" || lv.effective === "aborted") return restartGate(lv, cause);
@@ -397,10 +402,13 @@ function insertionFor(st, summary, origin, need) {
       write: { path: remainingFile, text: renderRemaining(st.run, remaining, null) },
     };
   }
+  const askerInputs = asker.turn.kind === "planned" ? asker.turn.inputs.flatMap((input) => outputsOf(st, summary, input)) : asker.turn.inputs;
+  const recovery = asker.turn.kind === "recovery-debug" || asker.turn.kind === "recovery-reexecute" ? asker.turn.kind : asker.turn.recovery;
   return {
     def: {
       key, kind: "decision-rerun", role: asker.turn.role, origin, mode: asker.turn.mode, parent: asker.decision.via ?? asker.id, inherits: asker.turn.key, asker: asker.id,
-      inputs: [slashed(deliverablePath(st.run, asker.turn, asker.n)), ...decisions],
+      inputs: [...new Set([...askerInputs, slashed(deliverablePath(st.run, asker.turn, asker.n)), ...decisions])],
+      ...(recovery === undefined ? {} : { recovery }),
     },
     write: null,
   };
