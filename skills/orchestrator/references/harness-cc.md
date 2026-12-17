@@ -17,6 +17,13 @@ Read this when Start resolved the harness to Claude Code. It says where the help
 - `request`: a runtime request's wording, verbatim, or `profile <effort>`; `match`: `exact` for a profile cell or a request that names the model exactly; `grounds`: the profile row, or where the request was made.
 - A runtime thinking request, including a model request that ends in `:<level>`, is `blocked` before approval: Claude Code's `Agent` call publishes no per-call thinking. Do not drop the request. Ignore the `Pi thinking` cells.
 
+`selections` in `init-input.json` is an object: each key is a name you choose, the one a turn gives as its `selection`, and each value is one selection with the fields above. Several turns may name the same selection. For example:
+
+```json
+"selections": {"pro-skill": {"source": "skill", "effort": "pro", "request": "profile pro", "match": "exact", "granularity": "harness-ref", "model": "sonnet", "thinking": {"state": "undisclosed"}, "grounds": "<the profile row>"}},
+"turns": [{"key": "t1", "mode": "execute", "inputs": [], "selection": "pro-skill", "effort": "pro"}]
+```
+
 **`agents`.** One record for every agent the plan uses, the default `orchestrator-turn` always among them, taken from the agent listing in this session's system messages: the lines `- <type>: <description> (Tools: <tools>)`. You read it; never scan agent files, settings or plugins for it, and never answer from memory of agent names.
 - A line for the name: `{"name": <the type as listed, plugin:name forms included>, "state": "found", "tools": …, "disallowedTools": …, "grounds": <the listing line>}`, every other field absent. From `(Tools: …)`: `*` or `All tools` → `tools: null`; `All tools except X, Y` → `tools: null` and `disallowedTools: ["X", "Y"]`; a list → `tools` that list as written.
 - A listing with no line for the name: `{"name", "state": "not-found", "grounds": <saying the listing has no such type>}`.

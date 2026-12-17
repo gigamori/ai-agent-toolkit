@@ -4,13 +4,7 @@ Read this when Start resolved the harness to Pi. It says where the helpers are, 
 
 ## Paths
 
-`<scripts>` is resolved once, by this command:
-
-```
-node -e "console.log(require('path').resolve(process.env.PI_CODING_AGENT_DIR || require('os').homedir() + '/.pi/agent', 'skills/orchestrator/scripts'))"
-```
-
-It prints the whole path in platform form and honors `PI_CODING_AGENT_DIR`. Never hard-code `~/.pi/…`: under `MSYS_NO_PATHCONV=1` the tilde form fails. A failed command, or a directory with no `delegation_plan.js`, is `blocked`; never search for it.
+`<scripts>` is the `scripts` directory next to the `SKILL.md` Pi loaded: on `/skill:orchestrator`, use the `location` of the expanded skill block; if you read the skill yourself, use that file's absolute path. Use forward slashes and the Start file check in `SKILL.md`. If neither path is available, stop `blocked`; do not guess an installation path.
 
 ## What `init` needs from this host
 
@@ -33,6 +27,13 @@ It prints the whole path in platform form and honors `PI_CODING_AGENT_DIR`. Neve
 - On `resolved` with `thinking` requested, `binding.thinking.policy` must be `fixed` and `binding.thinking.level` the requested level; otherwise `blocked` before approval, even with a reference returned. A `blocked`, `invalid` or `unavailable` result is `blocked`, quoting the host's reason; never clamp the level or retry without thinking.
 - **The explicit model channel.** The host takes a request that names a model, or that holds `thinking`, only while its `observe` answer carries `explicitModels` (setting `pi.subagent.explicitModels`, closed by default); `{effort}` alone needs no channel. When a turn's request needs it and the answer has none, stop `blocked` before approval and give the reason of the source that won, never a lower source's request, a dropped `thinking` or a call with no binding: for a runtime request, that the model or thinking you named needs `pi.subagent.explicitModels`; for the skill's profile, the two ways out in the order of the layers: set `pi.childSession.model.<effort>Provider` and `pi.childSession.model.<effort>Model` for that effort (it then becomes the environment source and outranks the profile, so make the plan again), or open `pi.subagent.explicitModels`.
 - The selection: `source`; `effort` (for source `environment` or `skill`, the effort whose setting or profile row it is; every turn that names the selection has that effort, and a runtime selection needs none); `request` (a runtime request's wording, verbatim; for the other sources, `environment <effort>` or `profile <effort>`); `match` (how the request named the model, as the resolve result's `grounds` states it: `exact`, `alias`, `prefix`, `series` or `nl-interpret`; a profile or environment candidate is `exact`); `granularity` (`provider-model` for a provider and model id, `harness-ref` for a reference name); `model` (what the host resolved); `thinking` (`{"state": "fixed", "value": <level>}` for a fixed binding, else `{"state": "host-inherited"}` or `{"state": "undisclosed"}` as the binding says); `resolutionRef` (the opaque reference returned, unchanged); `grounds` (the result you read it from).
+
+`selections` in `init-input.json` is an object: each key is a name you choose, the one a turn gives as its `selection`, and each value is one selection with the fields above. Several turns may name the same selection. For example:
+
+```json
+"selections": {"pro-skill": {"source": "skill", "effort": "pro", "request": "profile pro", "match": "exact", "granularity": "provider-model", "model": "<resolved model>", "thinking": {"state": "fixed", "value": "<level>"}, "resolutionRef": "<the reference returned>", "grounds": "<the result you read it from>"}},
+"turns": [{"key": "t1", "mode": "execute", "inputs": [], "selection": "pro-skill", "effort": "pro"}]
+```
 
 When a resolve result holds an `agent` whose `source` is `user` or `project`, `general-purpose` is the user's or the project's own definition, not the built-in: write one record for it, `name` `general-purpose`, no `scope`, the other fields as below. A `built-in` source, or a result with no `agent`, needs no record.
 

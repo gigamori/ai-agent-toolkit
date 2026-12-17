@@ -638,7 +638,9 @@ Spec text never enters a turn's prompt. To write one, read `WORKFLOW_SPEC_AUTHOR
 
 ## The run directory
 
-Each plan gets `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>/`. `<ws>` is where the session started, never a worktree made later. The slug is the input file's name without its extension (other characters than letters, digits, `.`, `_` and `-` become `-`), or `input-todolist` for a todolist in the launch text; a taskflow task's name also drops its date, and a follow-up built on a spec uses `followup-<earlier slug>`. A taken name gets `-2`, `-3`, …. The skill never deletes or moves a run directory or its contents.
+Each run is reserved under `<ws>/tmp/runs`. `<ws>` is where the session started, never a worktree made later. When this directory does not exist yet, the skill creates it once with a visible `mkdir -p "<ws>/tmp/runs"` and reserves again. In Browser Access Restricted access the host refuses that `mkdir`, so the administrator prepares the directory beforehand and adds it to the writable paths; the workspace root need not be writable. The skill uses the host's file tools to read its installed files. For each plan it passes the concrete absolute candidate `<ws>/tmp/runs/<YYYY-MM-DD>_<slug>` to `run_dir.js new --run-dir`; the helper still goes through shell review and does not create the parent directories.
+
+The date is the local date when making the plan. The slug is the input file's name without its extension (characters other than ASCII letters, digits, `.`, `_` and `-` become `-`; leading `.` and `-` and trailing `.` are dropped; an empty slug becomes `run`), or `input-todolist` for a todolist in the launch text. A taskflow task's name also drops its date, and a follow-up built on a spec uses `followup-<earlier slug>`. The helper adds `-2`, `-3`, … on collision. The path it prints is the one used for the run. The skill never reuses, deletes or moves a run directory or its contents.
 
 | File | Content |
 |---|---|
