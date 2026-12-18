@@ -15,7 +15,7 @@ Read this when `next` returns `replan`, when `init` refuses because a run of the
 3. `init` claims the earlier run's continuation once; a second continuation of the same run is refused. Its table shows `Continues:`, a `Basis:` line for each step an answer asks for, and a `Warning:` for every step the code could not match to the earlier run.
 4. Approval: when the first launch carried `--auto` and the table's `Continues:` line says the plan may start unapproved, run `approve` with `--kind auto-invocation` and `--evidence` the first launch's `--auto` text, from its `request.md`. Otherwise present the plan and wait for an execution command (`SKILL.md`, Presenting and approval). `approve` refuses an automatic start when any `Warning:` says the plan waits for approval: present it then. A plan made again because a resolution changed always waits.
 
-After the re-plan the earlier run accepts no answer, judgement or turn; the only thing added to its ledger is `init`'s claim that it was continued.
+After the re-plan the earlier run accepts no answer, judgement or turn; the only things added to its ledger are `init`'s claim that it was continued and, for a task's Next Steps, the `settle` claim recorded when the work is written back into the task (`references/taskflow-pj.md`).
 
 **A re-planned run the user does not want continued.** `init` refuses a new plan for the same todolist while a run of it re-planned and was not continued, naming that run. Make the continuing plan and present it; once `init` has claimed the continuation, a new launch for the todolist is no longer refused, whether or not the continuing plan is ever approved.
 

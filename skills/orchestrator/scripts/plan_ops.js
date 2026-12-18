@@ -227,7 +227,7 @@ function scanRuns(run, key, exclude = []) {
     if (found === undefined) continue;
     if (!isObject(found.plan) || !isObject(found.plan.source)) { unmatched += 1; continue; }
     if (todolistKey(found.plan.source) !== key) continue;
-    if (holds(replayed, "start", found.id)) started.push(slashed(other));
+    if (holds(replayed, "start", found.id) && !holds(replayed, "settle", found.id)) started.push(slashed(other));
     if (holds(replayed, "replan", found.id) && !holds(replayed, "continue", found.id)) uncontinued.push(slashed(other));
   }
   return { started, uncontinued, unmatched };
@@ -354,11 +354,14 @@ function rootOf(plan) {
   return { file: plan.source.file, sha256: plan.source.sha256, task: plan.source.kind === "taskflow-next-steps" };
 }
 
-function originsOf(plan, key) {
-  const item = plan.items.find((row) => row.turns.includes(key));
-  if (item === undefined) return null;
+function originsOfItem(plan, item) {
   if (isObject(plan.source.from)) return Array.isArray(item.origins) && item.origins.length > 0 ? item.origins : null;
   return [item.item];
+}
+
+function originsOf(plan, key) {
+  const item = plan.items.find((row) => row.turns.includes(key));
+  return item === undefined ? null : originsOfItem(plan, item);
 }
 
 function basesOf(plan, key) {
@@ -598,4 +601,4 @@ function opApprove(args) {
   return 0;
 }
 
-module.exports = { opInit, opApprove, checkPlan, fixedPlan };
+module.exports = { opInit, opApprove, checkPlan, fixedPlan, originsOfItem, rootOf, taskFileOf };

@@ -9,6 +9,8 @@
 //   node delegation_plan.js record --run <run dir> --input <record.json>
 //   node delegation_plan.js report --run <run dir>
 //   node delegation_plan.js audit --run <run dir> [--calls <calls.json>]
+//   node delegation_plan.js next-steps --run <run dir>
+//   node delegation_plan.js settle --run <run dir>
 //
 // init fixes a plan, with the host, the agent, each turn's model binding and
 // deadline, in a new run's ledger and prints its table; approve records
@@ -17,7 +19,12 @@
 // arguments; record appends what the parent observed; report prints the state
 // the ledger replays to; audit replays a ledger and reports every record the
 // plan did not allow at its time, and, given the calls the host showed, every
-// call that is not the one the plan derives.
+// call that is not the one the plan derives. For a run of a taskflow task's
+// Next Steps that ended or stopped, next-steps prints the section's body
+// without the items the run and the runs it continues finished, and settle,
+// once the task file holds those items, records in each of those runs that
+// its work is back in the task, so a later plan of the task no longer lists
+// it as the same todolist.
 //
 // This script never launches a model, a CLI or an agent.
 //
@@ -42,6 +49,8 @@ const USAGE = [
   `       node ${SCRIPT}.js record --run <run dir> --input <record.json>`,
   `       node ${SCRIPT}.js report --run <run dir>`,
   `       node ${SCRIPT}.js audit --run <run dir> [--calls <calls.json>]`,
+  `       node ${SCRIPT}.js next-steps --run <run dir>`,
+  `       node ${SCRIPT}.js settle --run <run dir>`,
 ];
 
 if (require.main === module) runCli(SCRIPT, USAGE, function main(args) {
@@ -53,5 +62,7 @@ if (require.main === module) runCli(SCRIPT, USAGE, function main(args) {
   if (operation === "record") return require("./exec_ops").opRecord(rest);
   if (operation === "report") return require("./exec_ops").opReport(rest);
   if (operation === "audit") return require("./audit_ops").opAudit(rest);
+  if (operation === "next-steps") return require("./writeback_ops").opNextSteps(rest);
+  if (operation === "settle") return require("./writeback_ops").opSettle(rest);
   throw new UsageError(`unknown operation: ${operation}`);
 });

@@ -16,7 +16,7 @@ The work is split between you and `scripts/delegation_plan.js` (`<scripts>` belo
 - **You decide what takes judgement**: the mode and role of each step, which turns run together, which step waits for a person, the model and agent each turn asks for, whether a message of the user approves or answers, and whether a turn's work does what its step asks.
 - **The code decides everything that follows from the approved plan and its history**: the arguments of every call, which turn runs next, when a recovery or a decision turn is inserted, every cap, when a step is done, and when the run stops. It alone writes the run's ledger, `ledger.jsonl`. You never write the ledger or a call's arguments, and you never send a call other than the one it returned.
 
-The six operations, each `node <scripts>/delegation_plan.js <operation> --run <run dir> …`:
+Six operations of `delegation_plan.js`, each `node <scripts>/delegation_plan.js <operation> --run <run dir> …`:
 
 | Operation | You give | It does |
 |---|---|---|
@@ -27,7 +27,7 @@ The six operations, each `node <scripts>/delegation_plan.js <operation> --run <r
 | `report` | nothing | prints the run's state, every turn and attempt, and what the run cost |
 | `audit [--calls <file>]` | nothing | checks a ledger after the fact; not part of a run |
 
-Exit codes, the same for every operation: 0 done. 1 refused: one line `delegation_plan: <message>` on stderr, and the request was not carried out. 64: the command line or an input file you wrote is wrong; correct it and run the same command again. 70: a defect; the run stops `blocked`, quoting the message.
+Exit codes, the same for every operation: 0 done. 1 refused: one line `delegation_plan: <message>` on stderr, and the request was not carried out. 64: the command line or an input file you wrote is wrong; correct it and run the same command again. 70: a defect; stop `blocked`, quoting the message, unless the run already ended or stopped: no exit changes the state of such a run.
 
 ## Session invariant
 
@@ -269,6 +269,8 @@ Record `decision` with the answer verbatim, then do what the ruling asks of you 
 ### The end
 
 On `stop`, `done` or `replan`, run `node <scripts>/delegation_plan.js report --run <run dir>` and paste its output unchanged. Its first line is `OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n> next=<action>`, then a table of every turn and attempt (what the child said, what the code decided, what you judged), your parent steps, and what the run cost. Below it write what you did yourself in this run and what became of any worktree this run owns (Run directory).
+
+A run whose todolist is a taskflow task's Next Steps then does what `references/taskflow-pj.md` (After a run of the task ends) says, before you write below the report.
 
 - `done`: the run ended. Promise no work outside the plan; more work is a follow-up run.
 - `stop`: for each cause, the step, the reason in plain words, and what a person must do. `why` is `reported` (the child's own `blocked` or `needs-human`, or a `failed` from a mode that is not `execute`: give its gist's reason, attributed to the child; or the code's reading of its report (`detail` says what was missing)), `rejected` (a non-`execute` turn was not accepted, by you or by the code for a missing or empty deliverable), `recovery-cap` or `decision-cap` (the loop's cap), `deadline` (split that step into smaller steps that fit their deadline), `launch-refused` (the host's `detail`), or one of the code's own causes (`no-adjudication`, `relaunch-cap`, `reservation-expired`, `abandoned`, `conflicting-results`, `record-mismatch`, `late-reply`, `stop-unconfirmable`, `stop-unconfirmed`, `stop-not-denial`, `restart-cap`, `restart-refused`, `no-eligible-turn`): name it and what the record shows. Never invent a question; state the approval or input that is missing and its form. Stopping is terminal: nothing of this run runs again.

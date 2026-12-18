@@ -1,6 +1,6 @@
 # taskflow project context
 
-Read only when `SKILL.md` sends you here (the sentence under its title). This file says when a taskflow task's Next Steps are a run's todolist, which project each turn has, and how far a project's rules reach into the files you write. Nothing here applies to a run in which no turn has a project, except "Todolist from the session's task" and "This run's own files".
+Read only when `SKILL.md` sends you here (the sentence under its title). This file says when a taskflow task's Next Steps are a run's todolist and how the work a run finished leaves them, which project each turn has, and how far a project's rules reach into the files you write. Nothing here applies to a run in which no turn has a project, except "Todolist from the session's task", "After a run of the task ends" and "This run's own files".
 
 ## Todolist from the session's task
 
@@ -17,7 +17,21 @@ Exit 0 prints one JSON object, `{"name", "task", "linked_at", "sha256", "items"}
 
 Any other exit stops the run before Step 0, quoting the printed reason (exit 1 a refusal such as `no-linked-task` or `empty-next-steps`, exit 2 a command line it could not read). Never pick a task in its place. For `empty-next-steps`, report it as Step 0's reject: the section has no item to run.
 
-The task file is the run's input document: item n is step n, and Step 0 and the metadata rules apply to it unchanged. Its source for `init` is `{"kind": "taskflow-next-steps", "file": <task>}`; with `--plan`, the step-design child takes `--next-steps <task>` and its `steps.md` has the task file as `from` (`references/step-design.md`). The run directory's slug is the task file's name without its leading date and its extension. Below the plan table, write a line naming the task and `linked_at`. The table's `Same todolist:` line names every run of this task file that already started, whatever its Next Steps said then; when it is not `none`, say in `Warnings:` that these Next Steps may already have run. Under `--auto`, `approve` refuses such a plan (`needs-human`).
+The task file is the run's input document: item n is step n, and Step 0 and the metadata rules apply to it unchanged. Its source for `init` is `{"kind": "taskflow-next-steps", "file": <task>}`; with `--plan`, the step-design child takes `--next-steps <task>` and its `steps.md` has the task file as `from` (`references/step-design.md`). The run directory's slug is the task file's name without its leading date and its extension. Below the plan table, write a line naming the task and `linked_at`. The table's `Same todolist:` line names every run of this task file that already started, whatever its Next Steps said then, except a run whose finished work was written back and settled into the task; when it is not `none`, say in `Warnings:` that these Next Steps may already have run. Under `--auto`, `approve` refuses such a plan (`needs-human`).
+
+## After a run of the task ends
+
+This section applies to a run whose todolist is a task's Next Steps: its `init` source is `taskflow-next-steps`, or a `steps.md` whose `from` is the task file.
+
+taskflow's guidelines in your context tell you to rewrite a task's `## Next Steps` at the end of every turn that advances it. While a run of the task is going, leave its Next Steps unchanged: from the presentation of its plan until `report` says `state=ended` or `state=stopped`, through every wait, and after a re-plan until the run that continues it ends or stops. The run reads them as its source: a change makes `approve` refuse the plan, and makes `next-steps` below refuse to write them back. This section writes them back once the run is over: the items it finished leave the Next Steps, so that the next run of the task starts from the work that is left.
+
+Once `report` (`SKILL.md`, The end) says `state=ended` or `state=stopped`, do this before you write below the report:
+
+1. Run `node <scripts>/delegation_plan.js next-steps --run <run dir>`. Exit 0 prints `OK next-steps task=<task file> kept=<n> removed=<n> settles=<yes|no>`, then the new body of the task's `## Next Steps` section: the lines after its heading line, up to the next `## ` heading, the `<!-- @log:begin -->` line or the end of the file. With no item kept, the body is the lines that stood before the list, or nothing: an empty Next Steps is taskflow's own completion signal.
+2. With the file tool, replace that body in the task file with the printed lines, exactly as printed. The rest of the task file, its `updated:` date and its log lines among them, follows taskflow's own rules in your context.
+3. `settles=yes` means that `settle` can succeed: no item that stays was attempted in this run or a run it continues, and one of their plans took its steps straight from the task's Next Steps. Then run `node <scripts>/delegation_plan.js settle --run <run dir>` before any other change to the section. `OK settle` (with `duplicate` when it was recorded before) means a later plan of this task no longer names this run on its `Same todolist:` line. When its exit 1 says the Next Steps are not the ones `next-steps` printed, compare the section with the printed body: correct only where your write in step 2 departs from it, and run `settle` again. A difference you did not make in step 2 is not yours to correct: do not settle.
+
+With `settles=no`, part of an item that stays already ran, or every plan of the run's chain took its steps from `steps.md`, which holds no copy of the task's items: skip `settle`. When `next-steps` exits with any code but 0, write nothing from it into the task file; any edit you then make to the task follows taskflow's own rules in your context. In each of these cases, and when `settle` exits with any code but 0 and step 3 does not correct it, later plans of this task still name this run under `Same todolist:`: say so in the end report, quoting the message of every exit but 0. After `replan`, do none of this: the run that continues it writes the Next Steps back when it ends or stops.
 
 ## Which project a turn has
 

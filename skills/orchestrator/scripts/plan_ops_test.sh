@@ -1120,4 +1120,360 @@ for (const [label, change, pattern] of badConditions) {
     assert.equal(fs.existsSync(ledgerOf(staged)), false);
   });
 }
+
+const writeBack = (staged) => cli(scriptsDir, ['next-steps', '--run', staged.dir]);
+const settle = (staged) => cli(scriptsDir, ['settle', '--run', staged.dir]);
+const settleClaims = (staged) => state.readRecords(ledgerOf(staged)).map((entry) => entry.record).filter((row) => row.record === 'claim' && row.kind === 'settle');
+const { sectionBody, stepsOf } = require(path.join(scriptsDir, 'taskflow_pj.js'));
+
+function taskWith(...lines) {
+  const file = path.join(root, `task${++counter}.md`);
+  fs.writeFileSync(file, lf('# Task', '', '## Next Steps', '', ...lines, '', '<!-- @log:begin -->', '<!-- @log:end -->'));
+  return file;
+}
+
+function applyBody(task, printed) {
+  const text = fs.readFileSync(task, 'utf8');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const asFile = (body) => body.replace(/\n/g, eol);
+  const heading = `## Next Steps${eol}`;
+  const section = heading + asFile(sectionBody(text.replace(/\r\n/g, '\n')));
+  assert.equal(text.includes(section), true, 'the task file holds the section next-steps read');
+  fs.writeFileSync(task, text.replace(section, () => heading + asFile(printed.slice(printed.indexOf('\n') + 1))));
+}
+
+function startedTask(task, options = {}, change = () => {}) {
+  const staged = stageTask(task, options);
+  change(staged.input);
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(approveAs(staged, hashOf(result), staged.input.plan, 'user-plan').status, 0);
+  return staged;
+}
+
+function stopNext(staged) {
+  const action = nextOf(staged);
+  assert.equal(action.action, 'dispatch', JSON.stringify(action));
+  answerCall(staged, action.calls[0], 'blocked', DONE);
+  assert.equal(nextOf(staged).action, 'stop');
+}
+
+function refuseNext(staged) {
+  const action = nextOf(staged);
+  assert.equal(action.action, 'dispatch', JSON.stringify(action));
+  recorded(staged, { kind: 'observation', attempt: action.calls[0].attempt, what: 'launch-refused', reason: 'permission', detail: 'denied by the permission layer' });
+  assert.equal(nextOf(staged).action, 'stop', 'a launch the permission layer refused stops the run');
+}
+
+function acceptAll(staged) {
+  let action = nextOf(staged);
+  while (action.action === 'dispatch') {
+    for (const entry of action.calls) {
+      answerCall(staged, entry, 'ok', DONE);
+      recorded(staged, { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'meets the item' });
+    }
+    action = nextOf(staged);
+  }
+  assert.equal(action.action, 'done', JSON.stringify(action));
+}
+
+const written = (task, staged, counts, body) => {
+  const result = writeBack(staged);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(result.out, `OK next-steps task=${slashed(task)} ${counts}\n${body}`);
+  return result.out;
+};
+
+const MIXED = ['1. survey the layout', '2. discuss the options with the user', '   with the notes from the survey', '- explain the result', '3. review the change'];
+const mixedRun = (task) => startedTask(task, {}, (input) => {
+  input.items = [{ mode: 'survey', turns: ['01'] }, { mode: 'discuss', turns: [] }, { mode: 'explain', turns: [] }, { mode: 'review-dev', turns: ['02'] }];
+  input.turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
+});
+
+test('next-steps of an ended run drops the finished items, renumbers the numbered ones and keeps bullets and continuation lines', () => {
+  const task = taskWith(...MIXED);
+  const run = mixedRun(task);
+  acceptAll(run);
+  const before = fs.readFileSync(task, 'utf8');
+  written(task, run, 'kept=2 removed=2 settles=yes', lf('', '1. discuss the options with the user', '   with the notes from the survey', '- explain the result', ''));
+  assert.equal(fs.readFileSync(task, 'utf8'), before, 'next-steps only prints: the parent writes the task file');
+  assert.equal(settleClaims(run).length, 0, 'next-steps writes no ledger');
+});
+
+test('settle refuses a task file that does not hold the printed items, and once it does, a later plan of the task names no same todolist and may start automatically', () => {
+  const task = taskWith(...MIXED);
+  const run = mixedRun(task);
+  acceptAll(run);
+  const printed = written(task, run, 'kept=2 removed=2 settles=yes', lf('', '1. discuss the options with the user', '   with the notes from the survey', '- explain the result', ''));
+  const ledgerBefore = fs.readFileSync(ledgerOf(run), 'utf8');
+  refused(settle(run), /are not the ones next-steps printed: replace the section's body with the printed body exactly/, 'settle before the write-back');
+  assert.equal(fs.readFileSync(ledgerOf(run), 'utf8'), ledgerBefore);
+  applyBody(task, printed);
+  const later = (name) => startedLater(task, sameDir(run, name));
+  const pending = later('pending');
+  assert.match(init(pending).out, new RegExp(`Same todolist: ${escaped(slashed(run.dir))}`), 'before settle the written-back task still names the run');
+  const result = settle(run);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(result.out, `OK settle task=${slashed(task)} runs=1\n`);
+  assert.deepEqual(settleClaims(run).map((row) => row.data), [{ run: slashed(run.dir), task: slashed(task), kept: [2, 3], removed: [1, 4] }]);
+  const next = later('next');
+  next.input.auto = 0;
+  const presented = init(next);
+  assert.equal(presented.status, 0, presented.err);
+  assert.match(presented.out, /Same todolist: none/);
+  assert.equal(approve(next, hashOf(presented), scriptsDir, { kind: 'auto-invocation' }).status, 0, 'a settled run does not hold an automatic start back');
+});
+
+function startedLater(task, at) {
+  const staged = stageTask(task, { at });
+  staged.input.items = [{ mode: 'discuss', turns: [] }, { mode: 'explain', turns: [] }];
+  staged.input.turns = [];
+  return staged;
+}
+
+test('a stopped run keeps the items it did not finish, and does not settle while a kept item was attempted', () => {
+  const task = taskFileOf();
+  const run = startedTask(task);
+  acceptNext(run);
+  stopNext(run);
+  const printed = written(task, run, 'kept=2 removed=1 settles=no', lf('', '1. implement the fix', '2. review the change', ''));
+  applyBody(task, printed);
+  refused(settle(run), /settle applies only where next-steps prints settles=yes/, 'settle of a partly run item');
+  assert.equal(settleClaims(run).length, 0);
+});
+
+test('next-steps is refused for a run that never started, waits or re-planned, and for a run of no task', () => {
+  const task = taskFileOf();
+  const fresh = stageTask(task);
+  assert.equal(init(fresh).status, 0);
+  refused(writeBack(fresh), /state not-started/, 'not started');
+  const going = startedTask(taskFileOf());
+  assert.equal(nextOf(going).action, 'dispatch');
+  refused(writeBack(going), /state waiting/, 'waiting');
+  const replanned = startedTask(taskFileOf());
+  askToReplan(replanned);
+  refused(writeBack(replanned), /the run re-planned: its remaining work is written back when the run that continues it ends or stops/, 'replan');
+  refused(settle(replanned), /the run re-planned/, 'settle of a re-planned run');
+  const document = started();
+  stopNext(document);
+  refused(writeBack(document), /not made from a taskflow task's Next Steps/, 'a document run');
+});
+
+test('next-steps is refused once the Next Steps were edited after planning, and once the task file moved', () => {
+  const task = taskFileOf();
+  const run = startedTask(task);
+  stopNext(run);
+  const original = fs.readFileSync(task, 'utf8');
+  fs.writeFileSync(task, taskText(...THREE_STEPS, 'write the notes'));
+  refused(writeBack(run), /changed since .* was planned from them, so their item numbers cannot be compared/, 'edited Next Steps');
+  fs.writeFileSync(task, original);
+  assert.equal(writeBack(run).status, 0, 'the same Next Steps as planned are written back');
+  fs.renameSync(task, `${task}.moved`);
+  refused(writeBack(run), /task file is no longer at/, 'moved task file');
+});
+
+test('next-steps is refused when a step names no item of the task, since its work cannot be attributed', () => {
+  const task = taskFileOf();
+  const run = startedTask(task, { mode: 'steps' }, (input) => {
+    fs.writeFileSync(input.source.file, lf('# Steps', '1. survey the layout', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3)));
+  });
+  stopNext(run);
+  refused(writeBack(run), /step 1 of .* names no item of the task's Next Steps/, 'a step with no origin');
+});
+
+test('with every item finished the section keeps only the lines before its list, and a second settle is a duplicate', () => {
+  const task = taskFileOf();
+  const run = startedTask(task);
+  acceptAll(run);
+  applyBody(task, written(task, run, 'kept=0 removed=3 settles=yes', lf('')));
+  assert.equal(fs.readFileSync(task, 'utf8'), lf('# Task', '', '## Next Steps', '', '<!-- @log:begin -->', '<!-- @log:end -->'), 'an empty Next Steps is taskflow\'s own sign that no step is left');
+  assert.equal(stepsOf(fs.readFileSync(task, 'utf8')).reason, 'empty-next-steps', 'a later read of the task finds no step rather than a bogus one');
+  assert.equal(settle(run).status, 0);
+  const ledgerBefore = fs.readFileSync(ledgerOf(run), 'utf8');
+  const again = settle(run);
+  assert.equal(again.status, 0, again.err);
+  assert.equal(again.out, `OK settle task=${slashed(task)} runs=1 duplicate\n`);
+  assert.equal(fs.readFileSync(ledgerOf(run), 'utf8'), ledgerBefore);
+});
+
+test('a continuing run writes back across the chain, counting what the re-planned run finished, and settles every run of it', () => {
+  const task = taskFileOf();
+  const first = startedTask(task);
+  acceptNext(first);
+  askToReplan(first);
+  const second = startedTask(task, { mode: 'steps', at: sameDir(first, 'next') }, (input) => {
+    fs.writeFileSync(input.source.file, lf('# Steps', '1. implement the fix differently (from: 2)', ...SPLIT('2. review the change', 3)));
+    input.items = [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
+    input.turns = [{ key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
+    input.continues = slashed(first.dir);
+    input.plan = 'r1';
+  });
+  acceptAll(second);
+  applyBody(task, written(task, second, 'kept=0 removed=3 settles=yes', lf('')));
+  assert.equal(settle(second).status, 0);
+  assert.equal(settleClaims(first).length, 1, 'the re-planned run is settled with the run that continues it');
+  assert.equal(settleClaims(second).length, 1);
+  fs.writeFileSync(task, taskText('discuss the options with the user'));
+  const later = startedLater(task, sameDir(first, 'later'));
+  later.input.items = [{ mode: 'discuss', turns: [] }];
+  assert.match(init(later).out, /Same todolist: none/, 'neither run of the settled chain is the same todolist of a new step added later');
+});
+
+function continuedTask(task, prior, steps) {
+  return startedTask(task, { mode: 'steps', at: sameDir(prior, `next${++counter}`) }, (input) => {
+    fs.writeFileSync(input.source.file, lf('# Steps', ...steps));
+    input.items = [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
+    input.turns = [{ key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
+    input.continues = slashed(prior.dir);
+    input.plan = 'r1';
+  });
+}
+
+test('a continuing run keeps an item it left open, though the re-planned run it continues had finished that item', () => {
+  const task = taskFileOf();
+  const first = startedTask(task);
+  acceptNext(first);
+  acceptNext(first);
+  askToReplan(first);
+  const second = continuedTask(task, first, ['1. implement the fix again (from: 2)', ...SPLIT('2. review the change', 3)]);
+  stopNext(second);
+  written(task, second, 'kept=2 removed=1 settles=no', lf('', '1. implement the fix', '2. review the change', ''));
+});
+
+test('next-steps is refused when an earlier run of the chain was planned from other Next Steps, though the last run was planned from the current ones', () => {
+  const task = taskFileOf();
+  const first = startedTask(task);
+  acceptNext(first);
+  askToReplan(first);
+  fs.writeFileSync(task, taskText(...THREE_STEPS, 'write the notes'));
+  const second = continuedTask(task, first, ['1. implement the fix differently (from: 2)', ...SPLIT('2. review the change', 3)]);
+  acceptAll(second);
+  refused(writeBack(second), new RegExp(`changed since ${escaped(slashed(first.dir))} was planned from them`), 'an earlier run planned from other Next Steps');
+});
+
+test('next-steps does not offer settle when every run of the chain took its steps from steps.md, which holds no copy of the task items, and settle is refused', () => {
+  const task = taskFileOf();
+  const run = startedTask(task, { mode: 'steps' });
+  acceptAll(run);
+  applyBody(task, written(task, run, 'kept=0 removed=3 settles=no', lf('')));
+  refused(settle(run), /no plan of this run's chain holds the text of the task's items/, 'settle of a designed chain');
+  assert.equal(settleClaims(run).length, 0);
+});
+
+test('a task item split into a dialogue and a turn stays while the dialogue never ran, though the turn finished', () => {
+  const task = taskFileOf('survey the layout', 'discuss the API with the user, then implement it', 'review the change');
+  const run = startedTask(task, { mode: 'steps' }, (input) => {
+    fs.writeFileSync(input.source.file, lf('# Steps', '1. survey the layout (from: 1)', ...SPLIT('2. discuss the API with the user', 2), ...SPLIT('3. implement it', 2), ...SPLIT('4. review the change', 3)));
+    input.items = [{ mode: 'survey', turns: ['01'] }, { mode: 'discuss', turns: [] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }];
+    input.turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }];
+  });
+  acceptAll(run);
+  written(task, run, 'kept=1 removed=2 settles=no', lf('', '1. discuss the API with the user, then implement it', ''));
+});
+
+test('a task item split into two steps stays while one of them is not complete', () => {
+  const task = taskFileOf();
+  const run = startedTask(task, { mode: 'steps' }, (input) => {
+    fs.writeFileSync(input.source.file, lf('# Steps', '1. survey the layout (from: 1)', ...SPLIT('2. design the fix', 2), ...SPLIT('3. implement the fix', 2), ...SPLIT('4. review the change', 3)));
+    input.items = [{ mode: 'survey', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'review-dev', turns: ['04'] }];
+    input.turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }, { key: '03', mode: 'execute', inputs: ['02'] }, { key: '04', mode: 'review-dev', inputs: ['03'] }];
+  });
+  acceptNext(run);
+  acceptNext(run);
+  stopNext(run);
+  written(task, run, 'kept=2 removed=1 settles=no', lf('', '1. implement the fix', '2. review the change', ''));
+});
+
+test('a step split into parts stays while one part is not complete', () => {
+  const task = taskFileOf();
+  const run = startedTask(task, {}, (input) => {
+    input.items = structuredClone(parallelItems);
+    input.turns = structuredClone(parallelTurns);
+    input.groups = [['01'], ['02', '04'], ['03']];
+  });
+  acceptNext(run);
+  const action = nextOf(run);
+  const byTurn = (key) => action.calls.find((entry) => entry.turn === key);
+  answerCall(run, byTurn('02'), 'ok', DONE);
+  recorded(run, { kind: 'judgement', attempt: byTurn('02').attempt, accept: true, reason: 'meets the item' });
+  answerCall(run, byTurn('04'), 'blocked', DONE);
+  assert.equal(nextOf(run).action, 'stop');
+  written(task, run, 'kept=2 removed=1 settles=no', lf('', '1. implement the fix', '2. review the change', ''));
+});
+
+test('a turn whose launch was refused is no attempt, so the run still settles', () => {
+  const task = taskFileOf();
+  const run = startedTask(task);
+  acceptNext(run);
+  refuseNext(run);
+  applyBody(task, written(task, run, 'kept=2 removed=1 settles=yes', lf('', '1. implement the fix', '2. review the change', '')));
+  const result = settle(run);
+  assert.equal(result.status, 0, result.err);
+});
+
+test('next-steps and settle are refused while a gate of the stopped run waits for a person\'s answer', () => {
+  const task = taskFileOf();
+  const run = startedTask(task, {}, (input) => {
+    input.turns[1].inputs = [];
+    input.groups = [['01', '02'], ['03']];
+    input.gates = [{ target: '01', holds: ['03'] }];
+  });
+  const action = nextOf(run);
+  const byTurn = (key) => action.calls.find((entry) => entry.turn === key);
+  answerCall(run, byTurn('01'), 'ok', DONE);
+  recorded(run, { kind: 'judgement', attempt: byTurn('01').attempt, accept: true, reason: 'meets the item' });
+  answerCall(run, byTurn('02'), 'blocked', DONE);
+  assert.equal(nextOf(run).action, 'stop');
+  refused(writeBack(run), /gate 01 of the run still waits for a person's answer, so nothing is written back/, 'an unanswered gate');
+  refused(settle(run), /gate 01 of the run still waits for a person's answer/, 'settle with an unanswered gate');
+});
+
+test('a re-planned run that a conflicting reply stopped afterwards is not written back', () => {
+  const task = taskFileOf();
+  const run = startedTask(task);
+  acceptNext(run);
+  askToReplan(run);
+  const conflict = recordOf(run, { kind: 'response', attempt: '02#1', reply: lf('other text', 'status: ok; file: x') });
+  assert.match(conflict.out, /conflict next=stop/);
+  assert.match(cli(scriptsDir, ['report', '--run', run.dir]).out, /^OK report state=stopped /, 'the re-planned run now reads as stopped');
+  refused(writeBack(run), /the run re-planned: its remaining work is written back when the run that continues it ends or stops/, 'a re-planned run read as stopped');
+});
+
+test('a task file with CRLF line ends is written back and settled like any other', () => {
+  const task = taskFileOf();
+  fs.writeFileSync(task, fs.readFileSync(task, 'utf8').replace(/\n/g, '\r\n'));
+  const run = startedTask(task);
+  acceptNext(run);
+  refuseNext(run);
+  applyBody(task, written(task, run, 'kept=2 removed=1 settles=yes', lf('', '1. implement the fix', '2. review the change', '')));
+  assert.equal(fs.readFileSync(task, 'utf8'), taskText('implement the fix', 'review the change').replace(/\n/g, '\r\n'));
+  const result = settle(run);
+  assert.equal(result.status, 0, result.err);
+});
+
+test('a Next Steps section that ends at the next heading is written back without that heading\'s section', () => {
+  const task = path.join(root, `task${++counter}.md`);
+  const notes = ['## Notes', '', 'keep this', '', '<!-- @log:begin -->', '<!-- @log:end -->'];
+  fs.writeFileSync(task, lf('# Task', '', '## Next Steps', '', ...THREE_STEPS.map((text, index) => `${index + 1}. ${text}`), '', ...notes));
+  const run = startedTask(task);
+  acceptNext(run);
+  stopNext(run);
+  applyBody(task, written(task, run, 'kept=2 removed=1 settles=no', lf('', '1. implement the fix', '2. review the change', '')));
+  assert.equal(fs.readFileSync(task, 'utf8'), lf('# Task', '', '## Next Steps', '', '1. implement the fix', '2. review the change', '', ...notes));
+});
+
+test('the lines before the list stay, and are all that is left once every item finished', () => {
+  const lines = ['Work in this order.', '', ...THREE_STEPS.map((text, index) => `${index + 1}. ${text}`)];
+  const partial = taskWith(...lines);
+  const stopped = startedTask(partial);
+  acceptNext(stopped);
+  stopNext(stopped);
+  written(partial, stopped, 'kept=2 removed=1 settles=no', lf('', 'Work in this order.', '', '1. implement the fix', '2. review the change', ''));
+  const finished = taskWith(...lines);
+  const run = startedTask(finished);
+  acceptAll(run);
+  applyBody(finished, written(finished, run, 'kept=0 removed=3 settles=yes', lf('', 'Work in this order.', '')));
+  assert.equal(stepsOf(fs.readFileSync(finished, 'utf8')).reason, 'empty-next-steps', 'text with no list is an empty Next Steps for taskflow');
+  assert.equal(settle(run).status, 0);
+});
 NODE

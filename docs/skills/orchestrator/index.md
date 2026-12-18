@@ -25,7 +25,8 @@ Runtime files (read or run during execution) live inside the skill dir:
   On Claude Code the user links both into the user agents directory, on Pi only
   the step-design child (see the user guide).
 - `scripts/`: `delegation_plan.js`, the entry to the run's operations (`init`,
-  `approve`, `next`, `record`, `report`, `audit`) and the modules it loads;
+  `approve`, `next`, `record`, `report`, `audit`, and for a taskflow task's
+  Next Steps `next-steps` and `settle`) and the modules it loads;
   `step_design.js`, `run_dir.js`, `parent_step.js`, `split_model_flag.js` and
   `taskflow_pj.js`, which the parent runs; and, on Claude Code only,
   `watchdog.sh` (a turn's time bound), `deny_scan.sh` (permission denials in a

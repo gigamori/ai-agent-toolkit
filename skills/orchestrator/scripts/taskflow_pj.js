@@ -193,21 +193,35 @@ function latest(cands) {
   return top;
 }
 
-function parseItems(body) {
+// The lines of a Next Steps body as they stand: those before the first item,
+// and each item's lines from its marker line on.
+function itemLines(body) {
+  const preamble = [];
   const items = [];
-  let current = null;
   for (const line of body.split("\n")) {
-    if (ITEM_RE.test(line)) {
-      current = [line.replace(ITEM_RE, "")];
-      items.push(current);
-    } else if (current !== null) {
-      current.push(line);
-    }
+    if (ITEM_RE.test(line)) items.push([line]);
+    else if (items.length > 0) items[items.length - 1].push(line);
+    else preamble.push(line);
   }
-  return items.map((lines) => {
+  return { preamble, items };
+}
+
+function parseItems(body) {
+  return itemLines(body).items.map(([first, ...rest]) => {
+    const lines = [first.replace(ITEM_RE, ""), ...rest];
     while (lines.length > 1 && lines[lines.length - 1].trim() === "") lines.pop();
     return lines.join("\n");
   });
+}
+
+// The lines of the Next Steps section after its heading line, up to where the
+// section ends; null when the text has no such section.
+function sectionBody(text) {
+  const section = NEXT_STEPS_RE.exec(text);
+  if (!section) return null;
+  const end = section.index + section[0].length;
+  const headingEnd = text.indexOf("\n", section.index + section[0].indexOf("Next Steps"));
+  return headingEnd === -1 || headingEnd >= end ? "" : text.slice(headingEnd + 1, end);
 }
 
 function stepsOf(text) {
@@ -321,5 +335,5 @@ function resolveProject(ws, name) {
   return { name, dir: slashed(checked.dir), index: slashed(checked.index), rules: checked.rules === null ? null : slashed(checked.rules) };
 }
 
-module.exports = { readText, stepsOf, resolveProject };
+module.exports = { itemLines, readText, sectionBody, stepsOf, resolveProject };
 if (require.main === module) main();

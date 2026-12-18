@@ -51,11 +51,11 @@ Run a suite that failed again on its own to read why. The suites build their own
 | `references/delegation-contract.md` | `SKILL.md` (Making the plan, 4), both host references (what `init` needs from the host), `scripts/binding.js` | — |
 | `references/step-design.md` | `scripts/step_design.js`, both host references (the step-design child) | — |
 | `references/continuing.md` | `SKILL.md` (The end; The user's messages during a run), `scripts/plan_ops.js` (`continues`), `scripts/exec_state.js` (the re-plan) | — |
-| `references/taskflow-pj.md` | `scripts/taskflow_pj.js`, `scripts/task_sources.js` | — |
+| `references/taskflow-pj.md` | `scripts/taskflow_pj.js`, `scripts/task_sources.js`, `scripts/writeback_ops.js` | — |
 | `references/execution-profiles.md` | both host references | — |
-| `scripts/delegation_plan.js`, `scripts/gate_util.js` | `SKILL.md` (the operations and their exit codes), every reference that reads an exit | — |
-| `scripts/plan_ops.js`, `binding.js`, `task_sources.js`, `turn_call.js` | `SKILL.md` (Making the plan), `references/delegation-contract.md`, both host references (what `init` needs from the host); the `Common to every step:` label, defined in `task_sources.js` and in `assemble_turn.js` | — |
-| `scripts/exec_ops.js`, `exec_state.js`, `run_state.js`, `run_cost.js`, `work_tree.js`, `audit_ops.js` | `SKILL.md` (Running the plan), `harness-cc.md` (Delegation, Waiting and results, The denial check, Stop and restart), `harness-pi.md` (Delegation), `references/continuing.md` | — |
+| `scripts/delegation_plan.js`, `scripts/gate_util.js` | `SKILL.md` (the operations and their exit codes), `references/taskflow-pj.md` (`next-steps`, `settle`), every reference that reads an exit | — |
+| `scripts/plan_ops.js`, `binding.js`, `task_sources.js`, `turn_call.js` | `SKILL.md` (Making the plan), `references/delegation-contract.md`, both host references (what `init` needs from the host); the `Common to every step:` label, defined in `task_sources.js` and in `assemble_turn.js`; `scripts/writeback_ops.js` (`originsOfItem`, `rootOf`, `taskFileOf`, `extractTaskflow`) | — |
+| `scripts/exec_ops.js`, `exec_state.js`, `run_state.js`, `run_cost.js`, `work_tree.js`, `audit_ops.js` | `SKILL.md` (Running the plan), `harness-cc.md` (Delegation, Waiting and results, The denial check, Stop and restart), `harness-pi.md` (Delegation), `references/continuing.md`, `scripts/writeback_ops.js` (`decide`'s `completeKeys` with its skipped turns, `views` and `gates`; the re-plan's `remaining.done`) | — |
 | `scripts/assemble_turn.js`, `scripts/prompt_fragments.json` | `modes/`, `SKILL.md` | — |
 | `scripts/step_design.js`, the `stepDesign*` fragments, `subagents/orchestrator-step-design.md` | `references/step-design.md`, both host references (the step-design child) | after a change to the definition or a host upgrade, the step-design probe on both hosts (`LIMITS.md`) |
 | `scripts/child_record.js`, `scripts/cc_transcripts.js` | both host references | — |
@@ -65,7 +65,8 @@ Run a suite that failed again on its own to read why. The suites build their own
 | `scripts/watchdog.sh` | `references/harness-cc.md` | — |
 | `scripts/deny_scan.sh` | `references/harness-cc.md` | the canary its comments describe, when they say |
 | `scripts/stop_observe.js`, `scripts/judge_gate.js` | `references/harness-cc.md` (Stop and restart); xml-wf's restart gate (Boundaries) | — |
-| `scripts/taskflow_pj.js` | `references/taskflow-pj.md`; the taskflow registry row (Boundaries) | — |
+| `scripts/taskflow_pj.js` | `references/taskflow-pj.md`, `scripts/writeback_ops.js` (`itemLines`, `sectionBody`, `stepsOf`); the taskflow registry row (Boundaries) | — |
+| `scripts/writeback_ops.js` | `references/taskflow-pj.md` (After a run of the task ends), `references/continuing.md`, `scripts/plan_ops.js` (`scanRuns`) | — |
 | `subagents/orchestrator-turn.md` | `references/harness-cc.md` | a host test: it must be listed with `Agent` withheld |
 | `workflows/*.md` | [`WORKFLOW_SPEC_AUTHORING.md`](WORKFLOW_SPEC_AUTHORING.md) | — |
 | A mode added or removed | `SKILL.md` (the mode catalog), `modes/`, `scripts/plan_ops.js` (`MODES`), `scripts/task_sources.js` (`INTERACTIVE_MODES`), `scripts/assemble_turn.js` (its mode set) | — |
