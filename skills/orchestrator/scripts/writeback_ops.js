@@ -5,8 +5,8 @@ const path = require("path");
 
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { canonical, claim, holds, readRecords, replay } = require("./run_state");
-const { decide, gateId, loadRun } = require("./exec_state");
-const { extractTaskflow } = require("./task_sources");
+const { answersOf, decide, gateId, loadRun } = require("./exec_state");
+const { extractTaskflow, itemSha256 } = require("./task_sources");
 const { itemLines, readText, sectionBody, stepsOf } = require("./taskflow_pj");
 const { originsOfItem, rootOf, taskFileOf } = require("./plan_ops");
 
@@ -35,8 +35,13 @@ function endedRun(runDir) {
   const decided = decide(st);
   if (decided.action === "replan") throw new Refusal(REPLANNED);
   if (decided.action !== "done" && decided.action !== "stop") throw new Refusal(`the run is still going (state waiting, next ${decided.action}): ${after}`);
-  const open = decided.gates.find((entry) => entry.state !== "released");
+  const open = decided.gates.find((entry) => entry.state !== "released" && entry.state !== "rejected");
   if (open !== undefined) throw new Refusal(`gate ${gateId(open.gate)} of the run still waits for a person's answer, so nothing is written back`);
+  const unplanned = answersOf(st).filter((entry) => entry.changes_plan);
+  if (unplanned.length > 0) {
+    const named = unplanned.map((entry) => `${entry.token} (evidence: ${entry.kind === "decision" ? entry.evidence : slashed(st.ledgerFile)})`).join(", ");
+    throw new Refusal(`the run holds an answer that changes its remaining steps, and no re-plan took it up: ${named}; a person must carry it into the task's Next Steps, so nothing is written back`);
+  }
   if (!isFile(task)) throw new Refusal(`the task file is no longer at ${slashed(task)}: it moved, to another status folder perhaps, so nothing is written back`);
   return { st, decided, task };
 }
@@ -86,7 +91,16 @@ function settledItems(runs, count) {
   return { kept, removed: numbers.filter(done), attempted: kept.some((item) => tried.has(item)) };
 }
 
-const directOf = (runs) => runs.find(({ st: run }) => run.plan.source.kind === "taskflow-next-steps");
+// The hashes of the task's items that the chain's plans were made from, in
+// order, or null when no plan of the chain records them.
+function plannedItemHashes(runs) {
+  for (const { st: run } of runs) {
+    const { source } = run.plan;
+    if (source.kind === "taskflow-next-steps") return run.plan.items.map((step) => itemSha256(step.text));
+    if (isObject(source.from) && Array.isArray(source.from.item_sha256)) return source.from.item_sha256;
+  }
+  return null;
+}
 
 function renderBody(body, kept) {
   const { preamble, items } = itemLines(body);
@@ -118,7 +132,7 @@ function opNextSteps(args) {
   const { st, task, runs } = runOf(args);
   checkPlannedFrom(runs, task, extractTaskflow(task));
   const { kept, removed, attempted } = settledItems(runs, plannedCount(st));
-  const settles = !attempted && directOf(runs) !== undefined;
+  const settles = !attempted && plannedItemHashes(runs) !== null;
   const body = renderBody(sectionBody(readText(task)), kept);
   process.stdout.write(`OK next-steps task=${slashed(task)} kept=${kept.length} removed=${removed.length} settles=${settles ? "yes" : "no"}\n${body}`);
   return 0;
@@ -128,11 +142,11 @@ function opSettle(args) {
   const { st, task, runs } = runOf(args);
   const { kept, removed, attempted } = settledItems(runs, plannedCount(st));
   if (attempted) throw new Refusal("work of an item the task's Next Steps keep was attempted in this run's chain, so the run stays listed under Same todolist: settle applies only where next-steps prints settles=yes");
-  const direct = directOf(runs);
-  if (direct === undefined) throw new Refusal("no plan of this run's chain holds the text of the task's items, since its steps were designed from them: the written-back Next Steps cannot be checked, so the run stays listed under Same todolist");
-  const expected = kept.map((item) => direct.st.plan.items[item - 1].text);
+  const planned = plannedItemHashes(runs);
+  if (planned === null) throw new Refusal("no plan of this run's chain holds the text of the task's items, since its steps were designed from them: the written-back Next Steps cannot be checked, so the run stays listed under Same todolist");
+  const expected = kept.map((item) => planned[item - 1]);
   const found = stepsOf(readText(task));
-  const actual = found.reason === "empty-next-steps" ? [] : found.reason === undefined ? found.items : null;
+  const actual = found.reason === "empty-next-steps" ? [] : found.reason === undefined ? found.items.map(itemSha256) : null;
   if (actual === null || canonical(actual) !== canonical(expected)) {
     throw new Refusal(`the Next Steps of ${slashed(task)} are not the ones next-steps printed: replace the section's body with the printed body exactly, then settle again`);
   }

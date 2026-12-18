@@ -178,7 +178,7 @@ For a bigger task, you can hand the whole `## Next Steps` list to the **`orchest
 
 **Rules that must not be dropped:**
 
-- **Only the main agent touches the task file.** Orchestrated turns (subagents) never write to it. The `@log` timestamp and session id are copied verbatim from the `iso_ts=` / `sid=` values in the injected Progress Session context — never computed by hand.
+- **Only the main agent touches the task file.** Orchestrated turns (subagents) never write to it. Its `@log` lines come from taskflow's capture, as for any work on the task.
 - **If the skill is not available, do not imitate it.** Fall back to manual step progression. An improvised "orchestration" has none of the skill's guarantees — no sufficiency gate, no turn isolation, no reply contract, no recovery loop — while still performing the real source edits.
 - **Drive it with a mid-tier or better model.** A weak model does not simply fail — it invents a plausible-looking plan with mode names that do not exist and proceeds, which is the imitation the rule above forbids. Measured: two samples on a small model produced zero correct runs, while two samples on the next tier up produced two.
 
@@ -187,7 +187,7 @@ For a bigger task, you can hand the whole `## Next Steps` list to the **`orchest
 **Before you start:**
 
 1. Confirm `orchestrator` is available. If it is not, stop here and work the steps manually.
-2. Check for an existing run directory (`<ws>/tmp/runs/<YYYY-MM-DD>_<task-slug>/`, where `<ws>` is the directory the session was started in). If one exists, reconcile it against `## Next Steps` **before** starting a new run: drop the steps its index shows as finished, and if a decision request is still unanswered, copy its file path and its question to the top of the list. A stale list would re-run source edits that already happened.
+2. Check for a run of this task left unfinished in an earlier session (`<ws>/tmp/runs/<YYYY-MM-DD>_<task-slug>/`, where `<ws>` is the directory the session was started in): one that still waits for your answer, or that re-planned and was never continued. Resolve it in that run — answer it, or continue it — rather than editing `## Next Steps` by hand. A run that ended or stopped needs no reconcile: the skill already wrote its finished work back into the task, or said in its end report why it could not.
 3. Start the task (`/progress start <id>`) if it is not started yet.
 4. Commit or stash work in progress. Orchestrated steps edit real files in the shared tree, and the skill provides no rollback.
 5. Ask for the run. Point at the task file and name the skill — for example:
@@ -228,7 +228,7 @@ Each line is actionable on its own, the intent is carried by the verb, the conte
 
 **Worth it when** the task has four or more steps, or spans two or more kinds of work. Below that, doing it manually is cheaper.
 
-**When the run stops** — whether it finished, hit a blocker, or is waiting on your decision — the main agent appends one `@log` line and rewrites `## Next Steps` with what is left. That rewritten list is the input for the next session; the skill has no resume mechanism of its own and does not need one. Moving the task to Done still requires your explicit approval.
+**While a run of the task is going** — presented, waiting on a decision or a gate, or re-planned until the run that continues it ends — the task's `## Next Steps` are left unchanged. **Once the run ended or stopped**, the skill computes what is left (`next-steps`), the main agent writes exactly that into the section, and then, where the skill says it can, records that it did (`settle`). The `@log` lines come from taskflow's capture, as for any work on the task. When the skill refuses the write-back — a re-plan still pending, a gate still unanswered, an answer that changes the remaining steps, Next Steps edited since planning, or steps it cannot trace to the task's items — it writes nothing back and says why in its end report; the section is then updated as for any other work on the task. An answer that changes the remaining steps is yours to carry into the list. The written-back list is the input for the next session; the skill has no resume mechanism of its own and does not need one. Moving the task to Done still requires your explicit approval.
 
 **Limits:**
 

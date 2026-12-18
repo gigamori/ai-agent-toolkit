@@ -316,13 +316,22 @@ test('a steps.md with its from document is accepted and records the document it 
   assert.deepEqual(Object.keys(t.source.from), ['file', 'heading_line', 'sha256', 'items', 'marks']);
 });
 
+const fiveTask = lf('# Task', '', '## Next Steps', '', '- one', '- two', '- three', '- four', '- five', '', '<!-- @log:begin -->', '<!-- @log:end -->');
+const writtenFrom = lf('# Steps', '', '1. one and two (from: 1, 2)', '2. three to five (from: 3, 4, 5) (split: context)', '   split-reason: reads only the last three files');
+
+function stageTaskSteps(steps, options = {}) {
+  const staged = stageSteps(fiveTask, steps, { from: { file: path.join(workdir(), 'unused.md'), heading_line: 3, taskflow: true }, ...options });
+  staged.payload.source.from.file = staged.docFile;
+  return staged;
+}
+
 test('from.taskflow marks the original as a task file and is recorded only when given', () => {
-  const task = lf('# Task', '', '## Next Steps', '', '- one', '- two', '- three', '- four', '- five', '', '<!-- @log:begin -->', '<!-- @log:end -->');
-  const marked = stageSteps(task, written, { from: { file: path.join(workdir(), 'unused.md'), heading_line: 3, taskflow: true } });
-  marked.payload.source.from.file = marked.docFile;
+  const marked = stageTaskSteps(writtenFrom);
   const t = ok(execute(marked.dir, marked.payload));
   assert.equal(t.source.from.taskflow, true);
-  assert.deepEqual(Object.keys(t.source.from), ['file', 'heading_line', 'sha256', 'items', 'marks', 'taskflow']);
+  assert.deepEqual(Object.keys(t.source.from), ['file', 'heading_line', 'sha256', 'items', 'marks', 'taskflow', 'item_sha256']);
+  assert.deepEqual(t.source.from.item_sha256, ['one', 'two', 'three', 'four', 'five'].map(sha));
+  assert.deepEqual(t.items.map((row) => row.origins), [[1, 2], [3, 4, 5]]);
   const plain = ok(driveSteps(original, written));
   assert.equal('taskflow' in plain.source.from, false);
   const off = stageSteps(original, written);
@@ -331,6 +340,37 @@ test('from.taskflow marks the original as a task file and is recorded only when 
   const bad = stageSteps(original, written);
   bad.payload.source.from.taskflow = 'yes';
   reject(execute(bad.dir, bad.payload), /source\.from taskflow must be true or false/);
+});
+
+test('a steps.md written from a task\'s Next Steps is rejected while a step names no item of the task', () => {
+  const none = stageTaskSteps(written);
+  reject(execute(none.dir, none.payload), /steps\.md step 1 names no item of the task's Next Steps: end its first line with \(from: /);
+  const second = stageTaskSteps(lf('# Steps', '', '1. one and two (from: 1, 2)', '2. three to five (split: context)', '   split-reason: reads only the last three files'));
+  reject(execute(second.dir, second.payload), /steps\.md step 2 names no item of the task's Next Steps/);
+  const plain = ok(driveSteps(original, written));
+  assert.deepEqual(plain.items.map((row) => row.origins), [undefined, undefined], 'steps written from an ordinary document need no origin');
+  assert.equal('item_sha256' in plain.source.from, false);
+});
+
+test('a continuing plan written from a task\'s Next Steps may carry a step with no origin', () => {
+  const basisOnly = lf('# Steps', '', '1. one and two (from: 1, 2)', '2. three to five (basis: decision:01#1) (split: context)', '   split-reason: reads only the last three files');
+  reject(execute(stageTaskSteps(basisOnly).dir, stageTaskSteps(basisOnly).payload), /steps\.md step 2 names no item of the task's Next Steps/);
+  const continuing = stageTaskSteps(basisOnly);
+  continuing.payload.continuing = true;
+  const t = ok(execute(continuing.dir, continuing.payload));
+  assert.deepEqual(t.items.map((row) => row.origins), [[1, 2], undefined]);
+  assert.deepEqual(t.items.map((row) => row.bases), [undefined, ['decision:01#1']]);
+  const typed = stageTaskSteps(basisOnly);
+  typed.payload.continuing = 'yes';
+  reject(execute(typed.dir, typed.payload), /continuing must be true or false/);
+});
+
+test('a user-edited steps.md written from a task\'s Next Steps is taken without origins', () => {
+  const edited = stageTaskSteps(written);
+  edited.payload.userEdited = true;
+  const t = ok(execute(edited.dir, edited.payload));
+  assert.deepEqual(t.items.map((row) => row.origins), [undefined, undefined]);
+  assert.deepEqual(t.source.from.item_sha256, ['one', 'two', 'three', 'four', 'five'].map(sha));
 });
 
 const markedOriginal = lf('# Plan', '', '1. (model: opus) one', '2. (pj: proj) two (thinking: high)', '3. auto-plan three', '4. (workflow-step: build) four', '5. five (agent: reviewer)');

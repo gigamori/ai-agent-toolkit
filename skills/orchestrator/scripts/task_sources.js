@@ -162,6 +162,8 @@ function extractTaskflow(file) {
   return { items: steps.items, sha256: steps.sha256 };
 }
 
+const itemSha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
+
 function checkFrom(from) {
   if (!isObject(from)) invalid("source.from must be an object");
   if (typeof from.file !== "string" || !path.isAbsolute(from.file)) invalid("source.from file must be an absolute path");
@@ -411,6 +413,7 @@ function readBases(list) {
 function initialTable(inputFile) {
   const input = JSON.parse(fs.readFileSync(inputFile, "utf8").replace(/^\uFEFF/, ""));
   if (input.userEdited !== undefined && typeof input.userEdited !== "boolean") invalid("userEdited must be true or false");
+  if (input.continuing !== undefined && typeof input.continuing !== "boolean") invalid("continuing must be true or false");
   const source = checkSource(input.source, inputFile);
   const rows = checkRows(input.items);
   const document = source.kind === "document";
@@ -492,6 +495,9 @@ function initialTable(inputFile) {
       const first = text.split("\n", 1)[0];
       const given = FROM_MARK_RE.exec(first);
       if (given !== null) origins[index] = readOrigins(given[1], original.items.length, label);
+      if (origins[index] === null && source.from.taskflow === true && input.userEdited !== true && input.continuing !== true) {
+        invalid(`${label} names no item of the task's Next Steps: end its first line with (from: <numbers of the task items it comes from>)`);
+      }
       const based = BASIS_MARK_RE.exec(first);
       if (based !== null) bases[index] = readBases(based[1]);
       const rowsOfText = texts[index].split("\n");
@@ -541,7 +547,7 @@ function initialTable(inputFile) {
     table.source.from = {
       file: source.from.file, heading_line: source.from.heading_line, sha256: original.sha256, items: original.items.length,
       marks: original.items.flatMap((text, index) => marksOfLine(text.split("\n", 1)[0]).map((mark) => ({ item: index + 1, mark }))),
-      ...(source.from.taskflow === true ? { taskflow: true } : {}),
+      ...(source.from.taskflow === true ? { taskflow: true, item_sha256: original.items.map(itemSha256) } : {}),
     };
   }
   return table;
@@ -556,7 +562,7 @@ function currentSha256(source) {
   }
 }
 
-module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, initialTable, publish, publishProblem };
+module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, itemSha256, initialTable, publish, publishProblem };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   try {

@@ -495,6 +495,7 @@ function opInit(args) {
   for (const name of ["plan", "approvalRef", "source", "items", "userEdited", "workflowSpec"]) {
     if (input[name] !== undefined) sources[name] = input[name];
   }
+  if (input.continues !== undefined) sources.continuing = true;
   const sourcesFile = path.join(run, `${input.plan}-sources-input.json`);
   if (typeof input.plan !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(input.plan)) throw new UsageError("plan must be a plain name");
   fs.writeFileSync(sourcesFile, JSON.stringify(sources));

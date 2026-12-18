@@ -114,7 +114,7 @@ test('a Pi launch inherits the conversation, nests nothing, and holds the fixed 
   assert.ok(call.task.includes(`- the document: ${slash(three)} (the section under the heading on line 1)`));
   const order = ['Task: decide', 'Inputs, read by path:', 'Draw a boundary', 'Write the steps', 'A step whose work you can write now', 'End your reply'].map((text) => call.task.indexOf(text));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
-  for (const key of ['stepDesignContinue', 'stepDesignDraft', 'stepDesignWorkflow']) assert.ok(!call.task.includes(fixedLead(key)), key);
+  for (const key of ['stepDesignContinue', 'stepDesignDraft', 'stepDesignWorkflow', 'stepDesignNextSteps']) assert.ok(!call.task.includes(fixedLead(key)), key);
   assert.ok(!call.task.includes('Your previous reply was not taken'));
   const record = JSON.parse(fs.readFileSync(path.join(dir, 'step-design-1.json'), 'utf8'));
   assert.deepEqual(record.call, call);
@@ -155,6 +155,17 @@ test('the situation and the extra inputs change only their own paragraphs', () =
 });
 const remainingFile = write(path.join(docs, 'remaining.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 02 (item 2): incomplete\n');
 const otherRemaining = write(path.join(docs, 'remaining-2.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 03 (item 3): not-started\n');
+test('a launch on a task\'s Next Steps asks every step for its origin, except in a continuing plan whose own paragraph asks for it', () => {
+  for (const situation of ['--plan', '--revision']) {
+    const paragraphs = launched(runDir(), [...piArgs, '--next-steps', task, situation]).task.split('\n\n');
+    const at = paragraphs.indexOf(fragments.stepDesignNextSteps);
+    assert.ok(at > paragraphs.indexOf(fragments.stepDesignSteps), situation);
+    assert.ok(at < paragraphs.indexOf(fragments.stepDesignWhen), situation);
+  }
+  const continuing = launched(runDir(), [...piArgs, '--next-steps', task, '--continue', remainingFile]).task;
+  assert.equal(continuing.includes(fixedLead('stepDesignNextSteps')), false);
+  assert.ok(continuing.includes(fixedLead('stepDesignContinue')));
+});
 test('a continuing launch adds the remaining-work input and its paragraph, and records the situation continue', () => {
   const dir = runDir();
   const call = launched(dir, [...piArgs, ...doc(three, 1), '--continue', remainingFile]).task;

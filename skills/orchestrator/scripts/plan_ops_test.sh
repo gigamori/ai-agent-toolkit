@@ -811,6 +811,33 @@ function stageAdded(prior, { mark = '', mode = 'review-dev', first = '' } = {}) 
 const continuesOf = (staged) => state.readRecords(ledgerOf(staged))[0].record.plan.continues;
 const planOfRun = (staged) => state.readRecords(ledgerOf(staged))[0].record.plan;
 
+const BASIS_ONLY_STEPS = lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), '4. write the notes (basis: decision:01#1) (split: context)', '   split-reason: reads other files');
+
+test('a continuing plan of a task may carry a step that names only the answer asking for it, and a first plan may not', () => {
+  const task = taskFileOf();
+  const prior = stageTask(task, { mode: 'steps' });
+  assert.equal(approve(prior, hashOf(init(prior))).status, 0);
+  askToReplan(prior);
+  const next = stageContinue(prior, {
+    steps: BASIS_ONLY_STEPS,
+    items: [...THREE_ITEMS, { mode: 'review-dev', turns: ['04'] }],
+    turns: [...THREE_TURNS, { key: '04', mode: 'review-dev', inputs: ['02'] }],
+  });
+  next.input.source.from = { file: slashed(task), heading_line: NEXT_STEPS_LINE, taskflow: true };
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(planOfRun(next).items.map((row) => row.bases), [null, null, null, ['decision:01#1']]);
+  assert.equal(planOfRun(next).items[3].origins, null);
+  const firstTask = taskFileOf();
+  const first = stageTask(firstTask, { mode: 'steps' });
+  fs.writeFileSync(first.input.source.file, BASIS_ONLY_STEPS);
+  first.input.items.push({ mode: 'review-dev', turns: ['04'] });
+  first.input.turns.push({ key: '04', mode: 'review-dev', inputs: ['02'] });
+  const refusedFirst = init(first);
+  assert.equal(refusedFirst.status, 64, refusedFirst.out + refusedFirst.err);
+  assert.match(refusedFirst.err, /step 4 names no item of the task's Next Steps/);
+});
+
 test('a step that adds work names the answer that asks for it, and the plan records that answer and starts unapproved', () => {
   const prior = started({ auto: 2 }, 'auto-invocation');
   askToReplan(prior);
@@ -1272,13 +1299,23 @@ test('next-steps is refused once the Next Steps were edited after planning, and 
   refused(writeBack(run), /task file is no longer at/, 'moved task file');
 });
 
-test('next-steps is refused when a step names no item of the task, since its work cannot be attributed', () => {
+const NO_ORIGIN = lf('# Steps', '1. survey the layout', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3));
+
+test('a designed step of a task names the items it comes from, and a step the user edited without one leaves the run unattributable', () => {
   const task = taskFileOf();
-  const run = startedTask(task, { mode: 'steps' }, (input) => {
-    fs.writeFileSync(input.source.file, lf('# Steps', '1. survey the layout', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3)));
+  const designed = stageTask(task, { mode: 'steps' });
+  fs.writeFileSync(designed.input.source.file, NO_ORIGIN);
+  const rejected = init(designed);
+  assert.equal(rejected.status, 64, rejected.err);
+  assert.match(rejected.err, /steps\.md step 1 names no item of the task's Next Steps/);
+  assert.equal(fs.existsSync(ledgerOf(designed)), false);
+  const run = startedTask(task, { mode: 'steps', at: sameDir(designed, 'edited') }, (input) => {
+    fs.writeFileSync(input.source.file, NO_ORIGIN);
+    input.userEdited = true;
   });
   stopNext(run);
   refused(writeBack(run), /step 1 of .* names no item of the task's Next Steps/, 'a step with no origin');
+  refused(settle(run), /step 1 of .* names no item of the task's Next Steps/, 'settle of a step with no origin');
 });
 
 test('with every item finished the section keeps only the lines before its list, and a second settle is a duplicate', () => {
@@ -1351,12 +1388,41 @@ test('next-steps is refused when an earlier run of the chain was planned from ot
   refused(writeBack(second), new RegExp(`changed since ${escaped(slashed(first.dir))} was planned from them`), 'an earlier run planned from other Next Steps');
 });
 
-test('next-steps does not offer settle when every run of the chain took its steps from steps.md, which holds no copy of the task items, and settle is refused', () => {
+test('a run whose steps were designed from the task settles against the task items its plan recorded', () => {
   const task = taskFileOf();
   const run = startedTask(task, { mode: 'steps' });
+  acceptNext(run);
+  refuseNext(run);
+  const printed = written(task, run, 'kept=2 removed=1 settles=yes', lf('', '1. implement the fix', '2. review the change', ''));
+  refused(settle(run), /are not the ones next-steps printed/, 'settle of a designed run with the section unchanged');
+  fs.writeFileSync(task, taskText('implement the fix', 'review the work'));
+  refused(settle(run), /are not the ones next-steps printed/, 'settle with a kept item reworded');
+  fs.writeFileSync(task, taskText(...THREE_STEPS));
+  applyBody(task, printed);
+  const result = settle(run);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(settleClaims(run).map((row) => row.data), [{ run: slashed(run.dir), task: slashed(task), kept: [2, 3], removed: [1] }]);
+});
+
+function withoutItemHashes(staged) {
+  const file = ledgerOf(staged);
+  const [first, ...rest] = fs.readFileSync(file, 'utf8').split('\n');
+  const row = JSON.parse(first);
+  assert.equal(Array.isArray(row.plan.source.from.item_sha256), true, 'init records the hashes of the task items');
+  delete row.plan.source.from.item_sha256;
+  row.hash = state.planHash(row.plan);
+  fs.writeFileSync(file, [JSON.stringify(row), ...rest].join('\n'));
+  return row.hash;
+}
+
+test('a chain whose plans hold neither the task items nor their hashes gives settles=no, and settle is refused', () => {
+  const task = taskFileOf();
+  const run = stageTask(task, { mode: 'steps' });
+  assert.equal(init(run).status, 0);
+  assert.equal(approveAs(run, withoutItemHashes(run), 'r0', 'user-plan').status, 0);
   acceptAll(run);
   applyBody(task, written(task, run, 'kept=0 removed=3 settles=no', lf('')));
-  refused(settle(run), /no plan of this run's chain holds the text of the task's items/, 'settle of a designed chain');
+  refused(settle(run), /no plan of this run's chain holds the text of the task's items/, 'settle of a chain with no item hashes');
   assert.equal(settleClaims(run).length, 0);
 });
 
@@ -1426,6 +1492,59 @@ test('next-steps and settle are refused while a gate of the stopped run waits fo
   assert.equal(nextOf(run).action, 'stop');
   refused(writeBack(run), /gate 01 of the run still waits for a person's answer, so nothing is written back/, 'an unanswered gate');
   refused(settle(run), /gate 01 of the run still waits for a person's answer/, 'settle with an unanswered gate');
+});
+
+const UNPLANNED = (token, evidence) => new RegExp(`the run holds an answer that changes its remaining steps, and no re-plan took it up: ${escaped(token)} \\(evidence: ${escaped(evidence)}\\); a person must carry it into the task's Next Steps, so nothing is written back`);
+
+function stoppedAfterAnswer(answer, gates = []) {
+  const task = taskFileOf();
+  const run = startedTask(task, {}, (input) => {
+    input.turns[1].inputs = [];
+    input.groups = [['01', '02'], ['03']];
+    input.gates = gates;
+  });
+  const action = nextOf(run);
+  const byTurn = (key) => action.calls.find((entry) => entry.turn === key);
+  answer(run, byTurn('01'));
+  answerCall(run, byTurn('02'), 'blocked', DONE);
+  assert.equal(nextOf(run).action, 'stop');
+  assert.match(cli(scriptsDir, ['report', '--run', run.dir]).out, /^OK report state=stopped /, 'the answer is in the ledger and the run reads as stopped');
+  return { task, run };
+}
+
+test('next-steps and settle are refused for a stopped run that holds a decision changing its remaining steps', () => {
+  const { task, run } = stoppedAfterAnswer((staged, entry) => {
+    answerCall(staged, entry, 'needs-decision', STOPPED);
+    recorded(staged, { kind: 'decision', attempt: entry.attempt, answer: 'survey c instead', option: 'unlisted', changes_plan: true });
+  });
+  const before = fs.readFileSync(task, 'utf8');
+  const message = UNPLANNED('decision:01#1', slashed(path.join(run.dir, '01-decision-1.md')));
+  refused(writeBack(run), message, 'a decision no re-plan took up');
+  refused(settle(run), message, 'settle with a decision no re-plan took up');
+  assert.equal(fs.readFileSync(task, 'utf8'), before);
+  assert.equal(settleClaims(run).length, 0);
+});
+
+test('next-steps is refused for a stopped run whose gate a person rejected', () => {
+  const { run } = stoppedAfterAnswer((staged, entry) => {
+    answerCall(staged, entry, 'ok', DONE);
+    recorded(staged, { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'meets the item' });
+    recorded(staged, { kind: 'answer', gate: '01', answer: 'reject', evidence: 'survey c instead' });
+  }, [{ target: '01', holds: ['03'] }]);
+  refused(writeBack(run), UNPLANNED('gate:01', slashed(ledgerOf(run))), 'a rejected gate no re-plan took up');
+});
+
+test('next-steps is refused for a run the user interrupted that then stopped', () => {
+  const task = taskFileOf();
+  const run = startedTask(task);
+  const [entry] = nextOf(run).calls;
+  recorded(run, { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` });
+  recorded(run, { kind: 'interrupt', evidence: 'skip the survey' });
+  const file = deliverablePath(run.dir, { key: entry.turn, mode: entry.mode });
+  fs.writeFileSync(file, DONE);
+  recorded(run, { kind: 'response', attempt: entry.attempt, reply: lf('did it', `status: blocked; file: ${slashed(file)}`) });
+  assert.match(cli(scriptsDir, ['report', '--run', run.dir]).out, /^OK report state=stopped /);
+  refused(writeBack(run), UNPLANNED('interrupt', slashed(ledgerOf(run))), 'an interrupt no re-plan took up');
 });
 
 test('a re-planned run that a conflicting reply stopped afterwards is not written back', () => {
