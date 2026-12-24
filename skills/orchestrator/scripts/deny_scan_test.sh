@@ -156,6 +156,28 @@ printf '%s\n' "$DENIAL_HOOK" > "$D/agent-kid2.jsonl"
 run_ds --desc 'turn with a skill child' --project-root "$R"
 expect "a denial inside a child that names the turn as its parent agent counts" "DENIED 1" 1
 
+R="$WORK/t30"
+T_X="$(mk_agent "$R" sessX xxx 'origin session desc')"
+printf '%s\n' "$DENIAL_CLASSIFIER" > "$T_X"
+T_Y="$(mk_agent "$R" sessY yyy 'origin session desc')"
+printf '%s\n' "$OK_RESULT" > "$T_Y"
+export CLAUDE_CODE_SESSION_ID=sessZ
+run_ds --desc 'origin session desc' --project-root "$R"
+expect "without --session only the calling session's turns are scanned" "NO-TRANSCRIPT" 2
+run_ds --desc 'origin session desc' --project-root "$R" --session sessX
+expect "--session scans the turn of the session it ran in" "DENIED 1" 1
+run_ds --desc 'origin session desc' --project-root "$R" --session sessY
+expect "--session does not take another session's turn of the same description" "CLEAN" 0
+run_ds --desc 'origin session desc' --project-root "$R" --session sessX --out "$R/30-deny.txt"
+unset CLAUDE_CODE_SESSION_ID
+DS_OUT="$(sed -n 4p "$R/30-deny.txt" 2>/dev/null)"
+DS_RC=$?
+expect "--out records the session that was scanned" "session: sessX" 0
+
+DS_OUT="$(bounded bash "$SCAN" --desc x --session 2>/dev/null)"
+DS_RC=$?
+expect "a bare --session is a usage error, not a hang" "" 64
+
 echo
 echo "passed $PASS / $N"
 [ "$FAIL" -eq 0 ]

@@ -153,6 +153,12 @@ test('the situation and the extra inputs change only their own paragraphs', () =
   const tasked = launched(runDir(), [...piArgs, '--next-steps', task, '--plan']).task;
   assert.ok(tasked.includes(`- the document: ${slash(task)} (the Next Steps section of the task file)`));
 });
+test('the step-design prompt offers the six reasons for a boundary and no other, and context is not among them', () => {
+  const task = launched(runDir(), [...piArgs, ...doc(three, 1), '--plan']).task;
+  const offered = [...task.matchAll(/^- `([a-z]+)`: /gm)].map((match) => match[1]);
+  assert.deepEqual(offered, ['boundary', 'review', 'parallel', 'capacity', 'deliverable', 'user']);
+  assert.equal(task.includes('`context`'), false);
+});
 const remainingFile = write(path.join(docs, 'remaining.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 02 (item 2): incomplete\n');
 const otherRemaining = write(path.join(docs, 'remaining-2.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 03 (item 3): not-started\n');
 test('a launch on a task\'s Next Steps asks every step for its origin, except in a continuing plan whose own paragraph asks for it', () => {

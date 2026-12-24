@@ -48,7 +48,7 @@ const plainTable = table('r0-task-sources.json', {plan:'r0', source:tableSource,
 const commonTable = table('r1-task-sources.json', {plan:'r1', source:tableSource, items:rows, common});
 const stepsTable = table('r2-task-sources.json', {plan:'r2', source:stepsSource, items:rows, common});
 const bareStepsTable = table('r3-task-sources.json', {plan:'r3', source:stepsSource, items:rows});
-const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', approval:'user-plan', sources:plainTable, role:null, task:'検査資料を読み、結果を報告する。', part:null,
+const base = {harness:'pi', kind:'planned', mode:'execute', taskSource:'user', approval:'user-plan', startBasis:'the user launched this run with `--auto`', sources:plainTable, role:null, task:'検査資料を読み、結果を報告する。', part:null,
   inputs:[path.join(other, 'rules.md')], project, deliverable:path.join(ws,'01-execute.md'),
   agent:'general-purpose', expectedResolution:binding, timeout:1800};
 function build(script, input) {
@@ -152,8 +152,8 @@ test('planned split, amendment, recovery, decision and rerun preserve their cont
   }
 });
 const fragmentText = JSON.parse(fs.readFileSync(path.join(scripts, 'prompt_fragments.json'), 'utf8'));
-const autoSteps = fragmentText.autoStepsTask.replaceAll('<document path>', () => documentPath);
-const approvalParagraphs = (prompt) => prompt.split('\n\n').filter((paragraph) => paragraph.startsWith('Approval in this run:'));
+const autoSteps = fragmentText.autoStepsTask.replaceAll('<document path>', () => documentPath).replaceAll('<start basis>', () => base.startBasis);
+const approvalParagraphs = (prompt) => prompt.split('\n\n').filter((paragraph) => paragraph.startsWith('Approval in this run:') || paragraph.startsWith('Start basis:'));
 test('steps a model wrote for a run started with --auto get the auto-steps approval naming their document', () => {
   for (const mode of ['execute', 'auto-plan', 'survey']) {
     assert.deepEqual(approvalParagraphs(args({mode, sources:stepsTable, approval:'auto-invocation'}).task), [autoSteps]);
@@ -162,8 +162,22 @@ test('steps a model wrote for a run started with --auto get the auto-steps appro
   assert.ok(autoSteps.includes(documentPath), 'the document path is not substituted verbatim');
 });
 test('an asking mode needs a known approval kind', () => {
-  checkRejected(generate({approval:undefined}), /approval: expected user-plan or auto-invocation/);
-  checkRejected(generate({approval:'derived'}), /approval: expected user-plan or auto-invocation/);
+  checkRejected(generate({approval:undefined}), /approval: expected user-plan, auto-invocation or continue-request/);
+  checkRejected(generate({approval:'derived'}), /approval: expected user-plan, auto-invocation or continue-request/);
+});
+test('a request to continue starts model-written steps on the auto-steps approval with the start basis it was given', () => {
+  const basis = 'the user\'s request to continue the earlier run: "carry on"';
+  const prompt = args({sources:stepsTable, approval:'continue-request', startBasis:basis}).task;
+  assert.deepEqual(approvalParagraphs(prompt), [fragmentText.autoStepsTask.replaceAll('<document path>', () => documentPath).replaceAll('<start basis>', () => basis)]);
+  assert.ok(prompt.includes(`Start basis: ${basis}. `));
+  assert.deepEqual(approvalParagraphs(args({sources:plainTable, approval:'continue-request', startBasis:basis}).task), [fragmentText.approvedTask]);
+});
+test('model-written steps started without a user plan need the basis they started on', () => {
+  for (const approval of ['auto-invocation', 'continue-request']) {
+    checkRejected(generate({sources:stepsTable, approval, startBasis:undefined}), /startBasis: expected non-empty string/);
+    checkRejected(generate({sources:stepsTable, approval, startBasis:'  '}), /startBasis: expected non-empty string/);
+  }
+  assert.ok(args({sources:plainTable, approval:'auto-invocation', startBasis:undefined}).task.includes(fragmentText.approvedTask));
 });
 const commonParagraph = `Common to every step:\n${common}`;
 test('the block common to every step reaches every turn kind after its Task and Part lines and before its approval and inputs', () => {
@@ -178,7 +192,7 @@ test('the block common to every step reaches every turn kind after its Task and 
       assert.notEqual(at, -1, `no common block for ${JSON.stringify(overrides)}`);
       assert.equal(paragraphs.filter((paragraph) => paragraph.startsWith('Common to every step:')).length, 1);
       assert.equal(paragraphs[at - 1], 'Part: Own this split.');
-      assert.ok(['Approval in this run:', 'Your Task line is the work of an earlier turn', 'Context to read:'].some((head) => paragraphs[at + 1].startsWith(head)));
+      assert.ok(['Approval in this run:', 'Start basis:', 'Your Task line is the work of an earlier turn', 'Context to read:'].some((head) => paragraphs[at + 1].startsWith(head)));
     }
   }
 });
@@ -257,6 +271,14 @@ test('a turn a human gate held says a person approved the gate\'s work, by path 
   checkRejected(generate({approvals:['01-plan.md']}), /approvals\[0\]: expected absolute path/);
   checkRejected(generate({approvals:target}), /approvals: expected an array/);
 });
+test('a turn whose gate the user released ahead of its target is told that, which is not an approval of the work', () => {
+  const target = path.join(ws, '01-plan $&.md');
+  const held = paragraphsOf(args({approvals:[{early:true}, target]}).task);
+  assert.equal(held.indexOf(fragmentText.gateReleasedEarly), contextAt(held) - 2);
+  assert.ok(!fragmentText.gateReleasedEarly.includes('A person approved'));
+  assert.ok(held.indexOf(fragmentText.approvedTask) < held.indexOf(fragmentText.gateReleasedEarly));
+  checkRejected(generate({approvals:[{early:false}]}), /approvals\[0\]: expected absolute path/);
+});
 test('every turn reads the plan\'s document last: the source file, or the document its steps.md was written from', () => {
   const slashed = (p) => p.split(path.sep).join('/');
   assert.ok(args({}).task.includes(`\n\nContext to read: ${base.inputs[0]}, ${slashed(tableSource.file)}\n\n`), 'planned turn');
@@ -265,4 +287,129 @@ test('every turn reads the plan\'s document last: the source file, or the docume
   const debug = args({kind:'recovery-debug', mode:'debug', taskSource:undefined}).task;
   assert.ok(debug.includes(`\n\nContext to read: ${base.inputs[0]}, ${slashed(tableSource.file)}\n\n`), 'the earlier turn\'s file stays first');
 });
+
+const clauseOf = (prompt) => prompt.slice(prompt.indexOf('Use `needs-decision` only'));
+test('the Decision request clause fixes its heading and four labels as literal line starts, with no numbering or subheadings', () => {
+  const cases = [{}, {mode:'review-doc', taskSource:undefined}, {mode:'debug', kind:'recovery-debug', taskSource:undefined}, {kind:'recovery-reexecute'}, {kind:'decision-rerun', mode:'review-dev', taskSource:undefined}];
+  for (const overrides of cases) {
+    const prompt = args(overrides).task;
+    assert.ok(prompt.includes('Use `needs-decision` only'), `${JSON.stringify(overrides)}: no clause`);
+    assert.match(prompt, /^## Decision request$/m, `${JSON.stringify(overrides)}: the heading is not a line of its own`);
+    for (const label of ['Question', 'Options', 'Impact on remaining steps', 'Work state']) {
+      assert.match(prompt, new RegExp(`^${label}: `, 'm'), `${JSON.stringify(overrides)}: ${label} is not a line start`);
+    }
+    assert.match(clauseOf(prompt), /numbering/i);
+    assert.match(clauseOf(prompt), /subheading/i);
+  }
+});
+test('a decision turn is not offered the Decision request clause', () => {
+  const prompt = args(decisionInput).task;
+  assert.ok(!prompt.includes('Use `needs-decision` only'));
+  assert.doesNotMatch(prompt, /^## Decision request$/m);
+});
+test('every reply contract tells a needs-human or blocked reply to end its gist with a Work state line after Reason and Human request', () => {
+  const cases = [{}, {mode:'review-doc', taskSource:undefined}, {kind:'recovery-debug', mode:'debug', taskSource:undefined}, {kind:'recovery-reexecute'}, decisionInput, {kind:'decision-rerun', mode:'review-dev', taskSource:undefined}];
+  const line = 'Work state: <complete|stopped>';
+  for (const overrides of cases) {
+    const prompt = args(overrides).task;
+    const placement = prompt.indexOf('Human request: <');
+    assert.notEqual(placement, -1, `${JSON.stringify(overrides)}: no Human request line`);
+    assert.ok(prompt.indexOf(line, placement) > placement, `${JSON.stringify(overrides)}: no Work state line after the Human request line`);
+  }
+});
+
+const taskFile = path.join(runDir, '01-task.md').split(path.sep).join('/');
+const viaFile = {taskFile, deadline:900};
+function assembled(overrides) {
+  const dir = path.dirname(generator);
+  for (const key of Object.keys(require.cache)) if (path.dirname(key) === dir) delete require.cache[key];
+  return require(generator).buildTurn({...base, ...viaFile, ...overrides});
+}
+const modeText = (name) => fs.readFileSync(path.join(scripts, '..', 'modes', `${name}.md`), 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
+const pointerSentence = () => fragmentText.taskPointer.replaceAll('<task path>', () => taskFile);
+const deadlineSentence = (seconds = 900) => fragmentText.turnDeadline.replaceAll('<seconds>', () => String(seconds));
+const STATUS_SHAPE = 'Reply contract \u2014 the FINAL line of your reply must be exactly:\nstatus: <ok|failed|blocked|needs-human|needs-decision>; file: <path>';
+test('a turn given a task file keeps in its arguments the mode and role header, the mode rules, one pointer sentence and the status line shape', () => {
+  const {call, task} = assembled({role:'reviewer'});
+  assert.deepEqual(Object.keys(call).sort(), ['agent','expectedResolution','nested','task','timeout']);
+  const paragraphs = call.task.split('\n\n');
+  assert.equal(paragraphs.at(-2), pointerSentence());
+  assert.equal(paragraphs.at(-1), STATUS_SHAPE);
+  assert.match(call.task, /^role: reviewer$/m);
+  assert.match(call.task, /^mode: execute$/m);
+  assert.ok(call.task.includes(modeText('execute')) && call.task.includes(modeText('_common')) && call.task.startsWith(modeText('_meta_role')));
+  for (const left of [`Task: ${base.task}`, 'Context to read:', 'Project rules:', 'Write your deliverable to:', base.deliverable, fragmentText.approvedTask, 'Use `needs-decision` only', 'Use `failed` only', fragmentText.turnDeadline.split('<seconds>')[0]]) {
+    assert.ok(!call.task.includes(left), `the arguments still carry: ${left}`);
+  }
+  assert.equal(typeof task, 'string');
+});
+test('the task file holds, in the order of an inline prompt, what the arguments no longer carry, with the deadline sentence before the reply contract', () => {
+  const inline = args({}).task;
+  const {task} = assembled({});
+  const deadline = deadlineSentence();
+  assert.equal(task, `${inline.slice(inline.indexOf('Task: ')).replace('\n\nReply contract', `\n\n${deadline}\n\nReply contract`)}\n`);
+  assert.ok(!task.includes('mode: execute\n'), 'the mode header is repeated in the file');
+  assert.ok(task.indexOf(deadline) < task.indexOf('Reply contract'));
+  assert.ok(task.endsWith('wrap it in backticks.\n'));
+});
+test('the deadline sentence carries the seconds it was given and no clock time', () => {
+  assert.ok(assembled({deadline:1234}).task.includes(deadlineSentence(1234)));
+  assert.ok(!assembled({deadline:1234}).task.includes(deadlineSentence(900)));
+});
+test('the arguments of a turn given a task file do not change with its deadline, and are far shorter than the inline prompt', () => {
+  assert.deepEqual(assembled({deadline:60}).call, assembled({deadline:7200}).call);
+  assert.ok(assembled({}).call.task.length < args({}).task.length - 1500);
+});
+test('every reply contract keeps its status line shape as the last paragraph of the arguments and its whole text in the file', () => {
+  const cases = [{mode:'review-doc', taskSource:undefined}, {kind:'recovery-debug', mode:'debug', taskSource:undefined}, {kind:'recovery-reexecute'}, {...decisionInput}, {kind:'decision-rerun', mode:'review-dev', taskSource:undefined}];
+  for (const overrides of cases) {
+    const {call, task} = assembled(overrides);
+    const inline = args(overrides).task;
+    const contract = inline.slice(inline.indexOf('Reply contract'));
+    assert.equal(call.task.split('\n\n').at(-1), contract.split('\n').slice(0, 2).join('\n'), JSON.stringify(overrides));
+    assert.ok(call.task.split('\n\n').at(-1).split('\n')[1].startsWith('status: <'));
+    assert.ok(task.endsWith(`${contract}\n`), JSON.stringify(overrides));
+  }
+});
+test('a task file turn is rejected without an absolute task path or a positive number of seconds, and a bare project tag in its text is still refused', () => {
+  checkRejected(build(generator, {...base, taskFile:'01-task.md', deadline:900}), /taskFile: expected absolute path/);
+  for (const deadline of [undefined, null, 0, -5, '900', Number.NaN, Infinity]) {
+    checkRejected(build(generator, {...base, taskFile, deadline}), /deadline: expected a positive number of seconds/);
+  }
+  checkRefused(build(generator, {...base, ...viaFile, ...naked}), /task:1: bare project tag/);
+  checkRefused(build(generator, {...base, ...viaFile, part:'Read.\npj:?'}), /part:2: bare project tag/);
+});
+test('Claude Code keeps the previous-attempt sentence in its arguments, Pi in its handoff, and neither in the task file', () => {
+  const record = path.join(ws, '02-review-dev-last-reply.md');
+  const sentence = fragmentText.lastReply.replace('<last reply path>', () => record);
+  const rerun = {kind:'decision-rerun', mode:'review-dev', taskSource:undefined, lastReply:record};
+  const onPi = assembled(rerun);
+  assert.equal(onPi.call.handoff, sentence);
+  assert.equal(onPi.call.contextMode, 'handoff');
+  assert.ok(!onPi.call.task.includes(record) && !onPi.task.includes(record));
+  const onCc = assembled({...rerun, harness:'cc', description:'d', model:'sonnet'});
+  assert.deepEqual(Object.keys(onCc.call).sort(), ['description','model','prompt','run_in_background','subagent_type']);
+  const paragraphs = onCc.call.prompt.split('\n\n');
+  assert.equal(paragraphs.indexOf(sentence), paragraphs.length - 2);
+  assert.ok(!onCc.task.includes(record));
+});
+test('Claude Code gets its pointer and shape in prompt and no handoff paragraph when it has no previous attempt', () => {
+  const {call} = assembled({harness:'cc', description:'d', model:'sonnet'});
+  const paragraphs = call.prompt.split('\n\n');
+  assert.equal(paragraphs.at(-2), pointerSentence());
+  assert.equal(paragraphs.at(-1), STATUS_SHAPE);
+});
+test('a start basis quoted as code may hold a project tag, inline or in a task file, and a bare one is still refused', () => {
+  const quoted = 'the user\'s request to continue the earlier run: `pj:ai-workflow  carry on`';
+  const sentence = fragmentText.autoStepsTask.replaceAll('<document path>', () => documentPath).replaceAll('<start basis>', () => quoted);
+  for (const overrides of [{}, viaFile]) {
+    const built = {...base, ...overrides, sources:stepsTable, approval:'continue-request', startBasis:quoted};
+    const done = build(generator, built);
+    assert.equal(done.status, 0, done.stderr);
+  }
+  assert.ok(assembled({sources:stepsTable, approval:'continue-request', startBasis:quoted}).task.includes(sentence));
+  checkRefused(build(generator, {...base, sources:stepsTable, approval:'continue-request', startBasis:'the user\'s request: pj:ai-workflow carry on'}), /sources:1: bare project tag/);
+  checkRefused(build(generator, {...base, sources:stepsTable, approval:'continue-request', startBasis:'a request: `pj:ai-workflow` and then pj:other'}), /sources:1: bare project tag/);
+});
+
 NODE

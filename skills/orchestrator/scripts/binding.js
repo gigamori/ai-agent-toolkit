@@ -9,6 +9,7 @@ const GENERAL = "general-purpose";
 const EFFORTS = ["basic", "pro", "ultra"];
 const SOURCES = ["runtime", "environment", "skill"];
 const SETTING_STATES = ["configured", "absent", "unset", "invalid", "unobservable", "ambiguous", "unresolved"];
+const UNRESOLVED = "unresolved";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nonempty = (value) => typeof value === "string" && value.trim() !== "";
@@ -49,18 +50,32 @@ function normalizeThinking(thinking, label) {
   return { state: thinking.state };
 }
 
-function normalizeSelection(name, selection, harness) {
+// A rebind selection the new host cannot resolve: it carries the request and
+// the host's answer, and no model.
+function unresolvedSelection(label, selection) {
+  if (selection.model !== undefined && selection.model !== null) throw new UsageError(`${label} is ${UNRESOLVED}, so its model is null: grounds carries the host's answer`);
+  if (!nonempty(selection.grounds)) throw new UsageError(`${label} is ${UNRESOLVED} and needs grounds: the host's answer, as given`);
+  const thinking = selection.thinking === undefined || selection.thinking === null ? null : normalizeThinking(selection.thinking, label);
+  return {
+    source: selection.source, effort: selection.effort ?? null, request: selection.request, match: UNRESOLVED, granularity: selection.granularity ?? null,
+    model: null, thinking, resolutionRef: null, grounds: selection.grounds,
+  };
+}
+
+function normalizeSelection(name, selection, harness, options) {
   const label = `selection ${name}`;
   if (!isObject(selection)) throw new UsageError(`${label} must be an object`);
   if (!SOURCES.includes(selection.source)) throw new UsageError(`${label} source must be runtime, environment or skill`);
   if (selection.source === "runtime") {
-    if (selection.effort !== undefined && !EFFORTS.includes(selection.effort)) throw new UsageError(`${label} effort must be basic, pro or ultra`);
+    if (selection.effort !== undefined && selection.effort !== null && !EFFORTS.includes(selection.effort)) throw new UsageError(`${label} effort must be basic, pro or ultra`);
   } else if (!EFFORTS.includes(selection.effort)) {
     throw new UsageError(`${label} needs effort basic, pro or ultra: the effort whose ${selection.source} setting it binds`);
   }
+  if (options.unresolved === true && selection.match === UNRESOLVED) return unresolvedSelection(label, selection);
   const thinking = normalizeThinking(selection.thinking, label);
   if (harness === "cc") {
-    if (!CC_MODELS.includes(selection.model)) throw new UsageError(`${label} model must be ${CC_MODELS.join(", ")} on Claude Code`);
+    const how = options.unresolved === true ? `; a request this host cannot resolve is written with match ${UNRESOLVED}, model null and the host's answer as grounds` : "";
+    if (!CC_MODELS.includes(selection.model)) throw new UsageError(`${label} model must be ${CC_MODELS.join(", ")} on Claude Code${how}`);
     if (thinking.state !== "undisclosed") throw new Refusal(`${label} asks for thinking ${thinking.state}: a Claude Code call publishes no per-call thinking, so the plan cannot be approved`);
   }
   return {
@@ -69,12 +84,12 @@ function normalizeSelection(name, selection, harness) {
   };
 }
 
-function normalizeSelections(selections, harness) {
+function normalizeSelections(selections, harness, options = {}) {
   if (selections === undefined) return {};
   if (!isObject(selections)) throw new UsageError("selections must be an object of named selections");
   const found = {};
   for (const name of Object.keys(selections).sort()) {
-    found[name] = normalizeSelection(name, selections[name], harness);
+    found[name] = normalizeSelection(name, selections[name], harness, options);
   }
   return found;
 }
@@ -212,7 +227,7 @@ function agentWarnings(plan) {
   for (const record of plan.agents) {
     const label = agentLabel(record.name, record.scope);
     if (record.scope !== null && record.effective_scope !== null && record.effective_scope !== record.scope) {
-      found.push({ text: `${label} resolved in scope ${record.effective_scope}, not the scope ${record.scope} that was asked for`, autoStops: false });
+      found.push({ text: `${label} resolved in scope ${record.effective_scope}, not the scope ${record.scope} that was asked for`, autoStops: false, scope: true });
     }
     if (record.state === "tools-unknown") found.push({ text: `${label} has unknown tools, so whether it can write its deliverable is not checked`, autoStops: false });
     if (record.model !== null) {
@@ -261,7 +276,39 @@ function inexactSelections(plan) {
   return Object.keys(plan.selections).filter((name) => plan.selections[name].match !== "exact");
 }
 
+// `options.unresolved` (rebind only) accepts a selection the host cannot
+// resolve, for the caller to refuse by name.
+function normalizeBinding(input, turns, options = {}) {
+  if (!isObject(input) || !isObject(input.host)) throw new UsageError("the binding input needs a host object");
+  if (!isObject(input.route)) throw new UsageError("the binding input needs the route, as the observe answer returned it");
+  const { host, defaultDeadline } = normalizeHost(input.host);
+  const selections = normalizeSelections(input.selections, host.harness, options);
+  const route = normalizeRoute(input.route);
+  const records = normalizeAgents(input.agents);
+  checkEnvironment(host, selections, turns);
+  const agents = checkAgents(host, records, turns);
+  return { host, defaultDeadline, selections, route, agents };
+}
+
+function requestOf(selection) {
+  return selection.source === "runtime" ? { model: true, text: String(selection.request ?? "") } : { model: false, text: String(selection.effort) };
+}
+
+const requestText = (request) => (request.model ? `the model request "${request.text}"` : `effort ${request.text}`);
+const requestLabel = (selection) => requestText(requestOf(selection));
+
+// null when `next` asks for what `previous` asked for: the same model sentence
+// for a model named outright, the same effort for a selection bound to an
+// environment setting or to the skill's profile. The model that resolves may
+// differ; the request may not.
+function requestMismatch(previous, next) {
+  const was = requestOf(previous);
+  const now = requestOf(next);
+  if (was.model === now.model && was.text === now.text) return null;
+  return `it asked for ${requestText(was)}, and the new host's answer is for ${requestText(now)}`;
+}
+
 module.exports = {
-  agentLine, agentWarnings, bindTurns, callFields, checkAgents, checkEnvironment, environmentLine, inexactSelections, insertedFields, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections,
-  selectionCell, thinkingText,
+  agentLine, agentWarnings, bindTurns, callFields, checkAgents, checkEnvironment, environmentLine, inexactSelections, insertedFields, normalizeAgents, normalizeBinding, normalizeHost, normalizeRoute, normalizeSelections,
+  requestLabel, requestMismatch, selectionCell, thinkingText, UNRESOLVED,
 };

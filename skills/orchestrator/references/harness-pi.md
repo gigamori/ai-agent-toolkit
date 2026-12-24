@@ -50,26 +50,30 @@ For each call of a `dispatch` action, one `subagent` call with `args` exactly as
 
 Three slips of the parent have stopped or spoiled Pi runs, so keep to these:
 
-- **Read `next`'s answer whole, and never cut it.** Its `args` and `token` are in it, and a token cannot be asked for again. Do not pipe the command into `head`, `cut`, `tail` or `grep`, and do not read part of a file the answer was written to. When the host spilled a long answer to a file, `read` that file in full. A reservation not followed by `sent` within 120 seconds expires and the run stops `needs-human`.
+- **Read every action whole, including one returned by `record`.** Its `args` and `token` are in it, and a token cannot be asked for again. Do not pipe the command into `head`, `cut`, `tail` or `grep`, and do not read part of a file the answer was written to. When the host spilled a long answer to a file, `read` that file in full. A reservation not followed by `sent` within 120 seconds expires and the run stops `needs-human`.
 - **Add nothing to `args`, `operation` included.** The tool takes an absent `operation` as `start`; a field that is not in the answer makes the call differ from the plan, and `audit --calls` reports it.
-- **After a `cancel`, send the call of the new `dispatch`, never the old one.** Its task names the new deliverable (`…-attempt2.md`), and a reply that wrote the old file is rejected by the code.
+- **Cancel only unsent calls.** After sending, even on a mismatch, record `sent` and continue; do not stop a child for a transcription error. After `cancel`, use the new `dispatch`. Its task names the new deliverable (`…-attempt2.md`), and a reply that wrote the old file is rejected by the code.
 
-The call returns at once with a run id, before the child has finished: record `sent` with that run id as `call_id`, within 120 seconds of `next`. The tool's own description says how to wait for a child, poll it, steer it and stop it: follow it, and never take a status for the turn's result. A group's calls may go in one message; each child is waited for on its own.
+The call returns at once with a run id, before the child has finished: record `sent` with that run id as `call_id`, within 120 seconds of reservation. The tool's own description says how to wait for a child, poll it, steer it and stop it: follow it, and never take a status for the turn's result. A group's calls may go in one message; each child is waited for on its own.
 
 **Its session file.** A child's `childSessionPath` appears only in the status header (the first JSON line) of a `wait` or `status` result. Take it from the first such result that carries it, and record the `child-session` observation with that path at once; before a `stop` of an attempt that has none recorded yet, call `status` once for it. A child whose results never carry the field ran in memory only: once it has ended, record `child-session` with `path` `none`. The code reads the child's record from that file to check its reply and to give you the commands it ran; take nothing else from those results.
 
-**Its result.** Once the child has ended, the result the tool returns is the turn's. Past any status header (one JSON line and a blank line), its leading `[subagent]` lines are the tool's: an `evidence=…` line on a pinned call, then a control line `outcome=…`. Split them off together with the blank line after them; the child's reply starts at the next character. Record it with no blank line or newline before it and none added after it: the code compares the reply with the child's own record, and one extra character is a `mismatch` that stops the run.
-- `outcome=completed` with no `unconfirmed_descendants`: record `response` with the child's reply, exactly as it stands.
-- Any other outcome (`stopped`, `stop_unconfirmed`, `error`), `completed` with `unconfirmed_descendants`, or no control line that parses: record `response` with the `[subagent]` lines alone, never the child's text, so that its last line is no status line and the code reads the turn as aborted; this host has no stop observer, so the run stops `needs-human` (`stop-unconfirmable`), and running the turn again is a person's decision, as a follow-up run.
+**Its result.** Once the child has ended, the result the tool returns is the turn's. Past any status header (one JSON line and a blank line), its leading `[subagent]` lines are the tool's: an `evidence=…` line on a pinned call, then a control line `outcome=…`. Split them off together with the blank line after them; the child's reply starts at the next character. The child's own record takes precedence.
+- `outcome=completed` without unconfirmed descendants: record `response` without `reply` for a reported turn; copy the exact child reply if requested. With no status line, pass the host's `[subagent]` lines as `reply`, including the completed outcome.
+- Any other outcome (`stopped`, `stop_unconfirmed`, `error`), `completed` with `unconfirmed_descendants`, or no control line that parses: record `response` with the `[subagent]` lines alone, never an interim message. The code distinguishes a confirmed end from an unconfirmed stop or descendants.
 - `outcome=not_started`, or a result whose evidence shows the child never started: record the `launch-refused` observation, `detail` quoting the host. `reason`: `permission` for a refusal at the host's call boundary (a guard, a handler); `stale` when the approved resolution no longer matches at the launch entry; `unavailable` when the route is gone; `rejected` for a transient launch failure with not-started confirmed, which the code gives one more attempt.
 
-**Steering.** A steer is yours to send only as the tool's description says, and its wording is the tool's. It counts only when its own result says it was sent (`ok: true`); then record the `steer-accepted` observation for that attempt. The code reads that attempt's `ok`, `failed` or `needs-decision` as `needs-human`.
+**Steering.** When `steer.due` is true for a running turn, steer once with the call's `steer_message` as `message`. On `ok: true` record `steer-accepted`. Keep waiting for the actual result.
 
 A child that never ends leaves `next` waiting. When you cannot reach it any more (its run id unknown to the tool, the session lost), record `abandon` for the attempt; the run stops `needs-human`.
 
 ## Denial check
 
 None. Core pi has no permission layer of its own. A host such as Pi Studio adds guards that a native child also carries, and an extension may refuse a call from a `tool_call` handler, but none of them publishes a transcript form this skill can scan. A refusal reaches the run only as a refused call (`launch-refused`) or in the child's own report.
+
+## The reader on this host
+
+Use `references/reader.md`. Check `orchestrator-reader` as below with the requested effort, not the step-design effort. Send its isolated call (`contextMode: "none"`) unchanged. Pass its `childSessionPath` to `reader.js reply`; an unavailable session record cannot confirm read-only tools.
 
 ## The step-design child on this host
 

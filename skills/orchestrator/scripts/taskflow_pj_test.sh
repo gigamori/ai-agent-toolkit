@@ -307,4 +307,36 @@ expect_ok "next-steps: a list item in a later level-two section is not a step: t
 
 expect_usage "next-steps: a sid with letters outside a to f is a usage error" --ws "$r4" --next-steps xyzxyzxyzxyz l1
 
+r5="$base/r5"
+mkroot "$r5"
+newpj "$r5" sy
+fl=$(task_at "$r5" sy 1_in_progress 2026-11-12_linked.md)
+mklinked "$fl" "- 2026-11-12T10:00:00+09:00 [s:$sid]: linked"
+ft=$(task_at "$r5" sy 0_todo 2026-11-12_todo.md)
+mklinked "$ft" "- 2026-11-12T10:00:00+09:00 [s:$other_sid]: linked"
+
+linked_json() {
+  MO_SCRIPT=$script MO_WS=$1 MO_SID=$2 MO_NAME=$3 node - <<'NODE'
+const { linkedTask } = require(process.env.MO_SCRIPT);
+process.stdout.write(JSON.stringify(linkedTask(process.env.MO_WS, process.env.MO_SID, process.env.MO_NAME)));
+NODE
+}
+
+expect_linked() {
+  local label=$1 expected=$2; shift 2
+  local got
+  got=$(linked_json "$@")
+  if [[ "$got" != "$expected" ]]; then
+    printf 'FAIL %s.\nwanted: %s\ngot:    %s\n' "$label" "$expected" "$got" >&2
+    exit 1
+  fi
+  pass=$((pass + 1))
+}
+
+expect_linked "linkedTask returns what --next-steps prints for the linked task" "{\"found\":$(want_simple sy "$fl" 2026-11-12T10:00:00+09:00)}" "$r5" "$sid" sy
+expect_linked "linkedTask names no-linked-task for a sid no task holds" '{"refusal":["taskflow_pj: no-linked-task sy"]}' "$r5" aaaaaaaaaaaa sy
+expect_linked "linkedTask names the folder of a linked task that is not in progress" "{\"refusal\":[\"taskflow_pj: linked-task-not-in-progress sy\",\"  $ft is in 0_todo\"]}" "$r5" "$other_sid" sy
+expect_linked "linkedTask refuses an unknown project the way the name check does" '{"refusal":["taskflow_pj: no-project nope"]}' "$r5" "$sid" nope
+expect_linked "linkedTask refuses a sid that is not 12 hex digits" '{"refusal":["taskflow_pj: <sid> must be 12 lowercase hex digits"]}' "$r5" XYZ sy
+
 printf 'taskflow_pj_test: %s cases passed\n' "$pass"

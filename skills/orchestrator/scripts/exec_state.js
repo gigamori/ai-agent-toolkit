@@ -6,9 +6,10 @@ const path = require("path");
 
 const { Refusal, foldPath } = require("./gate_util");
 const { delegationTranscripts } = require("./cc_transcripts");
-const { ccCommands, ccPrompt, ccReply, ccUsage, piCommands, piReply, piUsage, writeRecord } = require("./child_record");
+const { ccCommands, ccPrompt, ccReply, ccUsage, piCommands, piPrompt, piReply, piUsage, toolActivity, writeRecord } = require("./child_record");
 const { FILE_LIMIT } = require("./work_tree");
-const { canonical, holds, planHash, readRecords, replay } = require("./run_state");
+const { canonical, holds, planHash, readRecords, replay, unfinished } = require("./run_state");
+const { withoutMetadata } = require("./task_sources");
 const { deliverablePath } = require("./turn_call");
 
 const RESERVE_MS = 120 * 1000;
@@ -26,6 +27,8 @@ const TIME_BOUND_CAUSES = ["deadline", "stall"];
 const STOP_VERDICTS = ["CONFIRMED", "UNCONFIRMED"];
 const JUDGE_VERDICTS = ["ALLOW", "REFUSED"];
 const IN_MEMORY = "none";
+const UNTIL_GATE = "until";
+const START_STATES = ["presented", "automatic"];
 const STATUS_LINE = /^status: ([a-z-]+); file: (\S.*)$/;
 const ATTEMPT_KEY = /^([0-9]{2,}[a-z]*)#([0-9]+)$/;
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
@@ -97,19 +100,102 @@ function adjudicationOf(reported) {
   return { work_state: match[1], option: match[2], changes_plan: match[3] === "changed" };
 }
 
+const HOST_PREFIX = "[subagent] ";
+const HOST_CONTROL = /^\[subagent\] outcome=(\S+)/;
+const HOST_OUTCOMES = ["completed", "error", "stopped"];
+const HOST_TIMED = /\bcause=(?:timeout|time-out|deadline)\b/i;
+const HOST_DESCENDANTS = /\bunconfirmed_descendants\b(?!=0\b)/;
+
+// The reply the code reads a turn's status from: the child's own record when it
+// was read and differs from the parent's copy, otherwise the copy.
+function replyTextOf(attempt) {
+  if (attempt.response === undefined) return null;
+  const checked = attempt.observations.find((row) => row.what === "record-reply");
+  return checked !== undefined && checked.verdict === "mismatch" && typeof checked.text === "string" ? checked.text : attempt.response.reply;
+}
+
+// How a Pi child ended, when the response shows the host confirmed it: one
+// control line of a finished outcome, alone among the host's lines or (only
+// for `completed`) beside the child's own text. A child's text with no control
+// line is no proof of an end. A stop at the time limit, a descendant not
+// confirmed gone, or a control line that does not parse is never confirmed.
+function hostEndOf(attempt) {
+  if (attempt.claim.data.harness !== "pi" || attempt.response === undefined) return null;
+  const lines = attempt.response.reply.split(/\r?\n/).filter((line) => line.trim() !== "");
+  if (lines.length === 0) return null;
+  const host = lines.filter((line) => line.startsWith(HOST_PREFIX));
+  const rest = lines.filter((line) => !line.startsWith(HOST_PREFIX));
+  const controls = host.map((line) => HOST_CONTROL.exec(line)).filter((found) => found !== null);
+  const text = host.join("\n");
+  const outcome = controls.length === 1 ? controls[0][1] : null;
+  const finished = outcome !== null && HOST_OUTCOMES.includes(outcome) && (rest.length === 0 || outcome === "completed");
+  return { lines: host, child: rest.length > 0, outcome, confirmed: finished && !HOST_DESCENDANTS.test(text) && !HOST_TIMED.test(text) };
+}
+
+const hardStopOf = (attempt) => attempt.observations.some((row) => row.what === "time-bound" || (row.what === "deny-scan" && row.verdict === "DENIED"));
+
+// What a person (or the decider) is asked about a turn that answered: a
+// decision, a stop the child reported (N1-N3), or an end the host confirmed
+// with no report (N4). null for what stays a terminal stop or is not a stop.
+function askKindOf(attempt, turn, effective, hostEnd) {
+  if (attempt.response === undefined || attempt.conflict || attempt.late !== undefined || turn.mode === null || turn.kind === "decision-turn") return null;
+  if (effective === "needs-decision") return "decision";
+  if (hardStopOf(attempt)) return null;
+  if (effective === "aborted") return hostEnd !== null && hostEnd.confirmed ? "host-end" : null;
+  return effective === "needs-human" || effective === "blocked" ? "reported" : null;
+}
+
+const askKindOfView = (view) => askKindOf(view.attempt, view.turn, view.effective, view.hostEnd);
+
+// The Work state of a stop the code reads for itself: the child's own line
+// when it reported needs-human or blocked and the work stands as a file.
+function workStateOf(run, attempt, turn, reported, kind) {
+  if (kind !== "reported" || reported === null || attempt.observations.some((row) => row.what === "report-incomplete")) return "stopped";
+  if (reported.status !== "needs-human" && reported.status !== "blocked") return "stopped";
+  const found = WORK_STATE.exec(reported.gist);
+  if (found === null || found[1].toLowerCase() !== "complete") return "stopped";
+  return deliverableProblem(run, turn, attempt.n) === null ? "complete" : "stopped";
+}
+
 function adoptAdjudications(st) {
   for (const attempt of st.attempts.values()) {
     const turn = st.turns.get(attempt.turn);
     if (turn === undefined || turn.kind !== "decision-turn" || attempt.response === undefined || attempt.conflict) continue;
     const scanned = attempt.observations.some((row) => row.what === "deny-scan");
     if (attempt.claim.data.harness === "cc" && !scanned) continue;
-    const reported = parseReply(attempt.response.reply);
+    const reported = parseReply(replyTextOf(attempt));
     if (effectiveOf(attempt, turn, reported) !== "ok") continue;
     const adjudged = adjudicationOf(reported);
     const asker = st.attempts.get(turn.parent);
     if (adjudged === null || asker === undefined || asker.decision !== undefined) continue;
     const file = deliverablePath(st.run, turn, attempt.n);
-    asker.decision = { record: "decision", attempt: asker.id, answer: `adjudicated by turn ${turn.key}: ${file}`, ...adjudged, by: "llm", file, via: attempt.id };
+    const askerTurn = st.turns.get(asker.turn);
+    const askerReported = parseReply(replyTextOf(asker));
+    const kind = askerTurn === undefined ? null : askKindOf(asker, askerTurn, effectiveOf(asker, askerTurn, askerReported), hostEndOf(asker));
+    const work = kind === "reported" || kind === "host-end" ? workStateOf(st.run, asker, askerTurn, askerReported, kind) : adjudged.work_state;
+    asker.decision = { record: "decision", attempt: asker.id, answer: `adjudicated by turn ${turn.key}: ${file}`, ...adjudged, work_state: work, by: "llm", file, via: attempt.id };
+  }
+}
+
+function effectivePlan(plan, binding) {
+  if (binding === null || binding === undefined) return plan;
+  return { ...plan, host: binding.host, selections: binding.selections, route: binding.route, agents: binding.agents };
+}
+
+function checkLedgerForm(ledgerFile, planRow, replayed, entries) {
+  const unread = (what) => new Refusal(`${ledgerFile}: ${what}: the ledger was written by an earlier form of the skill and is not read; finish or discard that run and plan again`);
+  const plan = planRow.plan;
+  if (!START_STATES.includes(plan.start)) throw unread("the plan records no start state (presented or automatic)");
+  if (!Number.isInteger(plan.auto) || plan.auto < 0) throw unread("the plan's automatic re-plan limit is not a number");
+  if (!Array.isArray(plan.flags)) throw unread("the plan records no flags");
+  const begun = replayed.holders.get(`start\u0000${planRow.id}`);
+  if (begun !== undefined) {
+    const data = begun.data ?? {};
+    if (!Object.hasOwn(data, "session") || !Object.hasOwn(data, "until") || !Array.isArray(data.released)) throw unread("the start records no session, range and released gates");
+  }
+  for (const { record: row } of entries) {
+    if (row.record !== "claim" || row.kind !== "attempt" || !replayed.valid.has(row.id)) continue;
+    if (row.data === undefined || !Object.hasOwn(row.data, "session")) throw unread(`the reservation of ${row.keys.join(", ")} records no session`);
   }
 }
 
@@ -121,14 +207,20 @@ function loadRun(run, given) {
   if (planRow === undefined) throw new Refusal(`${ledgerFile} holds no plan`);
   if (planHash(planRow.plan) !== planRow.hash) throw new Refusal(`the stored plan ${planRow.id} no longer matches its own hash: it was altered after init`);
   const replayed = replay(entries);
+  checkLedgerForm(ledgerFile, planRow, replayed, entries);
   const turns = new Map(planRow.plan.turns.map((turn) => [turn.key, { ...turn, kind: "planned", role: "closing", origin: turn.key }]));
   const attempts = new Map();
   const answers = new Map();
   let replanned = null;
   let interrupted = null;
+  let halted = null;
   for (const { record: row } of entries) {
     if (row.record === "interrupt") {
       if (interrupted === null) interrupted = row;
+      continue;
+    }
+    if (row.record === "halt") {
+      if (halted === null) halted = row;
       continue;
     }
     if (row.record === "claim" && row.kind === "replan") {
@@ -166,9 +258,11 @@ function loadRun(run, given) {
     else if (row.record === "decision" && target.decision === undefined) target.decision = row;
     else if (row.record === "conflict") target.conflict = true;
   }
+  const begun = replayed.holders.get(`start\u0000${planRow.id}`);
   const st = {
     run: absolute, ledgerFile, entries, replayed, plan: planRow.plan, planId: planRow.id, planRow,
-    started: holds(replayed, "start", planRow.id), attempts, answers, turns, replanned, interrupted,
+    effective: effectivePlan(planRow.plan, replayed.binding ?? null),
+    started: holds(replayed, "start", planRow.id), startData: begun === undefined ? null : begun.data, attempts, answers, turns, replanned, interrupted, halted,
   };
   adoptAdjudications(st);
   return st;
@@ -176,7 +270,8 @@ function loadRun(run, given) {
 
 function recordSource(run, attempt, turn) {
   if (attempt.claim.data.harness === "cc") {
-    const found = delegationTranscripts(describe(run, attempt.id, turn.mode));
+    const session = typeof attempt.claim.data.session === "string" && attempt.claim.data.session !== "" ? attempt.claim.data.session : undefined;
+    const found = delegationTranscripts(describe(run, attempt.id, turn.mode), undefined, session);
     return found.transcripts.length === 0 ? { none: found.reason } : { file: found.transcripts[0], read: ccReply };
   }
   const named = attempt.observations.find((row) => row.what === "child-session");
@@ -206,8 +301,9 @@ function checkRecordReply(run, attempt, turn) {
   if (source.none !== undefined) return { verdict: "none", detail: source.none };
   const read = readRecordReply(source);
   if (read.none !== undefined) return { verdict: "none", detail: read.none };
-  const found = { verdict: sameReply(read.reply.text, attempt.response.reply) ? "match" : "mismatch", source: slashed(source.file) };
-  if (attempt.claim.data.harness === "cc") found.prompt = promptCheck(attempt, source.file);
+  const same = sameReply(read.reply.text, attempt.response.reply);
+  const found = { verdict: same ? "match" : "mismatch", source: slashed(source.file), ...(same ? {} : { text: read.reply.text }) };
+  found.prompt = promptCheck(attempt, source.file);
   return found;
 }
 
@@ -216,36 +312,78 @@ function promptCheck(attempt, file) {
   if (issued === undefined) return "unknown";
   let prompt;
   try {
-    prompt = ccPrompt(file);
+    prompt = (attempt.claim.data.harness === "cc" ? ccPrompt : piPrompt)(file);
   } catch {
     return "unknown";
   }
-  if (prompt === null) return "unknown";
+  if (typeof prompt !== "string") return "unknown";
   return crypto.createHash("sha256").update(prompt).digest("hex") === issued.prompt_sha256 ? "match" : "mismatch";
+}
+
+const taskFileOf = (attempt) => {
+  const issued = attempt.observations.find((row) => row.what === "issued");
+  return issued !== undefined && typeof issued.task_file === "string" && typeof issued.task_sha256 === "string" ? issued.task_file : null;
+};
+
+// What the child's own record shows of its tool calls: whether it read the
+// task file, and the files its file tools wrote. null when the record was not
+// read, or the reader gave nothing usable.
+function toolsOf(run, attempt, turn) {
+  const source = recordSource(run, attempt, turn);
+  if (source === null || source.file === undefined) return null;
+  const taskFile = taskFileOf(attempt);
+  let found;
+  try {
+    found = toolActivity(source.file, attempt.claim.data.harness, taskFile === null ? undefined : taskFile);
+  } catch {
+    return null;
+  }
+  if (found === null || typeof found !== "object" || !Array.isArray(found.files) || !found.files.every((entry) => typeof entry === "string")) return null;
+  return { read: ["read", "missing"].includes(found.read) ? found.read : "unknown", files: found.files };
+}
+
+// Whether the child read the task file its prompt points at. `missing` only
+// where the record is the child's own, was read, and nothing else explains the
+// silence: a stop the host or the scan decided, a first message that is not
+// the one issued. A reply with no status line (the host's lines alone) is
+// never asked about it: validateReply reads no status from it.
+function taskReadOf(run, attempt, turn) {
+  if (taskFileOf(attempt) === null || attempt.response === undefined || hardStopOf(attempt)) return "unknown";
+  const checked = attempt.observations.find((row) => row.what === "record-reply");
+  if (checked === undefined || checked.verdict === "none" || checked.prompt === "mismatch") return "unknown";
+  const found = toolsOf(run, attempt, turn);
+  return found === null ? "unknown" : found.read;
 }
 
 function lastReplyPath(run, turn, n) {
   return slashed(deliverablePath(run, turn).replace(/\.md$/, `${n > 1 ? `-attempt${n}` : ""}-last-reply.md`));
 }
 
-function lastReplyOf(st, askerId, write = true) {
+// The file holding an attempt's last reply: from the child's record when it
+// reads, else the parent's copy, else (always) a note that none was kept.
+function lastReplyOf(st, askerId, write = true, always = false) {
   const attempt = st.attempts.get(askerId);
   const turn = st.turns.get(attempt.turn);
   const out = lastReplyPath(st.run, turn, attempt.n);
   if (fs.existsSync(out)) return out;
   if (!write) return null;
-  const source = recordSource(st.run, attempt, turn);
-  if (source === null || source.none !== undefined) return null;
-  const read = readRecordReply(source);
-  if (read.none !== undefined) return null;
-  writeRecord({ out: path.resolve(out), source: source.file, reply: read.reply, deliverable: path.resolve(deliverablePath(st.run, turn, attempt.n)) });
+  const host = hostEndOf(attempt);
+  const hostOnly = host !== null && !host.child;
+  const source = hostOnly ? null : recordSource(st.run, attempt, turn);
+  const read = source === null || source.none !== undefined ? { none: "no record" } : readRecordReply(source);
+  let from = read.none === undefined ? { source: source.file, reply: read.reply } : null;
+  if (from === null && attempt.response !== undefined && attempt.response.reply.trim() !== "") {
+    const label = hostOnly ? "the host's end line of the child" : "the parent's copy of the reply (the child's record did not read)";
+    from = { source: label, reply: { text: attempt.response.reply, empty: false, entry: "-", stopReason: "-", clean: host === null || host.child } };
+  }
+  if (from === null && !always) return null;
+  writeRecord({ out: path.resolve(out), source: from === null ? "no reply was kept" : from.source, reply: from === null ? null : from.reply, deliverable: path.resolve(deliverablePath(st.run, turn, attempt.n)) });
   return out;
 }
 
 function effectiveOf(attempt, turn, reported) {
   const scan = attempt.observations.find((row) => row.what === "deny-scan");
   if (scan !== undefined && scan.verdict === "DENIED") return attempt.observations.some((row) => row.what === "time-bound") ? "needs-human" : "blocked";
-  if (attempt.observations.some((row) => row.what === "record-reply" && row.verdict === "mismatch")) return "needs-human";
   let status;
   if (reported === null) status = "aborted";
   else if (turn.mode === null) status = PARENT_STATUSES.includes(reported.status) ? reported.status : "needs-human";
@@ -253,8 +391,7 @@ function effectiveOf(attempt, turn, reported) {
   else status = reported.status;
   if (attempt.observations.some((row) => row.what === "report-incomplete") && ["ok", "failed", "needs-decision"].includes(status)) return "needs-human";
   const answer = attempt.decision;
-  if (status === "needs-decision" && answer !== undefined && answer.option === "listed" && answer.changes_plan === false && answer.work_state === "complete") status = "ok";
-  if (attempt.observations.some((row) => row.what === "steer-accepted") && ["ok", "failed", "needs-decision"].includes(status)) return "needs-human";
+  if (["needs-decision", "needs-human", "blocked"].includes(status) && answer !== undefined && answer.option === "listed" && answer.changes_plan === false && answer.work_state === "complete") status = "ok";
   return status;
 }
 
@@ -280,12 +417,15 @@ function viewOf(st, attempt, now) {
     refusal: attempt.observations.find((row) => row.what === "launch-refused") ?? null,
     incomplete: attempt.observations.find((row) => row.what === "report-incomplete") ?? null,
     late: attempt.late !== undefined,
+    steered: attempt.observations.some((row) => row.what === "steer-accepted"),
+    hostEnd: null,
     record: (attempt.observations.find((row) => row.what === "record-reply") ?? { verdict: null }).verdict,
     prompt: (attempt.observations.find((row) => row.what === "record-reply") ?? { prompt: null }).prompt ?? null,
   };
   if (phase === "responded") {
-    view.reported = parseReply(attempt.response.reply);
+    view.reported = parseReply(replyTextOf(attempt));
     view.effective = effectiveOf(attempt, turn, view.reported);
+    if (view.reported === null) view.hostEnd = hostEndOf(attempt);
   }
   return view;
 }
@@ -350,8 +490,6 @@ function frontierOf(st, views, origin) {
   if (late !== undefined) return cause("late-reply", "needs-human", late);
   const conflicting = whole.find((view) => view.conflict);
   if (conflicting !== undefined) return cause("conflicting-results", "needs-human", conflicting);
-  const mismatched = whole.find((view) => view.record === "mismatch" && view.effective !== "blocked");
-  if (mismatched !== undefined) return cause("record-mismatch", "needs-human", mismatched);
   if (lv === null) return last.kind === "planned" ? { state: "unstarted" } : { state: "need", need: { type: "reissue", def: last } };
   if (lv.phase === "abandoned") return cause("abandoned", "needs-human", lv);
   if (lv.expired) return cause("reservation-expired", "needs-human", lv);
@@ -359,12 +497,17 @@ function frontierOf(st, views, origin) {
   if (lv.phase === "reserved" || (lv.phase === "sent" && lv.timeBound === null)) return { state: "live" };
   if (awaitingScan(lv)) return { state: "pending" };
   if (lv.timeBound !== null && lv.scan !== null && lv.scan.verdict === "DENIED") return cause("stop-not-denial", "needs-human", lv);
-  if (lv.phase === "sent" || lv.effective === "aborted") return restartGate(lv, cause);
+  if ((lv.phase === "sent" || lv.effective === "aborted") && askKindOfView(lv) !== "host-end") return restartGate(lv, cause);
   if (lv.turn.kind === "decision-turn") {
-    if (lv.effective !== "ok") return cause("reported", lv.effective, lv);
     const asker = views.find((view) => view.id === lv.turn.parent);
-    if (asker === undefined || asker.decision === null) return cause("no-adjudication", "needs-human", lv);
-    lv = asker;
+    if (lv.effective === "needs-human" && !hardStopOf(lv.attempt) && asker !== undefined && asker.phase === "responded") {
+      if (asker.decision === null) return { state: "question", view: asker, ask: askKindOfView(asker) ?? "decision", via: lv };
+      lv = asker;
+    } else {
+      if (lv.effective !== "ok") return cause("reported", lv.effective, lv);
+      if (asker === undefined || asker.decision === null) return cause("no-adjudication", "needs-human", lv);
+      lv = asker;
+    }
   }
   if (awaitingJudgement(lv)) return { state: "pending" };
   const effective = lv.effective;
@@ -373,11 +516,13 @@ function frontierOf(st, views, origin) {
     if (series.filter((turn) => turn.kind === "recovery-debug").length >= RECOVERY_CAP) return cause("recovery-cap", "blocked", lv);
     return { state: "need", need: { type: "debug", closing: lv, reason } };
   };
-  if (effective === "needs-decision") {
+  const asked = askKindOfView(lv);
+  if (asked !== null) {
     if (lv.decision === null) {
-      if (st.plan.decider !== "llm") return { state: "question", view: lv };
+      if (asked === "host-end" && whole.some((view) => view.id !== lv.id && view.hostEnd !== null && view.hostEnd.confirmed)) return cause("restart-cap", "needs-human", lv);
+      if (st.plan.decider !== "llm") return { state: "question", view: lv, ask: asked, via: null };
       if (series.filter((turn) => turn.kind === "decision-turn").length >= DECISION_CAP) return cause("decision-cap", "needs-human", lv);
-      return { state: "need", need: { type: "decision-turn", asker: lv } };
+      return { state: "need", need: { type: "decision-turn", asker: lv, ask: asked } };
     }
     if (lv.decision.changes_plan === true) return { state: "replan", view: lv, accepted: lv.judgement !== null && lv.judgement.accept === true };
     return { state: "need", need: { type: "rerun", asker: lv } };
@@ -392,17 +537,47 @@ function frontierOf(st, views, origin) {
   return cause("reported", effective, lv);
 }
 
-const gateId = (gate) => gate.target ?? `carried:${gate.carries}`;
+const gateId = (gate) => (gate.until !== undefined ? UNTIL_GATE : gate.target ?? `carried:${gate.carries}`);
+
+function carriedGate(st, gate) {
+  if (gate.carries === undefined || (st.plan.continues ?? null) === null) return null;
+  return st.plan.continues.gates.find((entry) => entry.id === gate.carries) ?? null;
+}
+
+// The step number a run's approval stops at, while the person has not released
+// it; null when the start named no range or the range was released.
+function untilOf(st) {
+  const data = st.startData;
+  if (data === null || data === undefined || !Number.isInteger(data.until)) return null;
+  const answer = st.answers.get(UNTIL_GATE);
+  return answer !== undefined && answer.answer === "approve" ? null : data.until;
+}
+
+const itemOfTurn = (st, key) => st.plan.items.find((row) => row.turns.includes(key));
+
+function scopeOf(st, completeKeys) {
+  const until = untilOf(st);
+  if (until === null) return { until: null, inScope: () => true, gate: null };
+  const inScope = (key) => Number(itemOfTurn(st, key).item) <= until;
+  const outside = st.plan.turns.map((turn) => turn.key).filter((key) => !inScope(key) && !completeKeys.has(key));
+  const finished = st.plan.turns.every((turn) => !inScope(turn.key) || completeKeys.has(turn.key));
+  return { until, inScope, gate: finished && outside.length > 0 ? { until, target: null, holds: outside } : null };
+}
 
 function gateStates(st, completeKeys) {
+  const early = new Set(st.startData !== null && Array.isArray(st.startData.released) ? st.startData.released : []);
   return st.plan.gates.map((gate) => {
-    const answer = st.answers.get(gateId(gate)) ?? null;
+    const id = gateId(gate);
+    const carried = carriedGate(st, gate);
+    const given = carried !== null && carried.answer === "approve" ? { answer: "approve", evidence: carried.evidence, carried: true } : null;
+    const answer = st.answers.get(id) ?? given;
+    const opened = answer === null && early.has(id);
     const targetDone = gate.target === null || completeKeys.has(gate.target);
     let state = "waiting";
-    if (targetDone && answer === null) state = "question";
+    if (targetDone && answer === null && !opened) state = "question";
     else if (answer !== null && answer.answer === "reject") state = "rejected";
-    else if (answer !== null && targetDone) state = "released";
-    return { gate, answer, state };
+    else if ((answer !== null || opened) && targetDone) state = "released";
+    return { gate, answer, state, early: opened };
   });
 }
 
@@ -414,6 +589,28 @@ function outputsOf(st, summary, origin) {
   if (summary.skipped.has(origin)) return st.turns.get(origin).inputs.flatMap((input) => outputsOf(st, summary, input));
   const final = summary.frontiers.get(origin);
   return [slashed(deliverablePath(st.run, final.view.turn, final.view.n)), ...decisionFilesOf(st, summary.views, origin)];
+}
+
+const readIdOf = (text) => String(text).replace(/[^A-Za-z0-9._#-]/g, "-");
+
+// What a reader child would read for a person's question about an attempt: the
+// deliverable of an N1-N4 stop (N5 asks about the same attempt) whose own
+// Decision request cannot be read. null when there is nothing to read.
+function askReadOf(st, view, kind) {
+  if (kind === "decision" || reportProblem(st.run, view.turn, "needs-decision", view.n) === null) return null;
+  if (deliverableProblem(st.run, view.turn, view.n) !== null) return null;
+  return { id: `ask-${readIdOf(view.id)}`, file: slashed(deliverablePath(st.run, view.turn, view.n)), kind: "ask", status: view.effective };
+}
+
+// What a reader child would read for a gate: the first output of its target,
+// or of the work it carries over from the runs this plan continues. A range
+// gate has no work of its own.
+function gateReadOf(st, summary, gate) {
+  if (gate.until !== undefined) return null;
+  const carried = carriedGate(st, gate);
+  const files = gate.target !== null ? outputsOf(st, summary, gate.target) : carried === null ? [] : carried.outputs;
+  if (files.length === 0) return null;
+  return { id: `gate-${readIdOf(gate.target ?? gateId(gate))}`, file: files[0], kind: "gate", status: "ok" };
 }
 
 function insertionFor(st, summary, origin, need) {
@@ -445,21 +642,38 @@ function insertionFor(st, summary, origin, need) {
   if (need.type === "decision-turn") {
     const remainingFile = slashed(path.join(st.run, `${key}-remaining.md`));
     const remaining = remainingOf(st, summary, { decision: asker.id });
+    const own = slashed(deliverablePath(st.run, asker.turn, asker.n));
+    const stop = need.ask === "reported" || need.ask === "host-end";
+    const replyFile = lastReplyPath(st.run, asker.turn, asker.n);
     return {
-      def: { key, kind: "decision-turn", role: "decider", origin, mode: "review-dev", parent: asker.id, inherits: null, inputs: [slashed(deliverablePath(st.run, asker.turn, asker.n)), ...decisions], remaining: remainingFile },
+      def: {
+        key, kind: "decision-turn", role: "decider", origin, mode: "review-dev", parent: asker.id, inherits: null,
+        inputs: stop ? [replyFile, ...(deliverableProblem(st.run, asker.turn, asker.n) === null ? [own] : []), ...decisions] : [own, ...decisions],
+        remaining: remainingFile,
+        ...(stop ? { from_reply: replyFile, work_state: workStateOf(st.run, asker.attempt, asker.turn, asker.reported, need.ask) } : {}),
+      },
       write: { path: remainingFile, text: renderRemaining(st.run, remaining, null) },
     };
   }
+  const askerOwn = deliverableProblem(st.run, asker.turn, asker.n) === null ? [slashed(deliverablePath(st.run, asker.turn, asker.n))] : [];
   const askerInputs = asker.turn.kind === "planned" ? asker.turn.inputs.flatMap((input) => outputsOf(st, summary, input)) : asker.turn.inputs;
   const recovery = asker.turn.kind === "recovery-debug" || asker.turn.kind === "recovery-reexecute" ? asker.turn.kind : asker.turn.recovery;
   return {
     def: {
       key, kind: "decision-rerun", role: asker.turn.role, origin, mode: asker.turn.mode, parent: asker.decision.via ?? asker.id, inherits: asker.turn.key, asker: asker.id,
-      inputs: [...new Set([...askerInputs, slashed(deliverablePath(st.run, asker.turn, asker.n)), ...decisions])],
+      inputs: [...new Set([...askerInputs, ...askerOwn, ...decisions])],
       ...(recovery === undefined ? {} : { recovery }),
     },
     write: null,
   };
+}
+
+// The decision turn of an attempt that returned needs-human (N5), the one a
+// person answers in the decider's place; null when there is none.
+function deciderStopOf(views, asker) {
+  const found = views.filter((view) => view.turn.kind === "decision-turn" && view.turn.parent === asker.id && view.phase === "responded" && !view.conflict && !view.late);
+  const last = found[found.length - 1];
+  return last !== undefined && last.effective === "needs-human" && !hardStopOf(last.attempt) ? last : null;
 }
 
 function decide(st, now = Date.now()) {
@@ -469,7 +683,8 @@ function decide(st, now = Date.now()) {
   const completeKeys = new Set(origins.filter((origin) => frontiers.get(origin).state === "complete" || frontiers.get(origin).accepted === true));
   const skipped = skippedOf(st, frontiers);
   for (const key of skipped) completeKeys.add(key);
-  const summary = { views, frontiers, completeKeys, skipped, gates: gateStates(st, completeKeys) };
+  const scope = scopeOf(st, completeKeys);
+  const summary = { views, frontiers, completeKeys, skipped, gates: gateStates(st, completeKeys), until: scope.until, untilGate: scope.gate };
   const scanning = views.filter(awaitingScan);
   if (scanning.length > 0) return { ...summary, action: "deny-scan", attempts: scanning };
   const judging = views.filter(awaitingJudgement);
@@ -482,9 +697,12 @@ function decide(st, now = Date.now()) {
   if (outstanding.length > 0) return { ...summary, action: "wait", attempts: outstanding };
   const states = origins.map((origin) => ({ origin, ...frontiers.get(origin) }));
   const causes = states.filter((entry) => entry.state === "cause").map((entry) => entry.cause);
+  if (st.halted !== null) return { ...summary, action: "stop", causes: [{ attempt: null, turn: null, effective: "needs-human", reported: null, why: "person-stopped", evidence: st.halted.evidence }, ...causes] };
   if (causes.length > 0) return { ...summary, action: "stop", causes };
   if (st.replanned !== null) return { ...summary, action: "replan", cause: st.replanned.data.cause, recorded: st.replanned };
   if (st.interrupted !== null) return { ...summary, action: "replan", cause: { interrupt: st.interrupted.evidence } };
+  const refusedRange = st.answers.get(UNTIL_GATE);
+  if (refusedRange !== undefined && refusedRange.answer === "reject") return { ...summary, action: "replan", cause: { gate: UNTIL_GATE, evidence: refusedRange.evidence } };
   const rejected = summary.gates.find((entry) => entry.state === "rejected");
   if (rejected !== undefined) return { ...summary, action: "replan", cause: { gate: rejected.gate.target, evidence: rejected.answer.evidence } };
   const changed = states.find((entry) => entry.state === "replan");
@@ -492,7 +710,7 @@ function decide(st, now = Date.now()) {
   const stale = states.find((entry) => entry.state === "stale-plan");
   if (stale !== undefined) return { ...summary, action: "replan", cause: { stale_plan: stale.view.id, detail: stale.view.refusal.detail } };
   const asked = states.find((entry) => entry.state === "question");
-  if (asked !== undefined) return { ...summary, action: "decision-question", view: asked.view };
+  if (asked !== undefined) return { ...summary, action: "decision-question", view: asked.view, ask: asked.ask, via: asked.via };
   const question = summary.gates.find((entry) => entry.state === "question");
   if (question !== undefined) return { ...summary, action: "gate-question", gate: question.gate };
   const needs = states.filter((entry) => entry.state === "need");
@@ -512,8 +730,9 @@ function decide(st, now = Date.now()) {
   }
   const started = new Set(views.filter((view) => view.phase !== "cancelled").map((view) => view.turn.origin));
   for (const [position, group] of st.plan.groups.entries()) {
-    if (group.every((key) => completeKeys.has(key))) continue;
-    const candidates = group.filter((key) => !completeKeys.has(key) && !started.has(key));
+    const eligible = group.filter((key) => !completeKeys.has(key) && scope.inScope(key));
+    if (eligible.length === 0) continue;
+    const candidates = eligible.filter((key) => !started.has(key));
     if (candidates.length === 0) return { ...summary, action: "stop", causes: [{ attempt: null, turn: null, effective: "needs-human", reported: null, why: "no-eligible-turn" }] };
     const parent = candidates.find((key) => st.turns.get(key).mode === null);
     if (parent !== undefined) {
@@ -526,6 +745,7 @@ function decide(st, now = Date.now()) {
     });
     return { ...summary, action: "dispatch", group: position + 1, turns };
   }
+  if (scope.gate !== null) return { ...summary, action: "gate-question", gate: scope.gate };
   return { ...summary, action: "done" };
 }
 
@@ -574,12 +794,33 @@ function remainingOf(st, summary, cause) {
     ...(entry.answer === null ? {} : { answer: entry.answer.answer, evidence: entry.answer.evidence }),
     outputs: targetOutputs(st, summary, entry.gate),
   }));
-  return { cause, done, open, gates, answers: answersOf(st) };
+  return { cause, done, open, gates, answers: answersOf(st), until: untilOf(st), out_of_scope: outOfScopeOf(st, summary), unfinished: unfinished(st) };
 }
 
-function carriedGate(st, gate) {
-  if (gate.carries === undefined || (st.plan.continues ?? null) === null) return null;
-  return st.plan.continues.gates.find((entry) => entry.id === gate.carries) ?? null;
+// The steps after an unreleased range that still have work to do, by number and
+// first line.
+function outOfScopeOf(st, summary) {
+  const until = untilOf(st);
+  if (until === null) return [];
+  return st.plan.items
+    .filter((row) => Number(row.item) > until && row.turns.some((key) => !summary.completeKeys.has(key)))
+    .map((row) => ({ item: row.item, title: withoutMetadata(row.text).split("\n", 1)[0].trim() }));
+}
+
+// The answers a person gave, as decisions, to the turn that is the target of a
+// gate: the one text that gate's answer may repeat before the work is accepted.
+function humanDecisionsOf(st, origin) {
+  const found = [];
+  for (const attempt of st.attempts.values()) {
+    const turn = st.turns.get(attempt.turn);
+    if (turn !== undefined && turn.origin === origin && attempt.decision !== undefined && attempt.decision.by === "human") found.push(attempt.decision.answer);
+  }
+  return found;
+}
+
+function stoppedRemaining(st, decided) {
+  if (decided.action !== "stop") return null;
+  return remainingOf(st, decided, { stopped: decided.causes });
 }
 
 function targetOutputs(st, summary, gate) {
@@ -604,6 +845,14 @@ function renderRemaining(run, remaining, auto) {
   lines.push("", "## Answers");
   for (const entry of remaining.answers) {
     lines.push(`- ${entry.token}: by ${entry.by}; ${entry.answer === null ? "" : `answer: ${oneLine(entry.answer)}; `}changes the remaining steps: ${entry.changes_plan ? "yes" : "no"}; evidence: ${oneLine(entry.evidence)}`);
+  }
+  if (Number.isInteger(remaining.until)) {
+    lines.push("", "## Scope", `Warning: the person approved this run only through step ${remaining.until}, and did not release the rest. Steps after it were never approved; the approval is not carried to a plan that continues this run.`);
+    for (const entry of remaining.out_of_scope) lines.push(`- step ${entry.item}, outside the approved range: ${entry.title}`);
+  }
+  if (Array.isArray(remaining.unfinished) && remaining.unfinished.length > 0) {
+    lines.push("", "## Attempts not known to have ended");
+    for (const entry of remaining.unfinished) lines.push(`- ${entry.attempt}, call ${entry.call_id ?? "not sent"}: ${entry.why}${entry.expires === undefined ? "" : `; its reservation expires ${new Date(entry.expires).toISOString()}`}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -679,18 +928,34 @@ function treeFile(run, turn, n) {
   return slashed(deliverablePath(run, turn).replace(/\.md$/, `${n > 1 ? `-attempt${n}` : ""}-tree-before.json`));
 }
 
+const TOOL_CALLS_NOTE = "only the files the child's file tools (edit, write) wrote, read from its own record; changes made by shell commands are not included, so a short or empty list does not mean nothing else changed";
+
+// Where no work tree snapshot could be taken, the files the child's file
+// tools wrote stand in, and say what they leave out.
+function toolCallFiles(st, view, note) {
+  const found = view.record === "match" && view.turn.mode !== null ? toolsOf(st.run, view.attempt, view.turn) : null;
+  if (found === null) return { applies: true, note };
+  const unique = [...new Set(found.files)].sort();
+  const shown = unique.slice(0, FILE_LIMIT);
+  return {
+    applies: true,
+    snapshot_note: note,
+    changed: { scope: "tool-calls", repo: null, files: shown.map((file) => ({ path: file, change: "written" })), omitted: unique.length - shown.length, head_moved: false, note: TOOL_CALLS_NOTE },
+  };
+}
+
 function changedFilesOf(st, view) {
   if (!editsTree(view.turn.mode)) return { applies: false };
   const before = view.attempt.observations.find((row) => row.what === "tree-before");
   if (before === undefined) return { applies: true, note: "no work tree snapshot was taken when this attempt was reserved" };
-  if (before.unavailable !== undefined) return { applies: true, note: before.unavailable };
+  if (before.unavailable !== undefined) return toolCallFiles(st, view, before.unavailable);
   const afterOf = (id) => {
     const attempt = st.attempts.get(id);
     return attempt === undefined ? undefined : attempt.observations.find((row) => row.what === "tree-after");
   };
   const own = afterOf(view.id);
   if (own === undefined) return { applies: true, note: "the work tree was not compared after this attempt's response" };
-  if (own.unavailable !== undefined) return { applies: true, note: own.unavailable };
+  if (own.unavailable !== undefined) return toolCallFiles(st, view, own.unavailable);
   const usable = before.members.map(afterOf).filter((row) => row !== undefined && row.unavailable === undefined);
   if (before.members.length === 1) {
     return { applies: true, changed: { scope: "attempt", repo: own.repo, files: own.files, omitted: own.omitted, head_moved: own.head_moved } };
@@ -728,9 +993,10 @@ function observedOf(st, view) {
   const tree = changedFilesOf(st, view);
   if (tree.applies && tree.changed === undefined) lines.push(`- Changed files: not observed (${tree.note})`);
   else if (tree.applies) {
-    const { scope, repo, files, omitted, head_moved: moved } = tree.changed;
+    const { scope, repo, files, omitted, head_moved: moved, note } = tree.changed;
     const named = files.length === 0 ? "none" : files.map((entry) => `${entry.path} (${entry.change})`).join(", ");
-    lines.push(`- Changed files (${scope}, in ${repo}): ${named}${omitted > 0 ? `; ${omitted} more` : ""}${moved ? "; HEAD moved" : ""}`);
+    if (scope === "tool-calls") lines.push(`- Changed files (not observed on the work tree: ${tree.snapshot_note}; ${note}): ${named}${omitted > 0 ? `; ${omitted} more` : ""}`);
+    else lines.push(`- Changed files (${scope}, in ${repo}): ${named}${omitted > 0 ? `; ${omitted} more` : ""}${moved ? "; HEAD moved" : ""}`);
   }
   const commands = commandsOf(st, view);
   if (commands === null) lines.push("- Commands the child ran: not read (the child's record was not found or does not match its reply)");
@@ -769,6 +1035,7 @@ function materialOf(st, view) {
   const section = exists ? sectionOf(text, VERIFICATION_HEADING) : null;
   const commands = commandsOf(st, view);
   const tree = changedFilesOf(st, view);
+  const taskRead = taskFileOf(view.attempt) === null ? null : taskReadOf(st.run, view.attempt, view.turn);
   const dependents = st.plan.items.filter((row) => row.when === item.item);
   const material = {
     attempt: view.id,
@@ -785,14 +1052,16 @@ function materialOf(st, view) {
     deliverable: { path: slashed(file), exists, bytes, headings: exists ? headingsOf(text) : [] },
     verification: section === null || section === "" ? null : section,
     deny_scan: view.scan === null ? null : view.scan.verdict,
+    steered: view.steered,
     prompt_sent: view.prompt ?? "unknown",
+    ...(taskRead === null ? {} : { task_file_read: taskRead }),
     self_reported: ["reply", "verification", ...(dependents.length === 0 ? [] : ["followups"])],
     ...(dependents.length === 0 ? {} : { followups: dependents.map((row) => ({ step: row.item, declared: declaredFollowup(view.reported, row.item) })) }),
     commands,
     changed_files: tree.changed ?? null,
-    ...(tree.note === undefined ? {} : { changed_files_note: tree.note }),
-    observed: ["deliverable", ...(view.scan === null ? [] : ["deny-scan"]), ...(view.record === "match" ? ["child-record"] : []), ...(commands === null ? [] : ["commands"]), ...(tree.changed === undefined ? [] : ["changed-files"])],
-    unknown: [...(tree.applies && tree.changed === undefined ? ["changed-files"] : []), ...(commands === null ? ["commands"] : [])],
+    ...(tree.note === undefined && tree.snapshot_note === undefined ? {} : { changed_files_note: tree.note ?? tree.snapshot_note }),
+    observed: ["deliverable", ...(view.scan === null ? [] : ["deny-scan"]), ...(view.record === "match" ? ["child-record"] : []), ...(commands === null ? [] : ["commands"]), ...(tree.changed === undefined ? [] : [tree.changed.scope === "tool-calls" ? "file-tool-writes" : "changed-files"]), ...(taskRead === "read" ? ["task-file-read"] : [])],
+    unknown: [...(tree.applies && (tree.changed === undefined || tree.changed.scope === "tool-calls") ? ["changed-files"] : []), ...(commands === null ? ["commands"] : []), ...(taskRead === "unknown" ? ["task-file-read"] : [])],
   };
   if (view.decision !== null) material.decision = { answer: view.decision.answer, option: view.decision.option, by: view.decision.by, path: slashed(view.decision.file) };
   return material;
@@ -800,7 +1069,9 @@ function materialOf(st, view) {
 
 module.exports = {
   RESERVE_MS, SCAN_VERDICTS, OBSERVATIONS, VERIFICATION_HEADING,
+  UNTIL_GATE, untilOf, scopeOf, outOfScopeOf, gateStates, effectivePlan, stoppedRemaining, humanDecisionsOf,
   parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, answersOf, remainingOf, renderRemaining,
   decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
-  describe, checkRecordReply, lastReplyOf, IN_MEMORY,
+  describe, checkRecordReply, lastReplyOf, lastReplyPath, IN_MEMORY, replyTextOf, hostEndOf, askKindOf, askKindOfView, workStateOf, deciderStopOf, hardStopOf,
+  recordSource, readRecordReply, taskFileOf, taskReadOf, askReadOf, gateReadOf,
 };

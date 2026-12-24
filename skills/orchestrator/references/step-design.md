@@ -8,16 +8,17 @@ Give `launch` exactly one situation flag; none, or two, is exit 64.
 
 | Situation | Flag | Document |
 |---|---|---|
-| The launch message carries `--plan` | `--plan` | the input document |
+| The launch carries `--plan`, or `resume` returns `new` | `--plan` | the input document or task's Next Steps |
+| A follow-up with work but no steps or workflow | `--plan` | `request.md` and the context in `references/continuing.md` |
 | After a plan was presented, the user asked in words for other steps | `--revision` | the presented plan's input document, with `--context <earlier run dir>/<plan>-table.md` |
 | A follow-up run built on a workflow's recommended sequence (`references/continuing.md`) | `--draft`, with `--workflow-spec` | `<run dir>/request.md`, heading line `0` |
-| A plan that continues a run that re-planned (`references/continuing.md`) | `--continue <earlier run dir>/remaining.md` | the document the earlier run's steps came from |
+| A plan that continues a stopped or re-planned run (`references/continuing.md`) | `--continue <earlier run dir>/remaining.md` | the document the earlier run's steps came from |
 
 The document is `--document <file> --heading-line <n>` (`n` as in `init`'s `source`, `0` for the whole file), or `--next-steps <task file>` when the todolist is a taskflow task's Next Steps (`references/taskflow-pj.md`).
 
 ## Its model and agent
 
-Resolve effort `ultra` as a turn's model is resolved (`references/delegation-contract.md`, the harness reference) before the first launch. A resolution that is not an `exact` match needs the user's approval first: show it and wait; a non-interactive run stops `needs-human`.
+Resolve `ultra` as for a turn before launch, including whole-run or `ultra` model requests. If unavailable, stop `blocked`: fix that setting or explicitly name a supported model at launch where the host permits it. Never fall through to a lower source. A resolution that is not an `exact` match needs the user's approval first: show it and wait; a non-interactive run stops `needs-human`.
 
 The child runs as the bundled agent `orchestrator-step-design`, whose definition grants `Read`, `Grep` and `Glob` only. Check it once per invocation, before its first launch, as the harness reference's step-design check says. Not found, or a definition with other tools or unknown tools, is `blocked` before plan approval. Never launch it as `general-purpose`, which has every tool.
 

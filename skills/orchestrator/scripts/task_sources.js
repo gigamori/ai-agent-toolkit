@@ -4,12 +4,14 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { EXIT_REFUSED, Refusal, UsageError } = require("./gate_util");
+const { EXIT_REFUSED, Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { readText, stepsOf } = require("./taskflow_pj");
 
 const EXIT_USAGE = 64;
 const EXIT_INTERNAL = 70;
 const USAGE_LINE = "usage: node task_sources.js <plan-sources-input.json>";
+const FOLLOW_UP_USAGE = "usage: node task_sources.js follow-up --run <earlier run dir> [--name <deliverable>]";
+const DELIVERABLE_RE = /^[0-9]{2,}-(?:survey|plan|execute|debug|review-process|review-dev|review-doc)(?:-attempt[0-9]+)?\.md$/;
 
 const invalid = (message) => { throw new UsageError(message); };
 const refuse = (message) => { throw new Refusal(message); };
@@ -29,6 +31,7 @@ const ORDINAL_RE = /^\d+[.)][ \t]+/;
 const REQUEST_FILE = "request.md";
 const SPLIT_REASONS_FILE = "split-reasons.md";
 const COMMON_MARK = "Common to every step:";
+const SPLIT_REASON_NAMES = ["boundary", "review", "parallel", "capacity", "deliverable", "user"];
 const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
 const FROM_MARK_RE = /[ \t]*\(\s*from\s*:\s*([^)]*?)\s*\)/;
 const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
@@ -383,6 +386,7 @@ function judgeSplit({ label, previous, current, split, carriedEfforts, requestFi
     return invalid(`${label} has no reason for the boundary before it: give (split: <reason>) and a split-reason line, or merge it into the previous step`);
   }
   const { reason, text } = split;
+  if (!SPLIT_REASON_NAMES.includes(reason)) invalid(`${label} has (split: ${reason}), which is not one of ${SPLIT_REASON_NAMES.join(", ")}`);
   if (reason === "user") {
     const quotes = [...text.matchAll(QUOTE_RE)].map((match) => squeeze(match[1] ?? match[2]));
     if (quotes.length === 0) {
@@ -562,16 +566,68 @@ function currentSha256(source) {
   }
 }
 
-module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, itemSha256, initialTable, publish, publishProblem };
+function listsOf(file) {
+  const lines = splitLines(slurp(file, (name) => fs.readFileSync(name, "utf8")).replace(/\r\n/g, "\n"));
+  const marks = classify(lines);
+  const found = new Map();
+  let heading = { line: 0, text: "(the whole file)" };
+  for (let index = 0; index < lines.length; index++) {
+    if (marks[index].fenced) continue;
+    if (TASK_REGION_RE.test(lines[index].text)) break;
+    if (marks[index].level > 0) heading = { line: index + 1, text: lines[index].text.trim() };
+    else if (ITEM_START_RE.test(lines[index].text) && !found.has(heading.line)) found.set(heading.line, heading);
+  }
+  return [...found.values()].map((entry) => ({ heading_line: entry.line, heading: entry.text, items: extractDocument(file, entry.line).items.length }));
+}
+
+function followUp(runDir, name) {
+  const { decide, loadRun, outputsOf } = require("./exec_state");
+  const st = loadRun(runDir);
+  const files = fs.readdirSync(st.run).filter((entry) => DELIVERABLE_RE.test(entry)).sort();
+  let chosen = null;
+  let from = "none";
+  if (name !== undefined) {
+    const resolved = path.isAbsolute(name) ? path.resolve(name) : path.join(st.run, name);
+    const hit = files.find((entry) => sameFile(path.join(st.run, entry), resolved));
+    if (hit === undefined) refuse(`${name} is no deliverable of this run; its deliverables are: ${files.join(", ") || "none"}`);
+    chosen = path.join(st.run, hit);
+    from = "named";
+  } else {
+    const decided = decide(st);
+    const planned = st.plan.turns.filter((turn) => turn.mode !== null && turn.mode.replace(/^auto-/, "") === "plan" && decided.completeKeys.has(turn.key) && !decided.skipped.has(turn.key));
+    const last = planned[planned.length - 1];
+    const written = last === undefined ? undefined : outputsOf(st, decided, last.key)[0];
+    if (written !== undefined && fs.existsSync(written)) {
+      chosen = path.resolve(written);
+      from = "last-accepted-plan";
+    }
+  }
+  const lists = chosen === null ? [] : listsOf(chosen);
+  return { deliverable: chosen === null ? null : chosen.split(path.sep).join("/"), from, lists };
+}
+
+function opFollowUp(args) {
+  const { flags, positional } = parseArguments(args, ["run", "name"]);
+  if (positional.length > 0) invalid(`unexpected argument: ${positional[0]}`);
+  const found = followUp(requireFlag(flags, "run"), flags.name);
+  const rows = found.lists.map((entry) => `list heading_line=${entry.heading_line} items=${entry.items} heading=${entry.heading}\n`);
+  process.stdout.write(`OK follow-up deliverable=${found.deliverable ?? "none"} from=${found.from} lists=${found.lists.length}\n${rows.join("")}`);
+}
+
+module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, itemSha256, initialTable, publish, publishProblem, listsOf, followUp };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
+  const following = process.argv[2] === "follow-up";
   try {
-    const table = initialTable(process.argv[2]);
-    const file = publish(process.argv[2], table);
-    process.stdout.write(`OK task-sources plan=${table.plan} items=${table.items.length} file=${file}\n`);
+    if (following) opFollowUp(process.argv.slice(3));
+    else {
+      const table = initialTable(process.argv[2]);
+      const file = publish(process.argv[2], table);
+      process.stdout.write(`OK task-sources plan=${table.plan} items=${table.items.length} file=${file}\n`);
+    }
   } catch (error) {
     if (error instanceof UsageError) {
-      process.stderr.write(`task_sources: ${oneLine(error.message)}\n${USAGE_LINE}\n`);
+      process.stderr.write(`task_sources: ${oneLine(error.message)}\n${following ? FOLLOW_UP_USAGE : USAGE_LINE}\n`);
       process.exitCode = EXIT_USAGE;
     } else if (error instanceof Refusal) {
       process.stderr.write(`task_sources: ${oneLine(error.message)}\n`);

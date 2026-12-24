@@ -40,34 +40,37 @@ Without `--plan` your numbered list is used as written, except in the cases unde
 ### What it needs
 
 - **`node`** on both hosts. On Claude Code, also `bash` (the watchdog and the denial check).
-- **`git`** where the turns work. Without it, the files a turn changed cannot be observed, and the plan table warns.
+- **`git`** where the turns work. Without it, no snapshot can show the files a turn changed (only the files its file tools wrote are listed), and the plan table warns.
 - **On Pi**, the skill under the agent directory: `~/.pi/agent/skills/orchestrator/`, or under `$PI_CODING_AGENT_DIR` when that variable is set. The session looks for its scripts there.
 - **On Pi**, model settings for the three efforts are recommended: `pi.childSession.model.<basic|pro|ultra>Provider`, `…Model` and `…Thinking`, nine settings in all. A turn of an effort whose setting is complete runs on it and ignores the skill's profile for that effort. Without them, a turn runs on the profile's model, which Pi takes only while `pi.subagent.explicitModels` is open (closed by default); otherwise the run stops `blocked` before approval and says what to set. The same channel is needed whenever you name a model or a thinking level yourself.
 - **On Claude Code**, the commands below assume `~/.claude/skills/orchestrator/`.
 
 ### Linking the bundled agents
 
-`skills/orchestrator/subagents/` holds two agents:
+`skills/orchestrator/subagents/` holds three agents:
 
 - **`orchestrator-turn`**: Claude Code's default agent for turns. It has every tool a subagent gets except `Agent`, so a turn cannot delegate again.
 - **`orchestrator-step-design`**: the read-only step-design child on both hosts. Its tools are `Read`, `Grep` and `Glob`.
+- **`orchestrator-reader`**: the read-only reader on both hosts ("Reading a deliverable"). Its tools are `Read`, `Grep` and `Glob`.
 
-**Claude Code.** Link both into the user agents directory, then start a new Claude Code process: a running one does not reload agent definitions.
+**Claude Code.** Link all three into the user agents directory, then start a new Claude Code process: a running one does not reload agent definitions.
 
 ```bash
 mkdir -p "$HOME/.claude/agents"
 ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-turn.md" "$HOME/.claude/agents/orchestrator-turn.md"
 ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.claude/agents/orchestrator-step-design.md"
+ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-reader.md" "$HOME/.claude/agents/orchestrator-reader.md"
 ```
 
-**Pi.** Turns run as the host's `general-purpose`, so link only the step-design child. With `PI_CODING_AGENT_DIR` set, both paths start there instead of at `$HOME/.pi/agent`.
+**Pi.** Turns run as the host's `general-purpose`, so link the step-design child and the reader. With `PI_CODING_AGENT_DIR` set, both paths start there instead of at `$HOME/.pi/agent`.
 
 ```bash
 mkdir -p "$HOME/.pi/agent/agents"
 ln -s "$HOME/.pi/agent/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.pi/agent/agents/orchestrator-step-design.md"
+ln -s "$HOME/.pi/agent/skills/orchestrator/subagents/orchestrator-reader.md" "$HOME/.pi/agent/agents/orchestrator-reader.md"
 ```
 
-**If a definition is missing**, the skill stops `blocked` before any plan and prints the link command. It never substitutes `general-purpose`. On Claude Code, `orchestrator-step-design` must be listed with exactly `(Tools: Read, Grep, Glob)`.
+**If the turn or step-design definition is missing**, the skill stops `blocked` before any plan and prints the link command. It never substitutes `general-purpose`. On Claude Code, `orchestrator-step-design` must be listed with exactly `(Tools: Read, Grep, Glob)`.
 
 ### Start checks and headless runs
 
@@ -106,6 +109,15 @@ claude -p "Use the orchestrator skill on /abs/path/plan.md --auto" \
 
 Keep the prompt right after `-p`: `--add-dir` and `--allowedTools` take several values and would swallow a prompt after them. In Git Bash on Windows, a prompt starting with `/` can be rewritten as a path, so start it with words.
 
+**Allow rules for the denial check and the stop observation.** On Claude Code the session runs these two commands for an attempt, and both now carry `--session <id>`: the id of the session that sent the attempt, which after a hand-over is not the current one.
+
+```
+bash <skill dir>/scripts/deny_scan.sh --desc "<call id>" --session <id>
+node <skill dir>/scripts/stop_observe.js cc --stem <stem> --desc "<desc>" --session <id> --task-stop <…> --cause <…> --deadline <…>
+```
+
+A rule that pins these commands without `--session` no longer matches. Where a headless run needs allow rules for them, end each pattern with a wildcard that covers the arguments, for example `Bash(bash */orchestrator/scripts/deny_scan.sh *)` and `Bash(node */orchestrator/scripts/stop_observe.js *)`. These two patterns are untried on a real host (`LIMITS.md`).
+
 Nobody answers a headless run: without `--auto` it ends at the presented plan, a gate or decision question ends the session with the run waiting, and an approval it cannot get stops it `needs-human`. **Prefer a fresh session**: from the invocation until the session ends, the skill's rules about the target hold.
 
 ## Invoking it
@@ -118,7 +130,7 @@ Claude Code: `/orchestrator path/to/plan.md`, or "Use the orchestrator skill on 
 - **The steps are the numbered list, as written.** A step starts at the beginning of a line with `1.` or `1)` and a space, and runs to the next numbered line, nested lists included; the last step runs to the end of its section (or file), so put nothing after the list there. Only numbered lines at the start of a line and outside code fences start a step. The session names the section holding the list (by its heading), or the whole file.
 - **No list line at all**: the document is one step, its whole text.
 - **Bullets only** (`-`, `*`, `+`, no numbered line): refused. Number the steps or launch with `--plan`; the session never numbers them.
-- **A todolist in your launch message** is saved unchanged as `<run dir>/input-todolist.md` and used as the document.
+- **A todolist in your launch message** is your message without its leading tokens (the skill's call, `pj:<name>` and the flags), saved as written as `<run dir>/input-todolist.md` and used as the document. `init` checks that the saved text is a contiguous part of `request.md` and refuses it otherwise (exit 64), so the session cannot write a todolist of its own.
 - **`Common to every step:`.** Text before the first numbered line is ordinary context, which turns read through the document. When the first such line that is neither blank nor a heading reads exactly `Common to every step:`, the lines after it, up to the first numbered line, go into every turn's prompt. The mark stands alone on its line: `Common to every step: run the tests` is ordinary context. A mark with nothing after it is refused as a fault in your document.
 
 ```markdown
@@ -149,18 +161,24 @@ Before any plan, the session rejects the input, writing nothing, when:
 | Flag | What it does |
 |---|---|
 | _(none)_ | The plan is presented and waits for your execution command. |
-| `--auto[=N]` | The first plan starts unpresented, and so do up to `N` plans made again for any cause but a changed model resolution. `--auto` = 2; `--auto=0` lets only the first go. Only exactly pinned plans qualify (see "Approving and running"). |
+| `--auto[=N]` | The first plan starts unpresented, the steps the step-design child wrote included (`Start: automatic`), and so do up to `N` plans made again for any cause but a changed model resolution. `--auto` = 2; `--auto=0` lets only the first go. Only exactly pinned plans qualify (see "Approving and running"). |
+| `--replans=N` | The first plan is presented. After you approve it, up to `N` plans made again start unpresented. Not together with `--auto`. With neither flag the limit is 0, or 2 when the plan's source is a taskflow task's Next Steps. |
+| `--until=<step>` | Only when starting a presented plan: run the steps through that number, then wait and ask (see "Execution commands"). |
+| `--release-gates[=<turn key>,…]` | Only when starting a plan: answer human gates in advance, all of them or those whose target is a listed turn (see "Human gates"). |
 | `--plan` | The step-design child decides the steps from whatever you gave. The plan is presented; a later execution command runs it. |
 | `--roles`, `--roles=always` | A role is inferred for every turn. By default none is, and a role your todolist states is kept. |
 | `--workflow=<name>` | Loads `workflows/<name>.md` as guidance. A spec named in your document counts the same. |
-| `--decider=human\|llm` | Who answers `needs-decision`: you (default), or an inserted `review-dev` decision turn. |
+| `--decider=human\|llm` | Who answers `needs-decision` and a child's other reports you can answer: you (default), or an inserted `review-dev` decision turn, which passes on to you what needs a person. |
 | `--model=<ultra>,<pro>,<basic>` | A model request: three values per effort (an empty slot is no request), or one value for the whole run. |
+
+**How the code reads flags.** The session hands `init` the tokens of your launch message (`--auto`, `--replans`, `--decider`, `--until`, `--release-gates`) as written. `init` checks that each appears word for word in `request.md` (exit 64 otherwise) and reads them itself; the session no longer states what they mean. A token the session leaves out cannot be detected. `--plan --auto` is allowed and runs without a presentation.
 
 There is no `--agent`: use `(agent: NAME)` on a step, or your launch message's words. Flags use `--` because a `mode:` or `role:` token would be taken by the role-mode hook.
 
 **These stop before any plan:**
 
-- `--plan` with `--auto`;
+- `--auto` together with `--replans` (refused with exit 1);
+- a flag token that is not in your launch message word for word (exit 64);
 - `--model=` together with a free-text model request;
 - `--model=` with two values, or four or more;
 - a `mode:` token in your launch message that names an autonomous mode. That token means "do it yourself", and a launch asking for delegated turns cannot carry it.
@@ -179,12 +197,15 @@ There is no `--agent`: use `(agent: NAME)` on a step, or your launch message's w
 
 **Splitting.** A step is split into several turns only where a mode, role or authority, or an explicit model, thinking or agent, cannot hold in one session, or you asked for the split, never on files, tool calls or the name of a deliverable. Each turn of a split gets its own `Part`. For different explicit values, write separate numbered steps.
 
-**What a turn receives:** the `mode:` (and `role:`) header and the mode's rules; `Task:`, the step's text without metadata (and `Part:` for a split); your `Common to every step:` block; for `plan`, `survey` and `execute` turns, a sentence on what you approved; `Context to read:` with its inputs and the document; a project block where it has one; its deliverable path; and its reply contract.
+**What a turn receives:** the call's own text is short: the `mode:` (and `role:`) header and the mode's rules, one sentence telling the child to read its task file first, and the form of its last line. The rest is in the turn's task file in the run directory, `<key>-task.md` (a second attempt of a turn adds an `-attempt<n>` suffix), whose sha256 the attempt's record keeps: `Task:`, the step's text without metadata (and `Part:` for a split); your `Common to every step:` block; for `plan`, `survey` and `execute` turns, a sentence on what you approved; `Context to read:` with its inputs and the document; a project block where it has one; its deliverable path; and its reply contract.
 
 **The reply contract:**
 
 - The reply's last line is the status line; `failed` is for `execute` only.
 - An `execute` turn records its checks under `## Verification`.
+- An `execute` turn runs the checks its step names, where the step names them, and adds only a check whose result changes what it does next. It records each check and its result (or why there is none) under `## Verification`, and names any other check it thinks worth running, with the reason, instead of running it.
+- A small change is made with the file-edit tool; a script is written only to rewrite many files by one rule.
+- The turn is told its deadline in seconds from launch: the host ends it there and no reply remains, so a command that may run long goes to the background and the turn reports before the deadline.
 - A permission denial means `blocked`.
 - An unpermitted irreversible or outward effect (push, publish, delete, send) is not performed: the turn returns `blocked`.
 
@@ -278,13 +299,14 @@ Route: native subagent on Claude Code (available); default agent orchestrator-tu
 Agent orchestrator-turn: found, listed, all tools, without Agent
 Selection s-opus: opus (exact; thinking undisclosed); runtime request "(model: opus)"; harness-ref
 Selection s-pro: sonnet (exact; thinking undisclosed); skill request "profile pro"; harness-ref
-Automatic: none
-Decider: human
+Start: presented (default)
+Re-plans: 0 (default)
+Decider: human (default)
 Cost forecast: source items 3, plan steps 3, delegations 3, parent steps 0, conditional 0, groups 3, step-design launches used 0
 Work place: C:/work/importer
 Changed files: observed in C:/work/importer
 Same todolist: none
-Human gate: turn 02 must be approved by a person before turn 03
+Human gate: turn 02 must be approved by a person before turn 03; basis: "A person approves the design before it is built."
 ```
 
 ### Columns
@@ -301,7 +323,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 | Model | `<selection>: <model> (<match>; thinking <level or state>)`. |
 | Project | The taskflow project, or `none`. |
 | Runs | `always`, or `only when step <n> leaves work` for a step that waits on an earlier step (`(when: N)`, only in `steps.md`): the step is skipped when step N reports `followup <step>: none` and the parent accepted that. |
-| Split | The step-design child's reason for the boundary before the step (`boundary`, `review`, `context`, `parallel`, `capacity`, `deliverable`, `user`, with text); `none needed (marks)` or `(run condition)`; `edited by the user`; else `—`. |
+| Split | The step-design child's reason for the boundary before the step (`boundary`, `review`, `parallel`, `capacity`, `deliverable`, `user`, with text; a name outside this list makes `init` refuse and the step-design child redoes the steps); `none needed (marks)` or `(run condition)`; `edited by the user`; else `—`. |
 
 ### Lines below the table
 
@@ -314,14 +336,15 @@ Human gate: turn 02 must be approved by a person before turn 03
 | `Selection <name>: …; <source> request "<words>"; …` | Where each model came from (`runtime`, `environment`, `skill`), in your words. |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | Is that the model you meant? |
 | `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | Steps written from your document lost a `(model:)`, `(thinking:)`, `(agent:)`, `(pj:)`, `(workflow-step:)` or auto-* mark you wrote (in a continuing plan, on the items its steps come from). Approve only if the steps should run without it. |
-| `Automatic:`, `Decider:` | `none` or `--auto=N`; `human` or `llm`. |
+| `Start:`, `Re-plans:`, `Decider:` | `presented` or `automatic`; the limit of automatic re-plans (0 = none); `human` or `llm`. Each is followed by its source: `<token> from request.md`, `<token> carried from <run>`, `taskflow task default` (re-plans of a taskflow task only), or `default`. |
 | `Cost forecast: …` | Source items, plan steps, delegations, parent steps, groups, step-design launches used. Loop-inserted turns are not forecast (`conditional 0`). |
 | `Work place:`, `Changed files: observed in <repo>` | Where turns work; editing turns' (`execute`, parent step) changed files will be recorded. |
-| `Warning: the changed files of turn(s) … cannot be observed (<reason>)` | No git work tree or no work place: those turns are judged without that evidence. |
-| `Continues:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | A continuing plan (see "After a run"): whether it may start unapproved, the steps that rest on an answer, and parts not matched to the earlier run. |
-| `Same todolist: none` or run directories | Started runs of the same todolist (same text, or same taskflow task file) under `<ws>/tmp/runs/`: the work may be done already. A task's run whose finished work was written back and settled into the task is not listed. |
+| `Warning: the changed files of turn(s) … cannot be observed (<reason>)` | No git work tree or no work place: no snapshot can show those turns' changed files. Where the child's record can be read, the list holds only the files the child wrote with its file tools (scope `tool-calls`); changes made by commands are not in it, and an empty list does not mean nothing changed. |
+| `Continues:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | A continuing plan (see "After a run"): whether it may start unapproved, the steps that rest on an answer, parts not matched to the earlier run, and, for a stopped run, any attempt whose end is not confirmed or any `--until` range still unreleased. |
+| `Same todolist: none` or run directories | Started runs of the same todolist (same text, or same taskflow task file) under `<ws>/tmp/runs/`: the work may be done already. A task's run whose finished work was written back and settled into the task is not listed. A run you approved yourself with an execution command does not stop an automatic start. |
 | `Unmatched runs: N` | Run directories beside this one that could not be read (from an earlier skill version, say). |
-| `Human gate: turn X must be approved by a person before turn Y` | The run waits after X's work is accepted and asks you. |
+| `Unreleased scope: --until=N (…)` | A continuing plan only: the earlier run's `--until` range was not released, and the steps outside it are listed. The plan is presented. |
+| `Human gate: turn X must be approved by a person before turn Y; basis: "…"` | The run waits after X's work is accepted and asks you. The line quotes the step text the gate comes from: check that it is yours. |
 
 ### What the session writes below
 
@@ -337,12 +360,13 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 - with `--plan`;
 - when you asked in words for other steps after a plan was presented;
-- in a follow-up run built on a workflow spec;
-- in a plan continuing a re-planned run.
+- in a follow-up run that asks for work no document or earlier list states (with or without a workflow spec);
+- in a plan continuing a re-planned or stopped run.
 
 **The child.**
 
-- It runs as `orchestrator-step-design` at effort `ultra`. A non-`exact` model match waits for your approval, even under `--auto`.
+- It runs as `orchestrator-step-design` at effort `ultra`. A non-`exact` model match waits for your approval, even under `--auto`. A whole-run or `ultra` model request of yours applies to it as to a turn.
+- When its model cannot be resolved, the run stops `blocked` before any plan and names two ways out: fix the `ultra` setting, or name a model in this launch (a request in the launch beats the environment's setting). It never falls to a lower source, and the session does not write the plan itself unless you ask it to.
 - Its deadline is 1200 seconds, fixed.
 - On Claude Code it does not see your conversation; the session gives it a file with your words. On Pi it inherits the conversation.
 - The code checks its reply. A child that held more than read tools is refused: check your working tree before planning again. An untaken reply gets one more launch; a second failure stops the run `needs-human`. Nothing of the child enters the ledger.
@@ -364,7 +388,7 @@ The table shows only first lines, so read `steps.md` before approving.
 
 ### Execution commands
 
-An execution command is your message asking to run a presented plan: a reply to the presentation, or a later message in the same session. From another session, only a message naming the plan's run directory counts; that session runs its own start checks first, and a different host or starting directory stops it `blocked`. When the session cannot tell which plan you mean, it shows the table again and waits. It never records an approval you did not give; without `--auto`, a plan left waiting is a correct result.
+An execution command is your message asking to run a presented plan: a reply to the presentation, or a later message in the same session. From another session, a message naming the plan's run directory counts, or one of that run's record files (`<plan>-table.md`, `steps.md`, `request.md`, `init-input.json`, `ledger.jsonl`, `remaining.md`; a deliverable is an input document instead). That session runs its own start checks first, and the code reads the run's state and returns one action (see "Continuing a run from another session"). The run directory must sit directly under `<ws>/tmp/runs`, `<ws>` being the starting directory of that session. When the session cannot tell which plan you mean, it shows the table again and waits. It never records an approval you did not give; without `--auto`, a plan left waiting is a correct result.
 
 **`approve` refuses:**
 
@@ -372,16 +396,37 @@ An execution command is your message asking to run a presented plan: a reply to 
 - **A plan whose todolist another run started** after this plan was presented: the run stops `needs-human`.
 - **A plan already started:** the session just runs it.
 
+**Limiting the work.** When your execution command limits the work to the first N steps of the presented plan ("run through step 10"), the session approves with `--until N`; when the scope is unclear or cannot be said that way, it asks before approving. Steps after N are not sent. When the steps through N are done the run waits and asks whether to go on: approve lifts the limit, reject re-plans, and "stop" ends the run. The code cannot tell that the session misread your range: `approve` and `report` print the range that was applied, so check it. A run that re-plans or stops while its range is still unreleased gets a continuing plan that is presented and waits for you, never started on its own; the range itself is not carried, so give it again in that approval if you want it.
+
+### Continuing a run from another session
+
+A plan or a run can be taken up in a new session by naming its run directory (or a record file), for example after the first session was closed. The code decides by the run's state, and the session does what it returns:
+
+| The run's state | What happens |
+|---|---|
+| Presented, not started | Your message is the execution command: the table is pasted and the run starts without waiting. A plan that a newer plan for the same todolist replaced is refused, naming the newer run. |
+| Going or waiting, no attempt of unknown end | The run goes on from its next action. |
+| Going, with an attempt whose end is not confirmed (a reservation still valid, a call sent with no reply, an abandoned attempt, an unconfirmed stop) | Not taken over: the session names the attempt and, for a reservation alone, when it expires. An expiry does not mean the child stopped. |
+| Re-planned, not yet continued, or stopped with turns left | A continuing plan (see "After a run"). |
+| Ended, with the task write-back not done or only `settle` left | The write-back, or `settle` alone when the body is already replaced. |
+| Otherwise ended | The report, with a note that the run is over. |
+
+- **The driving session.** The code records which session drives a run and the time of each hand-over (the id comes from `CLAUDE_CODE_SESSION_ID` on Claude Code, `PI_SESSION_ID` on Pi; where it cannot be read the check is skipped and the report says so). A message in another session that tries to go on without taking the run over is refused, naming the driving session; so is the approval of a plan another session started. Closing the first session in the middle of a turn leaves that attempt unknown, so the run cannot be taken over until the reservation expires.
+- **Another host.** Pi and Claude Code do not keep separate runs. A run can go on in the other harness when every model request of its turns still resolves exactly on the new host and every agent passes that host's checks (the model id may change); the code records the move (`rebind`), prints each turn's old and new model, and asks nothing. If one request does not resolve, the code names the turn and the run goes on only in its first harness, or in a new plan. A call a host refused is not moved to another host. On Claude Code, the denial check and the stop observation of a taken-over run read the transcript of the session that sent the attempt, and while one is still pending the run is not moved to Pi.
+- **Flags.** A start by run directory accepts `--until` and `--release-gates` only; plan-deciding flags (`--auto`, `--replans`, `--decider`) are ignored and named as `ignored-flags`. To change them make a new plan.
+- **For a taskflow task**, see "Taskflow project context".
+
 ### Under `--auto`
 
-The first plan starts unpresented, and the session names `r0-table.md` in its first report. The plan is presented instead, or a headless run stops `needs-human`, when:
+The first plan starts unpresented (the steps the step-design child wrote under `--plan` included), and the session names `r0-table.md` in its first report. Up to the `Re-plans:` limit, plans made again start unpresented too. The plan is presented instead, or a headless run stops `needs-human`, when:
 
 - a resolution is not `exact`;
 - an agent declares another model;
 - the steps lost a mark your document gives (`Warning: marks the document gives and no step carries`);
-- a continuing plan cannot be matched to its earlier run, or was not granted an automatic start.
+- a continuing plan cannot be matched to its earlier run, the re-plan limit is used up, the plan is stale, or a `--until` range is still unreleased;
+- the plan continues a stopped run: `--auto` alone never starts it (see "After a run").
 
-If `Same todolist:` names a started run, the run stops `needs-human` before any turn. Steps the step-design child wrote ride `--auto` only in a continuing plan, and each such turn is told that work your document does not ask for is not approved.
+If `Same todolist:` names a started run that you did not approve yourself with an execution command (the runs of one chain count together), the plan is presented instead and a headless run stops `needs-human` before any turn; the first plan of a new chain that lists an unsettled run is presented once, even under `--auto`. Each turn made from steps the step-design child wrote is told that work your document does not ask for is not approved.
 
 ### Launching the same input again
 
@@ -391,7 +436,7 @@ Suppose a plan of this session waits presented for an input, and you launch that
 - **with `--auto`**, that is another launch setting, so a new plan is made. It is the first plan of this launch, so `--auto` approves it, and a check that stops an automatic start shows it and waits. The plan that waited stays unapproved, and once the new plan has started, approving the old one is stopped `needs-human`;
 - **with `--plan`**, a new plan is made.
 
-Other settings make a new plan.
+Other settings make a new plan, `--replans=N` and `--decider` among them. A plan's flags are fixed once it is made.
 
 ### Changing a presented plan
 
@@ -405,7 +450,7 @@ Every new plan is presented. If your message also asks to run it, the session do
 
 ## While it runs
 
-The session loops: it asks the code for the next action, carries it out with the host's tools, records what it saw, and asks again. On Claude Code it ends its turn while turns run and wakes on a completion notification or a watchdog verdict, so you can type meanwhile. Ask for the report at any time.
+The session loops: it gets the next action from the code, carries it out with the host's tools and records what it saw. `record` returns the next action in the same answer, so the session asks for one separately only at the start of a run or when none came back. One input file may hold several facts as an ordered array: the code appends them in order, and on a refusal keeps the earlier ones and names what it appended, so the session deals only with the rest. When the batch holds your decision, no next action follows: the session applies your ruling first and then asks. A `response` may leave out its copy of the reply when the code can read the child's own record; where it cannot, the code refuses and asks for the copy. On Claude Code it ends its turn while turns run and wakes on a completion notification or a watchdog verdict, so you can type meanwhile. Ask for the report at any time.
 
 ### Groups
 
@@ -418,40 +463,74 @@ A step saying a person must approve work before later steps go on (a design befo
 - **approve**: the held turns start, each told that a person approved that work;
 - **reject**: the run re-plans, with the work you ask for in the next plan.
 
+The code builds the question and the session pastes it unchanged, never a bare path: the target step's first line, the gist of its accepted reply, the deliverable's `## Decision request` verbatim when it has one, one line with how many claims a reader found in the deliverable with checked quotes and the path of its answer file, which you open to read them ("Reading a deliverable"), the first line of the step the gate holds, and the two answers. A gate nobody answers does not stop the work being written back into a taskflow task: the item stays in its Next Steps.
+
+**Where a gate comes from.** Every gate carries a `basis`: a passage of the target or held step's own text, quoted on the `Human gate:` line of the plan table. `init` refuses a gate whose basis is not in that text. You see before approving whether the gate came from your document.
+
+**Answering before the work is done.** `--release-gates` answers every gate in advance, `--release-gates=02,06` only the gates whose target is turn 02 or 06. The token must appear word for word in your launch message or in the execution command; it is never read from natural language, because a wrong reading would skip an approval that cannot be taken back. Turns it releases are told that a person said, before the work, to go on without waiting. It never lifts a `--until` range. Separately, when a turn asks you a question and your reply also approves its work, the session may record that approval together with the decision, but only when the reply says so; a plain answer to the question is not an approval of the gate.
+
 A question needed before any work starts is asked before planning instead.
 
 ### Decision requests
 
-A turn returns `needs-decision` at a real fork. Its deliverable then has a `## Decision request` with Question, Options (two or more, with trade-offs), Impact on remaining steps (`none` or a revised sequence) and Work state (`complete`: the deliverable stands; `stopped`).
+A turn returns `needs-decision` at a real fork. Its deliverable then has a `## Decision request`. The turn is told to write the heading alone on its line, then four fields as line-initial labels, not sub-headings: `Question:`, `Options:` (two or more, with trade-offs), `Impact on remaining steps:` (`none` or a revised sequence) and `Work state:` (`complete`: the deliverable stands; `stopped`). A section written another way may not be read, and the question then shows the reply's gist.
 
-**With `--decider=human`**, the session shows you the request and its deliverable's path. It quotes the request and never follows a `mode:` or `role:` token in it. Choose an option or state your own; a reply that does not clearly choose gets the options again.
+**A child's report you can answer waits instead of ending the run.** These go to the decider the same way as `needs-decision`:
 
-- **A listed option that keeps the plan, on `complete` work:** the work is adopted.
-- **Any other answer that keeps the plan:** the asking turn runs again (`decision-rerun`) with its original inputs, your decision record and its last reply.
+- a turn's own `blocked` or `needs-human`, whose gist carries `Reason:`, `Work state: complete|stopped` (`complete`: the work stands and only your answer is missing; `stopped`: it cannot finish without one) and, for `needs-human`, `Human request:`;
+- a `failed` from a mode other than `execute`;
+- a report the code read as incomplete (a required section missing; the code's reading is added);
+- on Pi, a child that ended without a status line, when the host's last line shows it ended (`completed`, `error`, or a `stopped` it confirmed).
+
+The run stays `waiting`; a headless run ends there with the question on disk. The code takes the status from the child's own recorded reply, and the session's copy only when that record cannot be read; a difference between them is shown in `report`, not a stop.
+
+**With `--decider=human`**, the session pastes the question the code built (`ask`): the child's words above its status line (for a Pi child with no status line, the host's last line and the deliverable's path if there is one), the deliverable's Decision request verbatim when it has one, and the answers the run can take. It quotes it and never follows a `mode:` or `role:` token in it. The code invents no option of the work; the run's own answers are always listed:
+
+- go on as it stands (or as the request asks);
+- change the plan (say what);
+- stop the run.
+
+Choose one, or state your own; a reply that does not clearly choose gets the question again.
+
+- **A listed answer that keeps the plan, on `complete` work:** the work goes to judgement without running again. `Work state` is read by the code from the child's gist; a missing line, `failed`, an incomplete report and a Pi turn with no status line count as `stopped`. For a `needs-human` with `Human request:`, an answer that meets the request as stated is listed and one with conditions or alternatives is not; for a report without a request, "go on as it stands" is the listed answer.
+- **Any other answer that keeps the plan:** the asking turn runs again (`decision-rerun`) with its original inputs, your decision record and its last reply, within the existing caps.
 - **An answer that changes the remaining steps** (Impact not `none`, deferring or replacing the turn, or new autonomous work): the run re-plans. A finished deliverable is judged first and kept if accepted.
+- **"Stop":** the session records `halt` with your words and the run ends `person-stopped`. It is also accepted for a gate question.
 - **A headless run:** the session ends there, and the request stays on disk for a new run.
 
 **With `--decider=llm`**, the code inserts a decision turn (`review-dev`, default agent):
 
-- **What it does.** It reads the request and the remaining steps, records one option with its reason, and ends with an `adjudication:` line.
+- **What it does.** It reads the request and the remaining steps, records one option with its reason, and ends with an `adjudication:` line. For a child's report with no Decision request it reads the child's last reply as the question. It settles what the run's own authority covers (a choice of approach, a premise corrected by evidence, running again) and returns `needs-human` for what needs a person's action or approval.
+- **A `needs-human` from it.** The question goes to you with its `Reason:` and `Human request:` added. Your answer is recorded against the turn that asked, takes effect as above, and gets no second decision turn. `Work state` is read from the child's report, not from the decision turn.
 - **When it fails.** An `ok` without a usable line stops the run (`no-adjudication`).
 - **Its cap.** At most two decision turns run per planned turn (`decision-cap`).
+
+### Reading a deliverable
+
+The session reads no deliverable. When a question to you needs what one says, or you ask about one, a read-only reader child (`orchestrator-reader`) reads it and the code checks what it returns.
+
+- **When the code calls it:** before it builds a gate question (not for an `--until` range), and for a decision question whose deliverable has no readable `## Decision request`. It is not called before each acceptance judgement, only once per question, and not for a deliverable that is missing or empty.
+- **When you ask:** ask about a deliverable during a run or after it. The session hands your words to the reader and pastes the checked answer with its quotes.
+- **What the answer is:** one sentence per claim, each with one or more exact quotes from the named file and their line numbers. The code finds each quote in the file, line ends read as LF, and gives the lines where it found it; a quote not in the file is dropped, and so is a claim left with no quote, with the number dropped written at the top of the answer. A question waiting for your answer carries only these counts and the path of the answer file; when you ask yourself, the session pastes the whole answer. What the reader did not find is a separate line, `Not written: <item>`, of which the code checks only the form: it does not show that the deliverable lacks the item, and the question says the reader found nothing and that this was not checked.
+- **When it fails:** an answer with nothing left after the check gets one more launch with the reason; after a second refusal the question says the deliverable could not be read and gives its path. The same happens, with no approval asked and nothing added to the plan, when the reader's model does not resolve `exact` or the reader cannot run. A reader that held more than read tools is `blocked`: its answer is not used.
+- **Its model:** always `pro` (`LIMITS.md`).
+- **What it does not do:** it extracts only. It accepts no work and approves no gate.
 
 ### How the session reads your messages
 
 1. **A designation.** You name an autonomous mode as a token (`mode:execute`), or say "without subagents" or "don't use the orchestrator". The session does that work itself, and presented or waiting runs stay as they are. Without one, autonomous work on the target, reading included, is done only by turns.
 2. **An answer to what waits:** an execution command, a decision or gate answer, approval of the step-design child's model, or a `--plan` answer.
-3. **A question or complaint during a wait:** you get a reply, and the wait stays open.
+3. **A question or complaint during a wait:** you get a reply, and the wait stays open. A question about a deliverable is answered from a reader's checked answer ("Reading a deliverable").
 4. **"The remaining steps should change" during a run:** an interrupt. Sent turns are collected, nothing new starts, and the run re-plans. This is how you change a running plan.
 5. **Other requests for autonomous work:** a follow-up run.
-6. **"Go on" with nothing waiting:** the session says no step is left and treats it as a follow-up run. A task file's `## Next Steps` is never "the next step".
+6. **"Go on" with nothing waiting:** after a stop, a continuing plan of the stopped run; otherwise the session says no step is left and treats it as a follow-up run. A task file's `## Next Steps` is never "the next step".
 7. **A new invocation:** it starts from the beginning.
 
 Interactive dialogues you start are fine if they write and delegate nothing. When the session changes the target itself outside a plan, it records the change in the latest run directory (`direct-actions.jsonl`).
 
 ### Steering a child (Pi)
 
-On Pi the session may steer a running child, as the `subagent` tool's own description directs. A steered child may stop early. Once the host accepts a steer, that attempt's `ok`, `failed` or `needs-decision` counts as `needs-human`, and the run stops after it.
+On Pi the session steers a running child once, when the `subagent` tool reports it due (`steer.due`), with a text the code builds (`steer_message` of the call). The text says the host ends the turn at its deadline: finish if you can; otherwise stop at a safe point, write what is done and what remains into the deliverable, and return `needs-decision` with a Decision request (continue the rest, split it, drop it). A decision turn is told to return `needs-human` instead. A steered child's reply is read like any other: `ok` goes to judgement, `needs-decision` to the decider, `failed` to recovery. The accepted steer is kept as an observation in the judgement material and in `report`, so a reply that stopped early can be told apart. Claude Code has no steer.
 
 ### What the session judges
 
@@ -459,11 +538,13 @@ On Pi the session may steer a running child, as the `subagent` tool's own descri
 
 - the step's text;
 - the reply's status, file and gist, and whether the reply matches the child's own record;
-- on Claude Code, whether the prompt the child received is the one `next` returned (`prompt_sent`: `match`, `mismatch` or `unknown`); a difference is also named in `report` as `Prompt sent differs from the one next returned: <attempts>`;
+- on Pi, whether the host accepted a steer for the attempt;
+- whether the prompt the child received is the one `next` returned (`prompt_sent`: `match`, `mismatch` or `unknown`), read on Claude Code from the transcript and on Pi from the child's session file; a difference is also named in `report` as `Prompt sent differs from the one next returned: <attempts>`. A call that was sent and differs is not stopped or cancelled: the code finds the difference from the child's record;
+- whether the child read its task file: `read`, `not read` (its record can be read and shows no read of that path, by a file tool or by a command that names it) or `unknown` (its record cannot be read). Only `not read` sends the turn to the decision step; `unknown` is shown here;
 - whether the deliverable exists, with its size and headings;
 - its `## Verification` section;
 - on Claude Code, the denial check's verdict;
-- where observable, the commands the child ran (the last 30, each cut at 200 characters) and the files changed in the work place.
+- where observable, the commands the child ran (the last 30, each cut at 200 characters) and the files changed in the work place. Where the work place has no git work tree, the list holds only the files the child wrote with its file tools (scope `tool-calls`); changes made by commands are not in it, and an empty list does not mean nothing changed.
 
 Each fact is marked self-reported, observed or unknown. Diagnosis and decision turns are not judged.
 
@@ -484,9 +565,10 @@ Inserted turns take the key plus a letter (`03a-debug.md`, `03b-execute.md`). Af
 
 ### What stops instead
 
-- **`blocked` or `needs-human` from a turn.** Its gist carries `Reason:`, and `Human request:` for `needs-human`.
-- **A `failed` or rejected turn of a mode other than `execute`.** Only `execute` recovers.
-- **A permission denial.**
+- **A report you can answer** (`blocked`, `needs-human`, a `failed` outside `execute`, an incomplete report, a Pi turn that ended without a status line) does not stop the run: it waits for your answer (Decision requests).
+- **A rejected turn of a mode other than `execute`.** Only `execute` recovers; the run stops (`rejected`).
+- **Other stops stay.** A child that may still be running, a cause already settled (the deadline, a denial, a cap, a refused launch), and a fault in the run's own records.
+- **A permission denial** stops the run.
   - On Claude Code the code scans each turn's transcripts, and those of agents it started, for any refusal: a rule, a hook, the auto-mode classifier, an unapproved prompt. A denied turn is `blocked`, whatever it reported.
   - Turns are told to report `blocked` on a denial and never to get the denied effect another way.
   - On Pi nothing is scannable: a refusal shows only as a refused launch or in the child's report.
@@ -507,16 +589,16 @@ A turn is aborted when its reply has no valid final status line, or when its wat
 
 Only on the judge's `ALLOW` does the turn run once more, writing `…-attempt2.md`. These stop the run `needs-human` instead: an unconfirmed stop, a denial on a stopped turn, a refusal by the judge, or a second abort.
 
-**On Pi** a stop cannot be observed, so an aborted turn stops the run `needs-human` (`stop-unconfirmable`). Running it again is your call, as a follow-up run.
+**On Pi** a stop cannot be observed. When the host's last line shows the child ended (`completed` without a status line, `error`, or a `stopped` it confirmed), the turn waits for your answer like any other report you can answer. When it does not, the child may still be running and the run stops `needs-human` (`stop-unconfirmable`); running the turn again is your call, as a follow-up run.
 
 ### Time bounds
 
-The session sets each deadline from the turn's work.
+The session sets each deadline from the turn's work. Each turn is told its own deadline in seconds from launch (a retry's too), and that a command which may run long goes to the background so it reports in time; the session adds no deadline text to a call.
 
 - **On Claude Code**, deadlines are at most 3300 seconds, and a watchdog gives one of two verdicts:
   - **`TIMEOUT`**: the deadline passed. The run stops (`deadline`) with no restart: split the step.
   - **`STALL`**: no transcript growth for 600 seconds. The turn is handled as aborted. One long tool call looks the same.
-- **On Pi**, the deadline is the call's `timeout`, at most the route's `maxTimeoutSeconds`, and the host ends the child there. A child that ends without a status line stops the run `needs-human`.
+- **On Pi**, the deadline is the call's `timeout`, at most the route's `maxTimeoutSeconds`, and the host ends the child there. A child that ends without a status line waits for your answer, or stops the run `needs-human` when the host's last line does not show it ended (Aborted turns).
 
 ## How a run ends
 
@@ -537,6 +619,12 @@ OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n
 
 **`Parent steps:`** lists steps the session did itself, with their changed files and reports.
 
+**Moves and unknown ends:** each move to another host (time, harness, each turn's old and new model) and each attempt whose end is not confirmed, with its call id.
+
+**Waiting for your answer:** every question nobody has answered (a decision, a gate, a child's report you can answer), each in the form it was asked, so the session pastes it again whenever it comes up and a run's end never leaves one out.
+
+**`writeback=<applies|settle|none>`**, for a run of a taskflow task: `applies` when the task's Next Steps still stand as planned and the code's write-back is yet to be written; `settle` when the body is already replaced and only the settling is left; `none` when neither applies (see the taskflow section).
+
 **`Cost (counted from the ledger and the child records; nothing is estimated):`** lists `Launches` (planned, retries, inserted by kind), `Not launches`, `Human` (answers, and your waiting time where measured), `Parent` (accepted, not accepted, recoveries, parent steps), `Time` (first to last record; children from send to response), `Tokens` (children's input, output and cache tokens, on launches with a matched record) and `Fees` (where child records hold them).
 
 **Not counted:** the session's own tokens and fees, the step-design child's calls (the plan table counts its launches), and in-memory children. Parallel times overlap; `LIMITS.md` (Cost) says what else the numbers leave out.
@@ -545,20 +633,21 @@ OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n
 
 ### Stop reasons
 
-For each cause, the session names the step, the reason in plain words, and the approval or input missing and its form; it never invents a question. A stopped run is over: fix the cause, then ask for a follow-up run.
+For each cause, the session names the step, the reason in plain words, and the approval or input missing and its form; it never invents a question. A stopped run takes no more turns: fix the cause, then ask to continue it (a continuing plan from `remaining.md`, see "After a run") or for a follow-up run.
 
 | Reason | What happened → what you do |
 |---|---|
-| `reported` | The turn ended `blocked` or `needs-human`, by its report or the code's reading (a denial, a missing required section, a steer, a `failed` outside `execute`). → Supply what the session's stop message names (the child's `Reason:` or `Human request:` when it gave them). |
+| `reported` | The code made a turn `blocked` for a denial it found, whatever the turn reported; the session quotes the child's gist, which may not name the denial. → Change the permission. A child's own `blocked` or `needs-human` does not stop here: it waits for your answer. |
+| `person-stopped` | You told the run to stop at a question (`halt`). → Nothing; ask for a follow-up run to go on. |
 | `rejected` | A non-`execute` turn was not accepted, or its deliverable is missing or empty. → Sharpen the step or its inputs. |
 | `recovery-cap` | Two recovery cycles did not fix it. → Read the `debug` deliverables; fix or split. |
 | `decision-cap`, `no-adjudication` | Decision turns did not settle it. → Decide yourself. |
 | `deadline` | Out of time. → Split the step. |
 | `launch-refused`, `relaunch-cap` | The host refused a launch (quoted), or rejected it twice. → Fix the permission, route or host. |
-| `stop-unconfirmable` | On Pi, a turn ended without a status line. → Check what it left; rerun if safe. |
+| `stop-unconfirmable` | On Pi, a turn ended without a status line and the host's last line does not show it ended. → Check what it left; rerun if safe. |
 | `stop-unconfirmed`, `stop-not-denial`, `restart-cap`, `restart-refused` | On Claude Code, an aborted turn's stop was unconfirmed, showed a refusal that may be the stop itself, aborted again, or the judge refused. → Check what it changed. |
-| `reservation-expired`, `abandoned` | A call was not confirmed sent within 120 seconds, or the session gave up an attempt (unknown whether sent, never returning, or its watchdog refused). → Check whether the child ran; see "Setup" for the watchdog. |
-| `conflicting-results`, `record-mismatch`, `late-reply` | A recorded reply contradicts another reply, the child's own record, or a recorded stop. → Inspect the attempt first. |
+| `reservation-expired`, `abandoned` | A call was not confirmed sent within 120 seconds, or the session gave up an attempt (unknown whether sent, never returning, or its watchdog refused). → Check whether the child ran; see "Setup" for the watchdog. A continuation of such a run is presented with a warning and needs your approval. |
+| `conflicting-results`, `late-reply` | A recorded reply contradicts another reply or a recorded stop. → Inspect the attempt first. A reply that differs from the child's own record is not a stop: the record decides, and the difference shows in `report`. |
 | `no-eligible-turn` | No turn of the current group could start. → Read the report's table. |
 
 ## After a run
@@ -581,17 +670,19 @@ Running turns are collected and the run ends. `<run dir>/remaining.md` holds `##
 - **Gates**: every unresolved gate carries over.
 - **Table**: `Continues:`, `Basis:` and any unmatched-part `Warning:` lines.
 - **Once only**: a run can be continued only once.
-- **Starting**: it starts unapproved only when the first launch had `--auto`, re-plans are left, the cause was not a changed resolution, and no warning says it waits. Otherwise it is presented.
+- **Starting**: it starts unapproved only when the run's `Re-plans:` limit (from `--auto`, `--replans=N`, or the default 2 for a taskflow task's Next Steps) has one left, the cause was not a changed resolution, the plan is not stale, no `--until` range is still unreleased, and no warning says it waits. A re-plan you caused (a rejected gate, your interrupt, your answer) uses the limit too. Otherwise it is presented.
+
+**A run that stopped.** When `next` stops a run whose source is a document it writes `<run dir>/remaining.md`, built as for a re-plan. Asking to continue makes a continuing plan from it: the new `request.md` is the old one plus your words, and a step that your words add beyond the document is marked `(basis: request)`. Your request starts the plan without a second approval (the table is pasted, not waited on) only when the table has no ambiguity, every selection is exact, the stopped run holds no attempt whose end is unconfirmed (`reservation-expired`, `abandoned`, a Pi `stop_unconfirmed`) and no `--until` range is unreleased. Otherwise it is presented with a warning and you approve it yourself. It does not use the re-plan limit, and `--auto` alone never starts it. A taskflow task's stopped run is written back into the task's Next Steps, and the next plan starts from them (its step-design child also reads the stopped run's `remaining.md`); when the write-back was refused and Next Steps still stand as planned, the continuing plan is used instead, and the task's Next Steps stay as they are until that run ends.
 
 ### Follow-up runs
 
 A request for more autonomous work after a run ended, stopped or re-planned starts a **follow-up run**: a new run in the same session with its own plan and approval. It never changes the earlier plan.
 
-- **Carried**: `--workflow`, `--decider`, `--roles`, and your model, thinking and agent requests. A request in the follow-up message replaces the carried one. `--auto` is never carried: a follow-up plan is always presented.
+- **Carried**: `--workflow`, `--decider`, `--roles`, and your model, thinking and agent requests. A request in the follow-up message replaces the carried one. The plan flags (`--auto`, `--replans`, `--decider`) are carried too unless the follow-up message gives its own, so a follow-up of an `--auto` run starts unpresented. `--until` and `--release-gates` are never carried: step numbers and gates belong to one plan.
 - **Its todolist**, the first case that applies:
   1. **You supply one**: a document, a task file's name, or text stating the work ("go on" and "implement it" state none).
   2. **An earlier deliverable holds a numbered list**: the one you name, else the last accepted `plan` deliverable, taken as written.
-  3. **A workflow spec is active**, you asked for work, and nothing carries a list: the step-design child builds steps on the spec. Without a spec, the session asks for a todolist or `--workflow`.
+  3. **You asked for work and nothing carries a list**: the step-design child decides the steps, on the spec when one is active, reading the earlier run's table and the deliverable you name (else the last accepted one) by path. The session asks for a todolist only when you asked for no work, and never writes one itself.
 - **Earlier deliverables** reach new turns by path, through the document or the step text.
 
 ### A re-plan never continued
@@ -604,9 +695,10 @@ If a re-planned run never got its continuing plan, a later launch on the same to
 
 - Item n is step n (bullets allowed); Step 0 and the metadata rules apply. The slug is the task file's name without its date and extension, and the session names the task and when it was linked below the table.
 - No linked task, two tasks linked at the same time, a linked task outside `1_in_progress/` (move it there), or a task with no or empty Next Steps stops the run; the session never picks another task.
-- If `Same todolist:` names an earlier run of this task file, the session warns that these steps may have run, and `--auto` refuses to start.
+- **One launch for the task.** Before planning, the code (`resume --project`) looks at the runs of tasks in the project's `1_in_progress/` and returns one action: a presented plan not yet approved starts (table pasted, not waited on; a guard that would stop an automatic start, such as an inexact selection, presents it instead), a waiting run goes on, a re-planned or stopped one gets its continuing plan, an ended one with a write-back left gets it (`settle` alone when the body is already replaced). One candidate acts; several are listed for you to choose from (a headless run stops `needs-human`); none leaves a new plan from the task's Next Steps, presented, with up to 2 automatic re-plans.
+- If `Same todolist:` names an earlier run of this task file, the session warns that these steps may have run, and an automatic start is refused unless you approved that run yourself.
 - **While the run is going**, from the presentation of its plan until it ends or stops (after a re-plan, until the run that continues it does), the session leaves the task's `## Next Steps` as they are, though taskflow's guidelines otherwise have them rewritten after every turn that advances the task. The run reads them as its source: a change keeps the plan from starting and its work from being written back.
-- **After the run ends or stops**, the session writes its work back into the task: it replaces the task's `## Next Steps` with what the code prints (the items the run, and any run it continues, finished are removed; the numbered ones left are renumbered from 1). An item is removed only when every step made from it was completed, so an item with a dialogue step (`discuss`, …), which no run does, stays. With every item finished, the section keeps only the text that stood before the list, or nothing: an empty Next Steps is taskflow's own completion signal. The rest of the task file, its `updated:` date and its log among them, follows taskflow's own rules. When none of the items left was started, the session then settles the run, and later plans of this task no longer name it under `Same todolist:`. The code refuses the write-back, and the task file stays as it is, when the Next Steps were edited after the run was planned, the task file moved to another folder, a step does not name the task items it comes from (in a `steps.md` you edited), a human gate of the run still waits for an answer, or the run stopped holding an answer that changes its remaining steps and that no re-plan took up (a decision, a rejected gate or your interrupt, recorded before the run stopped): carry that answer into the Next Steps yourself. In each case the session says why in its end report, and later plans of this task still name the run under `Same todolist:`. A run that re-plans writes nothing back; the run that continues it does.
+- **After the run ends or stops**, the session writes its work back into the task: it replaces the task's `## Next Steps` with what the code prints (the items the run, and any run it continues, finished are removed; the numbered ones left are renumbered from 1). An item is removed only when every step made from it was completed, so an item with a dialogue step (`discuss`, …), which no run does, stays; so does an item whose work waits for a gate's approval that was never given (the gate's target did not finish, finished unanswered, or is a carried gate still unresolved). With every item finished, the section keeps only the text that stood before the list, or nothing: an empty Next Steps is taskflow's own completion signal. The rest of the task file, its `updated:` date and its log among them, follows taskflow's own rules. When none of the items left was started, the session then settles the run, and later plans of this task no longer name it under `Same todolist:`. The code refuses the write-back, and the task file stays as it is, when the Next Steps were edited after the run was planned, the task file moved to another folder, a step does not name the task items it comes from (in a `steps.md` you edited), or the run stopped holding an answer that changes its remaining steps and that no re-plan took up (a decision, a rejected gate or your interrupt, recorded before the run stopped): carry that answer into the Next Steps yourself. In each case the session says why in its end report, and later plans of this task still name the run under `Same todolist:`. `report` says which step applies (`writeback=`, in the report section). A run that re-plans writes nothing back; the run that continues it does.
 - Text that only narrows the steps ("only the tests") is a scope hint; text stating work is its own todolist. Follow-up runs do not apply this on their own.
 
 **A turn's project** is the first of these that applies:
@@ -652,7 +744,7 @@ The date is the local date when making the plan. The slug is the input file's na
 | `r0-table.md` | The plan table. |
 | `r0-task-sources.json` | The steps as the code read them. It is checked against the plan before each call, and a change stops the run. |
 | `<key>-<mode>.md` | A deliverable, with no `auto-` prefix (`03-execute.md`). Later attempts are `-attempt<n>.md`; inserted turns are `03a-debug.md`, `03b-execute.md`. |
-| `<key>-reason.md`, `<key>-decision-<n>.md`, `<key>-remaining.md`, `remaining.md` | A rejection reason; a decision with its answer; a decision turn's remaining steps; the work left after a re-plan. |
+| `<key>-reason.md`, `<key>-decision-<n>.md`, `<key>-remaining.md`, `remaining.md` | A rejection reason; a decision with its answer; a decision turn's remaining steps; the work left after a re-plan or a stop (the continuing plan of a stopped document run reads it). |
 | `…-last-reply.md`, `…-tree-before.json` | An attempt's last reply; the work tree before an editing turn. |
 | `<key>-<n>-stop.json`, `-evidence.json`, `-judge-prompt.md`, `-judge.md` | Claude Code: a stop observation and the restart judge's records. |
 | `direct-actions.jsonl`, `worktree.md` | The session's own changes outside a plan; a worktree this run owns. |
@@ -667,7 +759,8 @@ The date is the local date when making the plan. The slug is the input file's na
 ## What it does not do
 
 - **No rollback or checkpoint around `execute` turns.** Working-tree safety is your git hygiene.
-- **No interruption inside a running step, and no resume.** A follow-up run is a new run.
+- **No interruption inside a running step.** A turn already running is waited on, never cut. A run goes on from its next action ("Continuing a run from another session"); a stopped run is continued only by a new continuing plan.
+- **No migration of earlier runs.** This version changed the ledger's records (the plan, the start, the reservation, and the new `drive` and `rebind` records). A run begun before it that is waiting, unapproved or not yet continued is no longer read: finish or drop it before you install this version. Nothing converts a ledger, and `Same todolist:` only counts such a run.
 - **No version pinning.** An edit to the installed skill reaches every running run and every waiting plan.
 
 ## Related docs

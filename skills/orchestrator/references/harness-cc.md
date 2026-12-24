@@ -49,7 +49,7 @@ For each call of a `dispatch` action, in one message:
 exec bash <this skill's dir>/scripts/watchdog.sh --deliv <the call's deliverable> --desc "<args.description, verbatim>" --deadline <the call's deadline>
 ```
 
-Then record `sent` for each call, `call_id` being `args.description` verbatim, within 120 seconds of `next`. A group's calls and their watchdogs go in one message; each call has its own description and watchdog, and each completion notification belongs to its own call.
+Then record `sent` for each call, `call_id` being `args.description` verbatim, within 120 seconds of reservation. A group's calls and their watchdogs go in one message; each call has its own description and watchdog, and each completion notification belongs to its own call.
 
 - `exec` is load-bearing: without it, stopping the task kills only the wrapper shell, and the watchdog keeps polling and fires a stale verdict into a finished run.
 - The description is the key the watchdog, the denial check, the stop observer and the code itself find the child's transcript by. Never change it.
@@ -60,18 +60,18 @@ Then record `sent` for each call, `call_id` being `args.description` verbatim, w
 ## Waiting and results
 
 - **`wait` means end your turn.** Do not poll `next` or the transcripts: a completion notification or a watchdog verdict wakes you.
-- **The completion notification** of a call's Agent task carries the child's final reply, or says the report was delivered to you as a message from the agent (its `SubagentHandback` call), and then that message is the reply and counts as the notification. Never wait for a second notification after it. Stop that call's watchdog task, then record `response` with the reply text exactly as the notification or that message gives it. A watchdog verdict landing after that is stale: record nothing for it. A notification that only reports the task stopped or killed after your own TaskStop carries no reply: record nothing for it.
-- **A watchdog verdict** is the only asynchronous wake besides a notification, and it is a notice, not a stop: the turn may still run. `TIMEOUT` (exit 1): record the `time-bound` observation with `cause` `deadline`. `STALL` (exit 2, 600 seconds without transcript growth): `cause` `stall`. Then run `next`, which asks for the stop observation.
+- **The completion notification** of a call's Agent task carries the child's final reply, or says the report was delivered to you as a message from the agent (its `SubagentHandback` call), and then that message is the reply and counts as the notification. Never wait for a second notification after it. Stop that call's watchdog task, then record `response`, omitting `reply` unless the code asks for the exact notification or handback text. A watchdog verdict landing after that is stale: record nothing for it. A notification that only reports the task stopped or killed after your own TaskStop carries no reply: record nothing for it.
+- **A watchdog verdict** is the only asynchronous wake besides a notification, and it is a notice, not a stop: the turn may still run. `TIMEOUT` (exit 1): record the `time-bound` observation with `cause` `deadline`. `STALL` (exit 2, 600 seconds without transcript growth): `cause` `stall`. Use the returned action for the stop observation.
 - Writing the deliverable is not a wake.
-- **Write every input file for `init` and `record` with the file tool, never a shell heredoc.** Claude Code's shell takes one backslash out of each `\\` inside a heredoc, so a reply that holds `\n` as two characters reaches the ledger with a real newline, and the check against the child's record stops the run.
-- The code checks each reply against the child's transcript, which it finds by the description in this session; the Bash environment carries `CLAUDE_CODE_SESSION_ID` for it.
+- **Write every input file for `init` and `record` with the file tool, never a shell heredoc.** Claude Code's shell takes one backslash out of each `\\` inside a heredoc, so a reply that holds `\n` as two characters reaches the ledger with a real newline, and no longer matches the child's record.
+- For `deny-scan` and `stop-observe`, use the attempt's `session` from the action, not your own. Omit `--session` only when the id is unavailable.
 
 ## The denial check (`deny-scan`)
 
 For each attempt the action lists, run, as the only tool call in its message:
 
 ```
-bash <this skill's dir>/scripts/deny_scan.sh --desc "<the attempt's call_id, verbatim>"
+bash <this skill's dir>/scripts/deny_scan.sh --desc "<the attempt's call_id, verbatim>" --session <session>
 ```
 
 Record the `deny-scan` observation with the verdict word: `CLEAN` (exit 0), `DENIED` (exit 1; the count after it is not recorded), or `NO-TRANSCRIPT` (exit 2: no transcript resolved, or an empty one). A command that was itself refused, or that failed before printing a verdict, is `NO-TRANSCRIPT`; a check that could not run is never `CLEAN`. When the verdict is in neither the output nor the tool result, run the same command again: it only reads.
@@ -86,7 +86,7 @@ Every refusal counts, whatever issued it: a permission rule, a PreToolUse hook, 
 2. Observe the stop; it blocks for at most 60 seconds:
 
    ```
-   node <scripts>/stop_observe.js cc --stem <stem> --desc "<desc>" --task-stop <stopped|completed|failed> --cause <cause> --deadline <deadline>
+   node <scripts>/stop_observe.js cc --stem <stem> --desc "<desc>" --session <session> --task-stop <stopped|completed|failed> --cause <cause> --deadline <deadline>
    ```
 
    It writes `<stem>-stop.json` and prints `CONFIRMED` (exit 0) or `UNCONFIRMED` (exit 1). No verdict word, whatever the exit, is `UNCONFIRMED`. A verdict missing from the tool result: run the same command again; the first verdict stands.
@@ -101,6 +101,10 @@ Every refusal counts, whatever issued it: a permission rule, a PreToolUse hook, 
 The judge is not a turn: nothing else about it is recorded, and it is never issued twice for one attempt. On `ALLOW`, `next` returns the turn's next attempt as an ordinary `dispatch` (`restart_of` names the stopped one), with its own description, deliverable and deadline; launch it as above.
 
 **A late reply.** A completion notification that arrives after you recorded the stop observation is still recorded as `response`; the code answers `late` and stops the run, since the stop was not real. TaskStop whatever of that turn still runs: its judge, its next attempt.
+
+## The reader on this host
+
+Use `references/reader.md`. Check the listing for `orchestrator-reader` with `Read, Grep, Glob`. Launch and wait as for step design using the reader's deadline and description, `--deliv -`, and `reader.js reply` instead of `step_design.js reply`.
 
 ## The step-design child on this host
 

@@ -40,34 +40,37 @@
 ### 必要なもの
 
 - **`node`**: 両方のホストで要る。Claude Code ではさらに `bash`（watchdog と拒否検査に使う）。
-- **`git`**: ターンが作業する場所に要る。無いと、ターンが変更したファイルを観測できず、plan の表が警告する。
+- **`git`**: ターンが作業する場所に要る。無いと、snapshot ではターンが変更したファイルを示せず（file tool が書いたファイルだけが載る）、plan の表が警告する。
 - **Pi では**、スキルを agent ディレクトリの下に置く: `~/.pi/agent/skills/orchestrator/`、または `$PI_CODING_AGENT_DIR` が設定されていればその下。セッションはスクリプトをそこで探す。
 - **Pi では**、3 つの effort それぞれの model 設定を推奨する: `pi.childSession.model.<basic|pro|ultra>Provider`、`…Model`、`…Thinking`（計 9 つ）。設定がそろった effort のターンはその設定で動き、その effort のスキルの profile は使わない。設定が無いと、ターンは profile の model で動く。Pi がそれを受け取るのは `pi.subagent.explicitModels` が開いている間だけ（既定は閉）で、閉じていれば run は承認の前に `blocked` で止まり、何を設定すればよいかを示す。あなた自身が model や thinking の level を指定するときも、同じ経路が要る。
 - **Claude Code では**、以下のコマンドは `~/.claude/skills/orchestrator/` を前提にしている。
 
 ### 同梱 agent のリンク
 
-`skills/orchestrator/subagents/` には agent が 2 つある:
+`skills/orchestrator/subagents/` には agent が 3 つある:
 
 - **`orchestrator-turn`**: Claude Code でターンを走らせる既定の agent。subagent が持つツールのうち `Agent` 以外をすべて持つので、ターンがさらに委譲することはできない。
 - **`orchestrator-step-design`**: 両方のホストで使う、読み取り専用の step-design 子。ツールは `Read`・`Grep`・`Glob`。
+- **`orchestrator-reader`**: 両方のホストで使う、読み取り専用の reader（「deliverable を読む」）。ツールは `Read`・`Grep`・`Glob`。
 
-**Claude Code。** 両方をユーザーの agents ディレクトリにリンクし、新しい Claude Code プロセスを起動する。動いているプロセスは agent 定義を読み直さない。
+**Claude Code。** 3 つすべてをユーザーの agents ディレクトリにリンクし、新しい Claude Code プロセスを起動する。動いているプロセスは agent 定義を読み直さない。
 
 ```bash
 mkdir -p "$HOME/.claude/agents"
 ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-turn.md" "$HOME/.claude/agents/orchestrator-turn.md"
 ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.claude/agents/orchestrator-step-design.md"
+ln -s "$HOME/.claude/skills/orchestrator/subagents/orchestrator-reader.md" "$HOME/.claude/agents/orchestrator-reader.md"
 ```
 
-**Pi。** ターンはホストの `general-purpose` として走るので、リンクするのは step-design 子だけ。`PI_CODING_AGENT_DIR` が設定されていれば、両方のパスは `$HOME/.pi/agent` ではなくそこから始まる。
+**Pi。** ターンはホストの `general-purpose` として走るので、リンクするのは step-design 子と reader。`PI_CODING_AGENT_DIR` が設定されていれば、両方のパスは `$HOME/.pi/agent` ではなくそこから始まる。
 
 ```bash
 mkdir -p "$HOME/.pi/agent/agents"
 ln -s "$HOME/.pi/agent/skills/orchestrator/subagents/orchestrator-step-design.md" "$HOME/.pi/agent/agents/orchestrator-step-design.md"
+ln -s "$HOME/.pi/agent/skills/orchestrator/subagents/orchestrator-reader.md" "$HOME/.pi/agent/agents/orchestrator-reader.md"
 ```
 
-**定義が無いと**、スキルは plan を作る前に `blocked` で止まり、リンクのコマンドを表示する。`general-purpose` で代用することはない。Claude Code では、`orchestrator-step-design` が一覧にちょうど `(Tools: Read, Grep, Glob)` で載っていなければならない。
+**ターンまたは step-design の定義が無いと**、スキルは plan を作る前に `blocked` で止まり、リンクのコマンドを表示する。`general-purpose` で代用することはない。Claude Code では、`orchestrator-step-design` が一覧にちょうど `(Tools: Read, Grep, Glob)` で載っていなければならない。
 
 ### 開始時の確認と headless 実行
 
@@ -106,6 +109,15 @@ claude -p "Use the orchestrator skill on /abs/path/plan.md --auto" \
 
 プロンプトは `-p` の直後に置く。`--add-dir` と `--allowedTools` は複数の値を取るので、後ろに置いたプロンプトを飲み込んでしまう。Windows の Git Bash では、`/` で始まるプロンプトがパスに書き換えられることがあるので、言葉で始める。
 
+**拒否の検査と停止の観測のための allow rule。** Claude Code では、セッションが試行ごとにこの 2 つのコマンドを走らせ、どちらも `--session <id>` を取る。これはその試行を送ったセッションの id で、引き継いだ後は今のセッションとは限らない。
+
+```
+bash <skill dir>/scripts/deny_scan.sh --desc "<call id>" --session <id>
+node <skill dir>/scripts/stop_observe.js cc --stem <stem> --desc "<desc>" --session <id> --task-stop <…> --cause <…> --deadline <…>
+```
+
+`--session` なしのコマンドに固定した rule は一致しなくなる。headless の run でこの 2 つに allow rule が要るときは、各パターンの末尾に引数を受けるワイルドカードを付ける。例: `Bash(bash */orchestrator/scripts/deny_scan.sh *)`、`Bash(node */orchestrator/scripts/stop_observe.js *)`。この 2 つのパターンは実ホストで未検証（`LIMITS.md`）。
+
 headless の run には誰も答えない。`--auto` なしでは plan の提示で終わり、ゲートや decision の質問では run を待たせたままセッションが終わり、得られない承認があれば `needs-human` で止まる。**新しいセッションで使うのがよい**: 起動からセッションが終わるまで、対象についてのスキルの規則が効き続けるため。
 
 ## 起動
@@ -118,7 +130,7 @@ Claude Code: `/orchestrator path/to/plan.md`、または「path/to/plan.md に o
 - **ステップは番号付きリストそのまま。** ステップは行頭の `1.` または `1)` と空白で始まり、次の番号行まで続く（入れ子のリストも含む）。最後のステップはその節（またはファイル）の終わりまで続くので、そこではリストの後に何も置かない。ステップを始めるのは、行頭にあり、code fence の外にある番号行だけ。セッションは、リストを含む節を（見出しで）名指すか、ファイル全体を名指す。
 - **リスト行がまったく無い**: 文書全体が、その全文で 1 ステップになる。
 - **箇条書きだけ**（`-`、`*`、`+` で、番号行が無い）: 拒否される。ステップに番号を振るか、`--plan` で起動する。セッションが番号を振ることはない。
-- **起動メッセージに書いた todolist** は、そのまま `<run dir>/input-todolist.md` に保存され、文書として使われる。
+- **起動メッセージに書いた todolist** は、メッセージから先頭のトークン（スキルの呼び出し、`pj:<name>`、フラグ）を除いた残りが、そのまま `<run dir>/input-todolist.md` に保存され、文書として使われる。`init` は保存した文面が `request.md` の連続した一部であることを確かめ、違えば拒否する（exit 64）ので、セッションが自分で todolist を書くことはできない。
 - **`Common to every step:`。** 最初の番号行より前の文は通常の context で、ターンは文書を通じてそれを読む。そこにある、空行でも見出しでもない最初の行がちょうど `Common to every step:` であれば、その後ろから最初の番号行までの行が、すべてのターンのプロンプトに入る。この印は単独で 1 行を占める: `Common to every step: run the tests` は通常の context になる。後ろに何も無い印は、文書の不備として拒否される。
 
 ```markdown
@@ -149,18 +161,24 @@ plan を作る前に、セッションは次の場合に入力をリジェクト
 | フラグ | 効果 |
 |---|---|
 | _(なし)_ | plan を提示し、あなたの実行コマンドを待つ。 |
-| `--auto[=N]` | 最初の plan を提示せずに始める。model 解決の変化以外の理由で作り直された plan も、`N` 個まで同じく始める。`--auto` は 2、`--auto=0` は最初の plan だけを進める。対象になるのは完全一致で固定された plan だけ（「承認と実行」を参照）。 |
+| `--auto[=N]` | 最初の plan を、step-design 子が書いたステップも含めて提示せずに始める（`Start: automatic`）。model 解決の変化以外の理由で作り直された plan も、`N` 個まで同じく始める。`--auto` は 2、`--auto=0` は最初の plan だけを進める。対象になるのは完全一致で固定された plan だけ（「承認と実行」を参照）。 |
+| `--replans=N` | 最初の plan は提示される。承認した後、作り直された plan が `N` 個まで提示なしで始まる。`--auto` とは併用できない。どちらも無いときの上限は 0。plan の元が taskflow のタスクの Next Steps なら 2。 |
+| `--until=<step>` | 提示済みの plan を始めるときだけ: その番号のステップまで走らせて待ち、尋ねる（「実行コマンド」を参照）。 |
+| `--release-gates[=<turn key>,…]` | plan を始めるときだけ: 人の承認ゲートを先に答える。全部か、対象が挙げたターンのもの（「人の承認ゲート」を参照）。 |
 | `--plan` | 渡されたものが何であれ、step-design 子がそこからステップを決める。plan は提示され、後の実行コマンドが走らせる。 |
 | `--roles`, `--roles=always` | すべてのターンについて role を推論する。既定では推論せず、todolist が明示した role はそのまま使う。 |
 | `--workflow=<name>` | `workflows/<name>.md` をガイダンスとして読み込む。文書の中で名指した spec も同じ扱い。 |
-| `--decider=human\|llm` | `needs-decision` に誰が答えるか: あなた（既定）か、挿入される `review-dev` の decision ターン。 |
+| `--decider=human\|llm` | `needs-decision` と、子のほかの「答えられる報告」に誰が答えるか: あなた（既定）か、挿入される `review-dev` の decision ターン（人が要るものはあなたに回す）。 |
 | `--model=<ultra>,<pro>,<basic>` | model の要求。effort ごとの 3 つの値（空の枠は要求なし）か、run 全体に当てる 1 つの値。 |
+
+**コードがフラグを読む仕組み。** セッションは、起動メッセージのトークン（`--auto`、`--replans`、`--decider`、`--until`、`--release-gates`）をそのまま `init` に渡す。`init` は各トークンが `request.md` にそのままの形で現れることを確かめ（現れなければ exit 64）、意味はコードが読む。セッションが意味を述べることはもうない。セッションが渡し忘れたトークンは検出できない。`--plan --auto` は許され、提示なしで走る。
 
 `--agent` は無い。ステップの `(agent: NAME)` か、起動メッセージの言葉で指定する。フラグが `--` を使うのは、`mode:` や `role:` のトークンだと role-mode の hook に取られてしまうため。
 
 **次のものは plan を作る前に止まる:**
 
-- `--plan` と `--auto` の同時指定
+- `--auto` と `--replans` の同時指定（exit 1 で拒否）
+- 起動メッセージにそのままの形で無いフラグのトークン（exit 64）
 - `--model=` と自由文の model 要求の併用
 - 値が 2 つ、または 4 つ以上の `--model=`
 - 起動メッセージにある、autonomous mode を名指す `mode:` のトークン。このトークンは「自分でやれ」という意味で、委譲されたターンを求める起動には載せられない。
@@ -179,12 +197,15 @@ plan を作る前に、セッションは次の場合に入力をリジェクト
 
 **分割。** ステップを複数のターンに分けるのは、mode・role・authority、または明示された model・thinking・agent が 1 つのセッションに収まらないとき、あるいはあなたが分割を求めたときだけで、ファイル、ツール呼出し、deliverable の名前では分けない。分割された各ターンは自分の `Part` を持つ。明示値を変えたいときは、別々の番号付きステップに書く。
 
-**ターンが受け取るもの:** `mode:`（と `role:`）ヘッダとその mode のルール、metadata を除いたステップの本文である `Task:`（分割なら `Part:` も）、`Common to every step:` のブロック、`plan`・`survey`・`execute` のターンには何が承認されたかを述べる 1 文、入力と文書を挙げた `Context to read:`、project があれば project のブロック、deliverable のパス、返答の契約。
+**ターンが受け取るもの:** 呼出し自身の文は短く、`mode:`（と `role:`）ヘッダとその mode のルール、最初に task ファイルを読むよう子に伝える 1 文、最後の行の形だけを持つ。残りは run ディレクトリにあるターンの task ファイル `<key>-task.md`（ターンの 2 回目の試行には `-attempt<n>` が付く）にあり、その sha256 は試行の記録に残る: metadata を除いたステップの本文である `Task:`（分割なら `Part:` も）、`Common to every step:` のブロック、`plan`・`survey`・`execute` のターンには何が承認されたかを述べる 1 文、入力と文書を挙げた `Context to read:`、project があれば project のブロック、deliverable のパス、返答の契約。
 
 **返答の契約:**
 
 - 返答の最終行は status 行。`failed` は `execute` だけが使う。
 - `execute` のターンは、行った検証を `## Verification` の下に記録する。
+- `execute` のターンは、ステップが名指す検査を名指された所で流し、結果で次にすることが変わる検査だけを足す。各検査とその結果（無ければその理由）を `## Verification` に記録し、ほかに流す価値があると考える検査は、流さずに理由とともに挙げる。
+- 小さな変更は file 編集の tool で行う。script を書くのは、多数のファイルを同じ規則で書き換えるときだけ。
+- ターンは、起動から数えた期限を秒で伝えられる。ホストはそこで終わらせ、返答は残らないので、長く掛かりうるコマンドは background で走らせ、期限の前に報告する。
 - 権限の拒否は `blocked` を意味する。
 - 許可されていない不可逆な作用や外向きの作用（push、公開、削除、送信）は行わず、ターンは `blocked` を返す。
 
@@ -278,13 +299,14 @@ Route: native subagent on Claude Code (available); default agent orchestrator-tu
 Agent orchestrator-turn: found, listed, all tools, without Agent
 Selection s-opus: opus (exact; thinking undisclosed); runtime request "(model: opus)"; harness-ref
 Selection s-pro: sonnet (exact; thinking undisclosed); skill request "profile pro"; harness-ref
-Automatic: none
-Decider: human
+Start: presented (default)
+Re-plans: 0 (default)
+Decider: human (default)
 Cost forecast: source items 3, plan steps 3, delegations 3, parent steps 0, conditional 0, groups 3, step-design launches used 0
 Work place: C:/work/importer
 Changed files: observed in C:/work/importer
 Same todolist: none
-Human gate: turn 02 must be approved by a person before turn 03
+Human gate: turn 02 must be approved by a person before turn 03; basis: "A person approves the design before it is built."
 ```
 
 ### 列
@@ -301,7 +323,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 | Model | `<selection>: <model> (<match>; thinking <level or state>)`。 |
 | Project | taskflow project、または `none`。 |
 | Runs | `always`、または前のステップを待つステップ（`(when: N)`、`steps.md` だけ）の `only when step <n> leaves work`。N のステップが `followup <step>: none` を報告し、親がそれを受け入れたとき、そのステップは省略される。 |
-| Split | そのステップの前の境界について step-design 子が付けた理由（`boundary`、`review`、`context`、`parallel`、`capacity`、`deliverable`、`user` と文）。`none needed (marks)` または `(run condition)`、`edited by the user`、それ以外は `—`。 |
+| Split | そのステップの前の境界について step-design 子が付けた理由（`boundary`、`review`、`parallel`、`capacity`、`deliverable`、`user` と文。この一覧にない名前は `init` が拒否し、step-design 子がステップを作り直す）。`none needed (marks)` または `(run condition)`、`edited by the user`、それ以外は `—`。 |
 
 ### 表の下の行
 
@@ -314,14 +336,15 @@ Human gate: turn 02 must be approved by a person before turn 03
 | `Selection <name>: …; <source> request "<words>"; …` | 各 model の出所（`runtime`、`environment`、`skill`）を、あなたの言葉で示す。 |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | それは意図した model か。 |
 | `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | あなたの文書から書かれたステップが、あなたが書いた `(model:)`、`(thinking:)`、`(agent:)`、`(pj:)`、`(workflow-step:)`、auto-* の印を落とした（継続 plan では、そのステップが元にする項目の印）。その印なしで走らせてよいときだけ承認する。 |
-| `Automatic:`, `Decider:` | `none` か `--auto=N`、`human` か `llm`。 |
+| `Start:`, `Re-plans:`, `Decider:` | `presented` か `automatic`、自動での作り直しの上限（0 は無し）、`human` か `llm`。それぞれに出所が付く: `<token> from request.md`、`<token> carried from <run>`、`taskflow task default`（taskflow のタスクの作り直しのみ）、`default`。 |
 | `Cost forecast: …` | 元の項目、plan のステップ、委譲、親ステップ、グループ、使った step-design の起動。ループで挿入されるターンは見込まない（`conditional 0`）。 |
 | `Work place:`, `Changed files: observed in <repo>` | ターンが作業する場所。編集するターン（`execute`、親ステップ）が変更したファイルが記録される。 |
-| `Warning: the changed files of turn(s) … cannot be observed (<reason>)` | git の作業ツリーが無いか、作業場所が無い。それらのターンはその証拠なしで判断される。 |
-| `Continues:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | 継続 plan（「run の後」を参照）: 承認なしで始めてよいか、回答に依るステップ、前の run と対応が取れなかった部分。 |
-| `Same todolist: none` または run ディレクトリ | `<ws>/tmp/runs/` にある、同じ todolist（同じ文面、または同じ taskflow のタスクファイル）の開始済みの run。作業はもう済んでいるかもしれない。済んだ作業をタスクに書き戻して settle したタスクの run は載らない。 |
+| `Warning: the changed files of turn(s) … cannot be observed (<reason>)` | git の作業ツリーが無いか、作業場所が無い。snapshot ではそれらのターンの変更ファイルを示せない。子の記録が読めるときは、子が file tool で書いたファイルだけが載る（scope `tool-calls`）。コマンドによる変更は含まれず、空でも変更が無いとは限らない。 |
+| `Continues:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | 継続 plan（「run の後」を参照）: 承認なしで始めてよいか、回答に依るステップ、前の run と対応が取れなかった部分、止まった run なら終わりが確かめられない試行や解かれていない `--until` の範囲。 |
+| `Same todolist: none` または run ディレクトリ | `<ws>/tmp/runs/` にある、同じ todolist（同じ文面、または同じ taskflow のタスクファイル）の開始済みの run。作業はもう済んでいるかもしれない。済んだ作業をタスクに書き戻して settle したタスクの run は載らない。あなた自身が実行コマンドで承認した run は、自動での開始を止めない。 |
 | `Unmatched runs: N` | この run ディレクトリと並ぶ、読めなかった run ディレクトリ（たとえば以前のバージョンのスキルのもの）。 |
-| `Human gate: turn X must be approved by a person before turn Y` | X の作業が受け入れられた後、run は待ってあなたに尋ねる。 |
+| `Unreleased scope: --until=N (…)` | 継続 plan のみ: 前の run の `--until` の範囲が解かれておらず、範囲の外のステップが並ぶ。plan は提示される。 |
+| `Human gate: turn X must be approved by a person before turn Y; basis: "…"` | X の作業が受け入れられた後、run は待ってあなたに尋ねる。この行はゲートの出所のステップ本文を引用する。あなたのものか確かめる。 |
 
 ### その下にセッションが書くもの
 
@@ -337,12 +360,13 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 - `--plan` のとき
 - plan の提示の後に、あなたが言葉で別のステップを求めたとき
-- workflow spec の上に組む後続 run
-- plan を作り直した run を続ける plan
+- 文書にも前のリストにも無い作業を求める後続 run（workflow spec の有無を問わない）
+- plan を作り直した run、または止まった run を続ける plan
 
 **子について。**
 
-- `orchestrator-step-design` として effort `ultra` で走る。model の一致が `exact` でなければ、`--auto` でもあなたの承認を待つ。
+- `orchestrator-step-design` として effort `ultra` で走る。model の一致が `exact` でなければ、`--auto` でもあなたの承認を待つ。run 全体、または `ultra` への model 要求は、ターンと同じようにこの子にも効く。
+- その model を解決できないときは、plan を作る前に `blocked` で止まり、2 つの出口を示す: `ultra` の設定を直す、またはこの起動で model を名指す（起動での要求は環境の設定に優先する）。下位の出所に落ちることはなく、あなたが頼まない限りセッションが自分で plan を書くこともない。
 - 期限は 1200 秒で固定。
 - Claude Code では会話を見ないので、セッションがあなたの言葉を収めたファイルを渡す。Pi では会話を引き継ぐ。
 - 返答はコードが検査する。読み取りツール以外を持っていた子は拒否される: plan を作り直す前に作業ツリーを確かめること。受け取られなかった返答には、もう 1 回だけ起動し直す。2 回目も失敗すれば run は `needs-human` で止まる。子に関するものは何も台帳に入らない。
@@ -364,7 +388,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 ### 実行コマンド
 
-実行コマンドとは、提示された plan を走らせるよう求めるあなたのメッセージのこと。提示への返答でも、同じセッションの後のメッセージでもよい。別のセッションからは、plan の run ディレクトリを名指すメッセージだけが数えられる。そのセッションは先に自分の開始時の確認を行い、ホストや起動ディレクトリが違えば `blocked` で止まる。どの plan のことか判断できないとき、セッションは表をもう一度示して待つ。あなたが与えていない承認を記録することはない。`--auto` なしでは、plan が待ったままになるのは正しい結果である。
+実行コマンドとは、提示された plan を走らせるよう求めるあなたのメッセージのこと。提示への返答でも、同じセッションの後のメッセージでもよい。別のセッションからは、plan の run ディレクトリを名指すメッセージか、その run の記録ファイル（`<plan>-table.md`、`steps.md`、`request.md`、`init-input.json`、`ledger.jsonl`、`remaining.md`。deliverable は入力文書として扱われる）を名指すメッセージが数えられる。そのセッションは先に自分の開始時の確認を行い、コードが run の状態を読んで 1 つの動作を返す（「別のセッションから run を続ける」を参照）。run ディレクトリは、そのセッションの起動ディレクトリ `<ws>` の `<ws>/tmp/runs` の直下になければならない。どの plan のことか判断できないとき、セッションは表をもう一度示して待つ。あなたが与えていない承認を記録することはない。`--auto` なしでは、plan が待ったままになるのは正しい結果である。
 
 **`approve` が拒否するもの:**
 
@@ -372,16 +396,37 @@ Human gate: turn 02 must be approved by a person before turn 03
 - **この plan の提示の後に、その todolist を別の run が始めた plan**: run は `needs-human` で止まる。
 - **すでに始まっている plan:** セッションはそのまま走らせる。
 
+**作業の範囲を限る。** 実行コマンドが、提示された plan の最初の N ステップまでに作業を限るとき（「step 10 まで進めろ」）、セッションは `--until N` で承認する。範囲が曖昧なとき、またはこの形で表せないときは、承認の前に尋ねる。N より後のステップは送られない。N までのステップが済むと run は待ち、先へ進めるかを尋ねる: 承認で範囲が外れ、却下は再 plan、「止める」で run は終わる。セッションが範囲を読み違えても、コードにはそれが分からない。`approve` と `report` は適用した範囲を印字するので、確かめる。範囲が解かれないまま再 plan または停止した run の続きの plan は、提示されてあなたを待ち、自分では始まらない。範囲そのものは運ばれないので、必要ならその承認で改めて指定する。
+
+### 別のセッションから run を続ける
+
+最初のセッションを閉じた後などに、run ディレクトリ（または記録ファイル）を名指して、新しいセッションで plan や run を引き取れる。コードが run の状態で決め、セッションは返された動作を行う:
+
+| run の状態 | 起こること |
+|---|---|
+| 提示済みで未開始 | あなたのメッセージが実行コマンドになる: 表を貼り、待たずに始まる。同じ todolist のより新しい plan に置き換えられた plan は、新しい run を名指して拒否される。 |
+| 実行中または待ちで、終わり不明の試行が無い | 次の動作から続く。 |
+| 実行中で、終わりが確かめられない試行がある（有効な予約、送信済みで返答の無い呼出し、あきらめた試行、確認できない停止） | 引き取らない: セッションはその試行を名指し、予約だけなら失効する時刻も示す。失効は子が止まったことを意味しない。 |
+| 作り直し済みで未継続、または残りのターンのある停止 | 継続 plan（「run の後」を参照）。 |
+| 終わっていて、タスクの書き戻しが済んでいない、または `settle` だけが残る | 書き戻し。本文がすでに置き換え済みなら `settle` だけ。 |
+| それ以外の終わった run | report と、run は終わっているという一言。 |
+
+- **駆動セッション。** run を駆動するセッションと引き継ぎの時刻はコードが記録する（id は Claude Code では `CLAUDE_CODE_SESSION_ID`、Pi では `PI_SESSION_ID` から読む。読めないときは照合を省き、report にそう出る）。引き取らずに別のセッションから続けようとするメッセージは、駆動セッションを名指して拒否される。別のセッションが始めた plan の承認も同じ。ターンの途中で最初のセッションを閉じるとその試行は終わり不明になり、予約が失効するまで引き取れない。
+- **別のホスト。** Pi と Claude Code で run は分かれない。ターンの model の要求がすべて新しいホストで完全一致に解決し、各 agent がそのホストの検査を通れば、別の harness でも続けられる（model の id は変わってよい）。コードがその移動を記録し（`rebind`）、ターンごとの旧 → 新の model を印字し、承認は求めない。1 つでも解決しなければ、コードがそのターンを名指し、run は最初の harness か新しい plan でしか続けられない。ホストが拒否した呼出しは別のホストに移されない。引き取った Claude Code の run の拒否の検査と停止の観測は、その試行を送ったセッションの transcript を読む。どちらかが残る間、run は Pi に移されない。
+- **フラグ。** run ディレクトリでの開始が受けるのは `--until` と `--release-gates` だけで、plan を決めるフラグ（`--auto`、`--replans`、`--decider`）は無視され、`ignored-flags` として示される。変えるには新しい plan を作る。
+- **taskflow のタスク**は「taskflow プロジェクト対応」を参照。
+
 ### `--auto` のとき
 
-最初の plan は提示されずに始まり、セッションは最初の報告で `r0-table.md` を名指す。次の場合は代わりに plan が提示されるか、headless の run なら `needs-human` で止まる:
+最初の plan は（`--plan` で step-design 子が書いたステップも含めて）提示されずに始まり、セッションは最初の報告で `r0-table.md` を名指す。`Re-plans:` の上限までは、作り直された plan も提示なしで始まる。次の場合は代わりに plan が提示されるか、headless の run なら `needs-human` で止まる:
 
 - 解決が `exact` でない
 - agent が別の model を宣言している
 - ステップが、あなたの文書の印を落とした（`Warning: marks the document gives and no step carries`）
-- 継続 plan を前の run と対応付けられない、または自動での開始が認められていない
+- 継続 plan を前の run と対応付けられない、作り直しの上限を使い切った、plan が古い、または `--until` の範囲が解かれていない
+- plan が止まった run を続けるもの: `--auto` だけでは始まらない（「run の後」を参照）
 
-`Same todolist:` が開始済みの run を名指していれば、run はどのターンよりも前に `needs-human` で止まる。step-design 子が書いたステップが `--auto` に乗るのは継続 plan の中だけで、そうしたターンにはそれぞれ、文書が求めていない作業は承認されていないと伝えられる。
+`Same todolist:` が、あなたが実行コマンドで承認したのではない開始済みの run を名指していれば（連鎖の run はまとめて数える）、plan は代わりに提示され、headless の run はどのターンよりも前に `needs-human` で止まる。未 settle の run を載せる新しい連鎖の最初の plan は、`--auto` でも 1 回提示される。step-design 子が書いたステップから作られたターンにはそれぞれ、文書が求めていない作業は承認されていないと伝えられる。
 
 ### 同じ入力をもう一度起動する
 
@@ -391,7 +436,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 - **`--auto` 付き**なら、起動の設定が違うので新しい plan が作られる。これはこの起動の最初の plan なので `--auto` で承認され、自動での開始を止める検査に掛かれば、示されて待つ。待っていた plan は承認されないまま残り、新しい plan が開始した後でその古い plan を承認しようとすると、`needs-human` で止まる
 - **`--plan` 付き**なら、新しい plan が作られる
 
-設定が違えば新しい plan が作られる。
+設定が違えば新しい plan が作られる。`--replans=N` や `--decider` もそうで、plan のフラグは作られた時点で固定される。
 
 ### 提示された plan を変える
 
@@ -405,7 +450,7 @@ Human gate: turn 02 must be approved by a person before turn 03
 
 ## 実行中
 
-セッションは繰り返す: コードに次の動作を尋ね、ホストのツールでそれを行い、見たことを記録し、また尋ねる。Claude Code では、ターンが走っている間はセッション自身の応答をいったん終え、完了通知か watchdog の判定で起きるので、その間もあなたは入力できる。報告はいつでも求められる。
+セッションは繰り返す: コードから次の動作を得て、ホストのツールでそれを行い、見たことを記録する。`record` は同じ答えの中で次の動作を返すので、セッションが別に尋ねるのは run の最初か、動作が返らなかったときだけである。1 つの入力ファイルに複数の事実を順序つきの配列として入れてもよい。コードは順に追記し、拒否があれば前の分を残して追記した範囲を示すので、セッションは残りだけを扱う。配列にあなたの決定が含まれるときは次の動作は続かず、セッションはあなたの裁定を適用してから尋ねる。`response` は、コードが子自身の記録を読めるなら返答の写しを省いてよい。読めないときはコードが拒否し、写しを求める。Claude Code では、ターンが走っている間はセッション自身の応答をいったん終え、完了通知か watchdog の判定で起きるので、その間もあなたは入力できる。報告はいつでも求められる。
 
 ### グループ
 
@@ -418,40 +463,74 @@ Human gate: turn 02 must be approved by a person before turn 03
 - **承認**: 止められていたターンが始まり、それぞれ人がその作業を承認したと伝えられる
 - **却下**: run は plan を作り直し、あなたが求める作業が次の plan に入る
 
+質問はコードが組み、セッションは変えずに貼る。パスだけで済ませることはない。中身は、対象ステップの 1 行目、受け入れられた返答の要旨、deliverable に `## Decision request` があればその逐語、reader が deliverable から引用つきで見つけた主張の数と、その答えのファイルの path を示す 1 行（主張はそのファイルを開いて読む。「deliverable を読む」）、ゲートが止めているステップの 1 行目、2 つの答え。誰も答えないゲートがあっても、taskflow のタスクへの書き戻しは止まらず、その項目が Next Steps に残る。
+
+**ゲートの出所。** どのゲートも `basis` を持つ。対象または保留されるステップ自身の本文の一節で、plan の表の `Human gate:` 行に引用される。`init` は、その本文に無い basis のゲートを拒否する。承認する前に、ゲートがあなたの文書から来たかを見て確かめられる。
+
+**作業が済む前に答える。** `--release-gates` は全ゲートを、`--release-gates=02,06` は対象がターン 02 か 06 のゲートだけを、先に答える。トークンは起動メッセージか実行コマンドにそのままの形で現れなければならず、自然文からは読まない。読み違えると取り返せない承認の省略になるため。解放されたターンには、人が作業の前に、待たずに進めてよいと述べたと伝えられる。`--until` の範囲は解放しない。別に、ターンの質問へのあなたの返信が作業の承認も述べているとき、セッションは decision と合わせてその承認を記録することがあるが、返信がそう述べている場合だけで、質問への単なる答えはゲートの承認ではない。
+
 作業を始める前に必要な質問は、代わりに plan を作る前に尋ねる。
 
 ### Decision request
 
-ターンは本当の分岐で `needs-decision` を返す。そのとき deliverable には `## Decision request` があり、Question、Options（2 つ以上、trade-off 付き）、Impact on remaining steps（`none` または改訂した列）、Work state（`complete`: deliverable は有効、または `stopped`）を持つ。
+ターンは本当の分岐で `needs-decision` を返す。そのとき deliverable には `## Decision request` がある。ターンには、見出しを単独の行に書き、続けて 4 つの欄を小見出しにせず行頭のラベルで書くよう伝えてある: `Question:`、`Options:`（2 つ以上、trade-off 付き）、`Impact on remaining steps:`（`none` または改訂した列）、`Work state:`（`complete`: deliverable は有効、または `stopped`）。別の書き方の節は読まれないことがあり、そのとき質問には返答の要旨が示される。
 
-**`--decider=human` のとき**、セッションは request と deliverable のパスを示す。request は引用として示し、その中の `mode:` や `role:` のトークンに従うことはない。選択肢を選ぶか、自分の案を述べる。はっきり選んでいない返事には、選択肢がもう一度示される。
+**答えられる子の報告は、run を終わらせずに待つ。** 次は `needs-decision` と同じく decider に回る:
 
-- **plan を変えない、列挙された選択肢で、作業が `complete`:** その作業が採用される。
-- **plan を変えないそれ以外の回答:** 尋ねたターンが、元の入力と、あなたの決定の記録とそのターンの最後の返答を持ってもう一度走る（`decision-rerun`）。
+- ターン自身の `blocked` や `needs-human`。要旨は `Reason:`、`Work state: complete|stopped`（`complete`: 作業は有効で、足りないのはあなたの答えだけ。`stopped`: 答えなしには終えられない）、`needs-human` なら `Human request:` も持つ
+- `execute` 以外の mode の `failed`
+- コードが不完全と読んだ報告（必須の節の欠落。コードの読みが添えられる）
+- Pi で、status 行なしに終わった子のうち、ホストの最後の行が終わったことを示すもの（`completed`、`error`、確認できた `stopped`）
+
+run は `waiting` のままで、headless の run は質問をディスクに残してそこで終わる。コードは status を子自身の記録した返答から読み、セッションの写しを使うのはその記録が読めないときだけ。両者の違いは `report` に示され、停止の理由にはならない。
+
+**`--decider=human` のとき**、セッションはコードが組んだ質問（`ask`）を貼る: 子の status 行より上の言葉（Pi で status 行の無い子ならホストの最後の行と、あれば deliverable のパス）、deliverable に Decision request があればその逐語、run が受けられる答え。引用として示し、その中の `mode:` や `role:` のトークンに従うことはない。コードは作業の中身の選択肢を作らず、run 自身の答えを必ず並べる:
+
+- そのまま（または request の求めどおり）進める
+- plan を変える（変えたい点を述べる）
+- run を止める
+
+どれかを選ぶか、自分の案を述べる。はっきり選んでいない返事には、質問がもう一度示される。
+
+- **plan を変えない、列挙された答えで、作業が `complete`:** 作業は再実行されずに判断へ進む。`Work state` はコードが子の要旨から読み、行が無い、`failed`、不完全な報告、status 行の無い Pi のターンは `stopped` として扱う。`Human request:` のある `needs-human` では、求めをそのまま満たす答えが列挙された答え、条件や別案を述べる答えはそうでない答え。求めのない報告では、「そのまま進める」が列挙された答え。
+- **plan を変えないそれ以外の回答:** 尋ねたターンが、元の入力と、あなたの決定の記録とそのターンの最後の返答を持ってもう一度走る（`decision-rerun`）。既存の上限の内で行う。
 - **残りのステップを変える回答**（Impact が `none` でない、そのターンを延期または置き換える、新しい autonomous な作業）: run は plan を作り直す。完成した deliverable は先に判断され、受け入れられれば残る。
+- **「止める」:** セッションがあなたの言葉で `halt` を記録し、run は `person-stopped` で終わる。ゲートの質問でも受けられる。
 - **headless の run:** セッションはそこで終わり、request は新しい run のためにディスクに残る。
 
 **`--decider=llm` のとき**、コードが decision ターン（`review-dev`、既定の agent）を挿入する:
 
-- **すること。** request と残りのステップを読み、選択肢を 1 つ理由付きで記録し、`adjudication:` の行で終える。
+- **すること。** request と残りのステップを読み、選択肢を 1 つ理由付きで記録し、`adjudication:` の行で終える。Decision request の無い子の報告では、子の最後の返答を質問として読む。run 自身の権限で答えられるもの（方針の選択、証拠による前提の訂正、再実行）は裁定し、人の行為や承認が要るものは `needs-human` を返す。
+- **そこからの `needs-human`。** 質問はその `Reason:` と `Human request:` を添えてあなたに届く。あなたの答えは尋ねたターンに記録され、上のとおり効き、2 つ目の decision ターンは入らない。`Work state` は decision ターンではなく子の報告から読む。
 - **失敗したとき。** 使える行の無い `ok` は run を止める（`no-adjudication`）。
 - **上限。** decision ターンは、plan のターン 1 つにつき最大 2 つ（`decision-cap`）。
+
+### deliverable を読む
+
+セッションは deliverable を読まない。あなたへの質問に deliverable の中身が要るとき、またはあなたが deliverable について尋ねたときは、読み取り専用の reader 子（`orchestrator-reader`）が読み、コードがその返答を検査する。
+
+- **コードが呼ぶ場面:** ゲートの質問を組む前（`--until` の範囲は除く）、および、読める `## Decision request` が deliverable に無い decision の質問。受理の判定のたびには呼ばない。質問ごとに 1 回で、deliverable が無いか空のときは呼ばない。
+- **あなたが尋ねたとき:** run の最中でも後でも、deliverable について尋ねられる。セッションはあなたの言葉を reader に渡し、検査を通った答えを引用つきで貼る。
+- **答えの形:** 主張を 1 文ずつ書き、それぞれに、名指したファイルからの逐語の引用 1 つ以上と行番号を付ける。コードは改行を LF にそろえたうえで各引用をファイルの中に探し、見つけた位置の行番号を示す。ファイルに無い引用は落とし、引用が残らない主張も落として、落とした数を答えの冒頭に書く。あなたの答えを待つ質問に載るのはこの件数と答えのファイルの path だけで、あなた自身が尋ねたときは、セッションが答えの全文を貼る。reader が見つけられなかったものは別の行 `Not written: <item>` で書き、コードは形しか見ない。deliverable にその項目が無いことの証明にはならず、質問には、reader は見つけられなかった（照合していない）と添える。
+- **失敗したとき:** 検査の後に何も残らない答えは、理由を添えて 1 回だけ launch し直す。2 回目も不合格なら、質問に deliverable を読めなかったことと、その path を書く。reader の model が `exact` に解決しないとき、reader を動かせないときも同じで、承認は求めず、plan にも記録しない。読む tool より多く持っていた reader は `blocked` で、答えは使わない。
+- **model:** 常に `pro`（`LIMITS.md`）。
+- **しないこと:** 抜き出すだけで、作業の受理もゲートの承認もしない。
 
 ### セッションがメッセージをどう読むか
 
 1. **指定。** autonomous mode をトークンで名指す（`mode:execute`）か、「subagent を使わないで」「orchestrator を使わないで」と言う。セッションはその作業を自分で行い、提示中や待機中の run はそのまま残る。指定が無ければ、対象への autonomous な作業は、読むことも含め、ターンだけが行う。
 2. **待っているものへの回答:** 実行コマンド、decision やゲートへの回答、step-design 子の model の承認、`--plan` の質問への回答。
-3. **待ちの間の質問や不満:** 返事があり、待ちは開いたまま。
+3. **待ちの間の質問や不満:** 返事があり、待ちは開いたまま。deliverable についての質問には、reader の検査済みの答えで答える（「deliverable を読む」）。
 4. **run の間の「残りのステップを変えるべき」:** 割り込みになる。送られたターンを回収し、新しいものは始めず、run は plan を作り直す。走っている plan を変えるにはこうする。
 5. **autonomous な作業のほかの依頼:** 後続 run。
-6. **待ちが無いときの「進めて」:** セッションは残りのステップは無いと伝え、後続 run として扱う。タスクファイルの `## Next Steps` が「次のステップ」になることはない。
+6. **待ちが無いときの「進めて」:** 停止の後なら、止まった run の継続 plan。それ以外は、セッションは残りのステップは無いと伝え、後続 run として扱う。タスクファイルの `## Next Steps` が「次のステップ」になることはない。
 7. **新しい起動:** 最初から始まる。
 
 あなたが始めた interactive なやり取りは、何も書かず何も委譲しなければ問題ない。セッションが plan の外で自ら対象を変えたときは、直近の run ディレクトリにその変更を記録する（`direct-actions.jsonl`）。
 
 ### 子の steer（Pi）
 
-Pi では、`subagent` ツール自身の説明が指示するとおり、セッションが走っている子を steer することがある。steer された子は早めに止まることがある。ホストが steer を受理すると、その試行の `ok`、`failed`、`needs-decision` は `needs-human` として数えられ、run はその後で止まる。
+Pi では、`subagent` ツールが steer の時期（`steer.due`）を示したとき、セッションが走っている子を 1 回だけ、コードが組んだ文（呼出しの `steer_message`）で steer する。文は、ホストが期限でターンを終わらせると伝える: 終えられるなら終える。終えられないなら安全に止められる所で止め、済んだことと残りを deliverable に書き、Decision request を付けて `needs-decision` を返す（残りを続ける、分ける、やめる）。decision ターンには、代わりに `needs-human` を返すよう伝える。steer された子の返答はほかと同じに読まれる: `ok` は判断へ、`needs-decision` は decider へ、`failed` はリカバリへ進む。受理された steer は観測として判断の材料と `report` に残り、早く切り上げた返答を見分けられる。Claude Code に steer は無い。
 
 ### セッションが判断するもの
 
@@ -459,11 +538,13 @@ Pi では、`subagent` ツール自身の説明が指示するとおり、セッ
 
 - ステップの本文
 - 返答の status、ファイル、要旨と、返答が子自身の記録と一致するか
-- Claude Code では、子が受け取った prompt が `next` の返したものと同じか（`prompt_sent`: `match`・`mismatch`・`unknown`）。違うときは `report` にも `Prompt sent differs from the one next returned: <試行>` と出る
+- Pi では、その試行にホストが steer を受理したか
+- 子が受け取った prompt が `next` の返したものと同じか（`prompt_sent`: `match`・`mismatch`・`unknown`）。Claude Code では transcript から、Pi では子の session file から読む。違うときは `report` にも `Prompt sent differs from the one next returned: <試行>` と出る。送った呼出しが違っていても、止めも取り消しもしない。コードが子の記録から違いを見つける
+- 子が task ファイルを読んだか: `read`、`not read`（子の記録が読め、その path を file tool で読んだ記録も、その path を含むコマンドも無い）、`unknown`（子の記録が読めない）。決定のステップに回るのは `not read` だけで、`unknown` はここに示される
 - deliverable があるか、そのサイズと見出し
 - その `## Verification` 節
 - Claude Code では、拒否検査の判定
-- 観測できる場合は、子が実行したコマンド（最後の 30 個、それぞれ 200 文字で切る）と、作業場所で変更されたファイル
+- 観測できる場合は、子が実行したコマンド（最後の 30 個、それぞれ 200 文字で切る）と、作業場所で変更されたファイル。作業場所に git の作業ツリーが無いときは、子が file tool で書いたファイルだけを載せる（scope `tool-calls`）。コマンドによる変更は含まれず、空でも変更が無いとは限らない
 
 各事実には、自己申告・観測・不明の印が付く。診断と decision のターンは判断しない。
 
@@ -484,9 +565,10 @@ Pi では、`subagent` ツール自身の説明が指示するとおり、セッ
 
 ### 代わりに止まるもの
 
-- **ターンからの `blocked` や `needs-human`。** その要旨は `Reason:` を持ち、`needs-human` なら `Human request:` も持つ。
-- **`execute` 以外の mode のターンの `failed` や却下。** リカバリするのは `execute` だけ。
-- **権限の拒否。**
+- **答えられる報告**（`blocked`、`needs-human`、`execute` 以外の `failed`、不完全な報告、status 行なしに終わった Pi のターン）は run を止めず、あなたの答えを待つ（Decision request）。
+- **`execute` 以外の mode のターンの却下。** リカバリするのは `execute` だけで、run は止まる（`rejected`）。
+- **ほかの停止は残る。** まだ動いているかもしれない子、原因がすでに決まっているもの（時間切れ、拒否、上限、拒否された起動）、run 自身の記録の不備。
+- **権限の拒否は run を止める。**
   - Claude Code では、コードが各ターンの transcript と、そのターンが起動した agent の transcript を走査し、あらゆる拒否を探す: ルール、hook、auto mode の classifier、承認されなかった許可確認。拒否があったターンは、何を報告していても `blocked`。
   - ターンには、拒否されたら `blocked` を報告し、拒否された作用を別の方法で得ないよう伝えてある。
   - Pi では走査できるものが無い。拒否は、拒否された起動か子の報告にしか現れない。
@@ -507,16 +589,16 @@ Pi では、`subagent` ツール自身の説明が指示するとおり、セッ
 
 判定役が `ALLOW` を出したときだけ、ターンはもう 1 回走り、`…-attempt2.md` を書く。次の場合は代わりに run が `needs-human` で止まる: 停止を確認できない、止めたターンに拒否がある、判定役が拒否した、2 回目の中断。
 
-**Pi では**停止を観測できないので、中断したターンは run を `needs-human` で止める（`stop-unconfirmable`）。もう一度走らせるかはあなたが決め、後続 run として行う。
+**Pi では**停止を観測できない。ホストの最後の行が子の終わりを示すとき（status 行なしの `completed`、`error`、確認できた `stopped`）、そのターンはほかの答えられる報告と同じくあなたの答えを待つ。示さないときは子がまだ走っているかもしれず、run は `needs-human` で止まる（`stop-unconfirmable`）。もう一度走らせるかはあなたが決め、後続 run として行う。
 
 ### 時間の上限
 
-セッションは各期限を、ターンの作業から決める。
+セッションは各期限を、ターンの作業から決める。各ターンには自分の期限が起動から数えた秒数で（再試行の分も）伝えられ、長く掛かりうるコマンドは background に回して時間内に報告するよう言われる。セッションは呼出しに期限の文を足さない。
 
 - **Claude Code では**、期限は最大 3300 秒で、watchdog は 2 つの判定のどちらかを出す:
   - **`TIMEOUT`**: 期限を過ぎた。run は再実行なしで止まる（`deadline`）。ステップを分けること。
   - **`STALL`**: transcript が 600 秒伸びない。ターンは中断として扱われる。長いツール呼出し 1 つも同じに見える。
-- **Pi では**、期限は呼出しの `timeout` で、経路の `maxTimeoutSeconds` を超えない。ホストがそこで子を終わらせる。status 行なしで終わった子は、run を `needs-human` で止める。
+- **Pi では**、期限は呼出しの `timeout` で、経路の `maxTimeoutSeconds` を超えない。ホストがそこで子を終わらせる。status 行なしで終わった子はあなたの答えを待つ。ホストの最後の行が終わりを示さないときだけ、run は `needs-human` で止まる（中断したターン）。
 
 ## run の終わり方
 
@@ -537,6 +619,12 @@ OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n
 
 **`Parent steps:`** は、セッション自身が行ったステップを、変更したファイルと報告とともに挙げる。
 
+**移動と終わり不明:** 別のホストへの移動ごと（時刻、harness、ターンごとの旧 → 新の model）と、終わりが確かめられない試行ごと（call id つき）。
+
+**Waiting for your answer:** 誰も答えていない質問（decision、ゲート、答えられる子の報告）を、問われたとおりの形ですべて挙げる。セッションは話題になるたびにそれを貼り直せる。run の終わりで質問が落ちることもない。
+
+**`writeback=<applies|settle|none>`**（taskflow のタスクの run）: `applies` はタスクの Next Steps が計画どおりのままで、コードが出力する書き戻しがまだというとき。`settle` は本文はすでに置き換え済みで、settle だけが残っているとき。`none` はどちらでもないとき（taskflow の節を参照）。
+
 **`Cost (counted from the ledger and the child records; nothing is estimated):`** は次を挙げる: `Launches`（plan のもの、再試行、種類別の挿入）、`Not launches`、`Human`（回答と、測れた場合はあなたの待ち時間）、`Parent`（受け入れ、受け入れなし、リカバリ、親ステップ）、`Time`（最初の記録から最後の記録まで。子は送信から応答まで）、`Tokens`（記録が対応する起動についての、子の入力・出力・キャッシュのトークン）、`Fees`（子の記録が持つ場合）。
 
 **数えないもの:** セッション自身のトークンと料金、step-design 子の呼出し（起動の数は plan の表が数える）、メモリ上だけの子。並列の時間は重なる。数字がほかに何を含まないかは `LIMITS.md`（Cost）にある。
@@ -545,20 +633,21 @@ OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n
 
 ### 停止理由
 
-原因ごとに、セッションはステップ、平易な言葉での理由、足りない承認や入力とその形を名指す。質問をこしらえることはない。止まった run はそれで終わり。原因を直してから後続 run を頼む。
+原因ごとに、セッションはステップ、平易な言葉での理由、足りない承認や入力とその形を名指す。質問をこしらえることはない。止まった run はもうターンを足されない。原因を直してから、その継続（`remaining.md` からの継続 plan。「run の後」を参照）か後続 run を頼む。
 
 | 理由 | 何が起きたか → どうするか |
 |---|---|
-| `reported` | ターンが、自身の報告またはコードの読み（拒否、必須の節の欠落、steer、`execute` 以外の `failed`）により `blocked` か `needs-human` で終わった。→ セッションの停止メッセージが名指すもの（子が出していればその `Reason:` や `Human request:`）を用意する。 |
+| `reported` | コードが見つけた拒否により、ターンが何を報告していても `blocked` にされた。セッションは子の要旨を引用するが、そこに拒否が書かれていないこともある。→ 権限を直す。子自身の `blocked` や `needs-human` はここで止まらず、あなたの答えを待つ。 |
+| `person-stopped` | 質問のところであなたが run を止めるよう言った（`halt`）。→ 何もしない。続けるなら後続 run を頼む。 |
 | `rejected` | `execute` 以外のターンが受け入れられなかった、または deliverable が無いか空。→ ステップか入力を明確にする。 |
 | `recovery-cap` | 2 回のリカバリのサイクルで直らなかった。→ `debug` の deliverable を読み、直すか分ける。 |
 | `decision-cap`, `no-adjudication` | decision ターンで決着しなかった。→ 自分で決める。 |
 | `deadline` | 時間切れ。→ ステップを分ける。 |
 | `launch-refused`, `relaunch-cap` | ホストが起動を拒否した（引用される）、または 2 回拒否した。→ 権限、経路、ホストを直す。 |
-| `stop-unconfirmable` | Pi で、ターンが status 行なしで終わった。→ 残したものを確かめ、安全なら走らせ直す。 |
+| `stop-unconfirmable` | Pi で、ターンが status 行なしで終わり、ホストの最後の行も終わったことを示さない。→ 残したものを確かめ、安全なら走らせ直す。 |
 | `stop-unconfirmed`, `stop-not-denial`, `restart-cap`, `restart-refused` | Claude Code で、中断したターンの停止が確認できなかった、停止そのものかもしれない拒否が見えた、再び中断した、または判定役が拒否した。→ そのターンが何を変えたかを確かめる。 |
-| `reservation-expired`, `abandoned` | 呼出しの送信が 120 秒以内に確認されなかった、またはセッションが試行をあきらめた（送られたか不明、戻ってこない、watchdog が拒否された）。→ 子が走ったかを確かめる。watchdog については「セットアップ」を参照。 |
-| `conflicting-results`, `record-mismatch`, `late-reply` | 記録された返答が、別の返答、子自身の記録、または記録された停止と食い違う。→ まずその試行を調べる。 |
+| `reservation-expired`, `abandoned` | 呼出しの送信が 120 秒以内に確認されなかった、またはセッションが試行をあきらめた（送られたか不明、戻ってこない、watchdog が拒否された）。→ 子が走ったかを確かめる。watchdog については「セットアップ」を参照。この run の継続は警告つきで提示され、あなたの承認が要る。 |
+| `conflicting-results`, `late-reply` | 記録された返答が、別の返答または記録された停止と食い違う。→ まずその試行を調べる。返答が子自身の記録と違うだけなら停止ではない: 記録が正で、違いは `report` に示される。 |
 | `no-eligible-turn` | 今のグループのどのターンも始められなかった。→ 報告の表を読む。 |
 
 ## run の後
@@ -581,17 +670,19 @@ OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n
 - **ゲート**: 未解決のゲートはすべて持ち越す。
 - **表**: `Continues:`、`Basis:`、対応の取れない部分があればその `Warning:` の行。
 - **1 回だけ**: run を続けられるのは 1 回だけ。
-- **開始**: 承認なしで始まるのは、最初の起動に `--auto` があり、作り直しの回数が残っていて、原因が解決の変化でなく、待つと述べる警告が無いときだけ。それ以外は提示される。
+- **開始**: 承認なしで始まるのは、run の `Re-plans:` の上限（`--auto`、`--replans=N`、taskflow のタスクの Next Steps なら既定の 2）が残っていて、原因が解決の変化でなく、plan が古くなく、`--until` の範囲が解かれないままでなく、待つと述べる警告が無いときだけ。あなたが起こした作り直し（却下したゲート、割り込み、回答）も上限を使う。それ以外は提示される。
+
+**止まった run。** 文書が元の run を `next` が止めるとき、再 plan と同じ組み立てで `<run dir>/remaining.md` を書く。続けるよう頼むとそこから継続 plan が作られる: 新しい `request.md` は古いものにあなたの言葉を足したもので、あなたの言葉が文書以上に加えた作業のステップには `(basis: request)` が付く。あなたの依頼が 2 度目の承認なしで plan を始める（表は貼るが待たない）のは、表に曖昧さが無く、選択がすべて exact で、止まった run に終わりが確かめられない試行（`reservation-expired`、`abandoned`、Pi の `stop_unconfirmed`）が無く、`--until` の範囲が解かれないままでもないときだけ。それ以外は警告つきで提示され、あなたが承認する。作り直しの上限は使わず、`--auto` だけでは始まらない。taskflow のタスクの止まった run はタスクの Next Steps に書き戻され、次の plan はそこから始まる（その step-design 子は止まった run の `remaining.md` も読む）。書き戻しが拒否されて Next Steps が計画時のままなら代わりに継続 plan が使われ、タスクの Next Steps はその run が終わるまで変わらない。
 
 ### 後続 run
 
 run が終わった、止まった、または plan を作り直した後に、さらに autonomous な作業を頼むと、**後続 run** が始まる。これは同じセッションの中の新しい run で、自分の plan と承認を持つ。前の plan を変えることはない。
 
-- **引き継ぐもの**: `--workflow`、`--decider`、`--roles` と、model・thinking・agent の要求。後続のメッセージにある要求は、引き継いだものを置き換える。`--auto` は引き継がない。後続 run の plan は必ず提示される。
+- **引き継ぐもの**: `--workflow`、`--decider`、`--roles` と、model・thinking・agent の要求。後続のメッセージにある要求は、引き継いだものを置き換える。plan のフラグ（`--auto`、`--replans`、`--decider`）も、後続のメッセージが自分のものを述べない限り引き継がれるので、`--auto` の run の後続は提示なしで始まる。`--until` と `--release-gates` は引き継がない: ステップの番号とゲートは plan ごとのものだから。
 - **todolist** は、最初に当てはまる場合から取る:
   1. **あなたが渡す**: 文書、タスクファイルの名前、または作業を述べた文（「進めて」「実装して」は作業を述べていない）。
   2. **前の deliverable に番号付きリストがある**: あなたが名指したもの、なければ最後に受け入れられた `plan` の deliverable を、書かれたとおりに使う。
-  3. **workflow spec が有効**で、作業を頼んでいて、どこにもリストが無い: step-design 子が spec の上にステップを組む。spec が無ければ、セッションは todolist か `--workflow` を求める。
+  3. **作業を頼んでいて、どこにもリストが無い**: step-design 子がステップを決める。spec が有効ならその上に組み、前の run の表とあなたが名指す（無ければ最後に受け入れられた）deliverable をパスで読む。セッションが todolist を求めるのは、作業を頼んでいないときだけで、自分で書くことはない。
 - **前の deliverable** は、文書やステップの本文を通じて、パスで新しいターンに届く。
 
 ### 継続されなかった作り直し
@@ -604,9 +695,10 @@ plan を作り直した run が継続 plan を得られなかった場合、同�
 
 - n 番目の項目が n 番目のステップになる（箇条書きでもよい）。Step 0 と metadata の規則が当てはまる。slug はタスクファイルの名前から日付と拡張子を除いたもので、セッションは表の下にタスクと紐づけの時刻を示す。
 - 紐づいたタスクが無い、同じ時刻に 2 つのタスクが紐づいている、紐づいたタスクが `1_in_progress/` の外にある（そこへ移す）、Next Steps が無いか空、のいずれかなら run は止まる。セッションが別のタスクを選ぶことはない。
-- `Same todolist:` がこのタスクファイルの以前の run を名指していれば、セッションはこれらのステップがすでに走ったかもしれないと警告し、`--auto` は開始を拒否する。
+- **タスクの一発起動。** plan の前に、コード（`resume --project`）がプロジェクトの `1_in_progress/` のタスクの run を調べ、1 つの動作を返す: 提示済みで未承認の plan は始まる（表は貼るが待たない。自動での開始を止める種類のガード、たとえば exact でない選択に当たれば代わりに提示される）、待ちの run は続く、作り直し済みか停止した run は継続 plan、終わって書き戻しが残る run は書き戻し（本文が置き換え済みなら `settle` だけ）。候補が 1 つならそれが動き、複数なら一覧があなたに示されて選ぶ（headless の run は `needs-human` で止まる）。無ければタスクの Next Steps からの新しい plan が、提示され、自動での作り直し 2 回までの上限で作られる。
+- `Same todolist:` がこのタスクファイルの以前の run を名指していれば、セッションはこれらのステップがすでに走ったかもしれないと警告し、あなたが承認した run でない限り、自動での開始は拒否される。
 - **run が進んでいる間**、つまり plan の提示から run が終わるか止まるまで（作り直したあとは、それを継続する run が終わるか止まるまで）、セッションはタスクの `## Next Steps` をそのままにしておく。taskflow のガイドラインは本来、タスクを進めた各ターンの終わりにそれを書き換えさせる。run はそれを自分のソースとして読むので、変更があると plan は開始できず、作業の書き戻しもできなくなる。
-- **run が終わるか止まったあと**、セッションはその作業をタスクに書き戻す。タスクの `## Next Steps` をコードが出力した内容で置き換える（その run と、それが継続する run が済ませた項目を除き、残った番号付きの項目を 1 から振り直す）。項目が除かれるのは、その項目から作られたステップがすべて完了したときだけなので、対話のステップ（`discuss` など、どの run も行わない）を含む項目は残る。すべての項目が済むと、セクションにはリストの前にあった文だけが残るか、何も残らない。空の Next Steps は taskflow 自身の完了の合図である。タスクファイルの残りの部分（`updated:` の日付やログなど）は taskflow 自身の規則に従う。残った項目がどれも始まっていなければ、セッションは続けてその run を settle し、以後このタスクの plan は `Same todolist:` にその run を載せない。Next Steps が run の計画後に編集された、タスクファイルが別のフォルダに移った、ステップが元のタスクの項目を名指していない（あなたが編集した `steps.md` で）、run の人の承認待ちのゲートがまだ答えを待っている、残りのステップを変える答えを持ったまま run が止まり、どの作り直しもその答えを引き取っていない（run が止まる前に記録された判断、却下されたゲート、あなたの割り込み）、のいずれかなら、コードは書き戻しを拒否し、タスクファイルはそのまま残る。最後の場合、その答えはあなたが Next Steps に反映する。どの場合も、セッションは終わりの報告でその理由を述べ、以後このタスクの plan は `Same todolist:` にその run を載せ続ける。plan を作り直す run は何も書き戻さず、それを継続する run が書き戻す。
+- **run が終わるか止まったあと**、セッションはその作業をタスクに書き戻す。タスクの `## Next Steps` をコードが出力した内容で置き換える（その run と、それが継続する run が済ませた項目を除き、残った番号付きの項目を 1 から振り直す）。項目が除かれるのは、その項目から作られたステップがすべて完了したときだけなので、対話のステップ（`discuss` など、どの run も行わない）を含む項目は残る。承認されなかったゲートの承認を待つ作業の項目も残る（ゲートの対象が終わっていない、終わったが未回答、または引き継がれて未解決）。すべての項目が済むと、セクションにはリストの前にあった文だけが残るか、何も残らない。空の Next Steps は taskflow 自身の完了の合図である。タスクファイルの残りの部分（`updated:` の日付やログなど）は taskflow 自身の規則に従う。残った項目がどれも始まっていなければ、セッションは続けてその run を settle し、以後このタスクの plan は `Same todolist:` にその run を載せない。Next Steps が run の計画後に編集された、タスクファイルが別のフォルダに移った、ステップが元のタスクの項目を名指していない（あなたが編集した `steps.md` で）、残りのステップを変える答えを持ったまま run が止まり、どの作り直しもその答えを引き取っていない（run が止まる前に記録された判断、却下されたゲート、あなたの割り込み）、のいずれかなら、コードは書き戻しを拒否し、タスクファイルはそのまま残る。最後の場合、その答えはあなたが Next Steps に反映する。どの場合も、セッションは終わりの報告でその理由を述べ、以後このタスクの plan は `Same todolist:` にその run を載せ続ける。どの手順が当てはまるかは `report` の `writeback=` が示す（報告の節）。plan を作り直す run は何も書き戻さず、それを継続する run が書き戻す。
 - ステップを絞るだけの文（「テストだけ」）は範囲のヒントで、作業を述べる文はそれ自体が todolist になる。後続 run は、これを自分からは適用しない。
 
 **ターンの project** は、次のうち最初に当てはまるもの:
@@ -652,7 +744,7 @@ run は `<ws>/tmp/runs` の下に予約される。`<ws>` はセッションを�
 | `r0-table.md` | plan の表。 |
 | `r0-task-sources.json` | コードが読んだとおりのステップ。各呼出しの前に plan と照合され、変わっていれば run は止まる。 |
 | `<key>-<mode>.md` | deliverable。`auto-` の接頭辞は付かない（`03-execute.md`）。2 回目以降の試行は `-attempt<n>.md`、挿入されたターンは `03a-debug.md`、`03b-execute.md`。 |
-| `<key>-reason.md`, `<key>-decision-<n>.md`, `<key>-remaining.md`, `remaining.md` | 却下の理由、decision とその回答、decision ターンの残りのステップ、plan の作り直しの後に残る作業。 |
+| `<key>-reason.md`, `<key>-decision-<n>.md`, `<key>-remaining.md`, `remaining.md` | 却下の理由、decision とその回答、decision ターンの残りのステップ、plan の作り直しまたは停止の後に残る作業（文書の止まった run の継続 plan がこれを読む）。 |
 | `…-last-reply.md`, `…-tree-before.json` | 試行の最後の返答、編集するターンの前の作業ツリー。 |
 | `<key>-<n>-stop.json`, `-evidence.json`, `-judge-prompt.md`, `-judge.md` | Claude Code: 停止の観測と、再実行の判定役の記録。 |
 | `direct-actions.jsonl`, `worktree.md` | plan の外でセッション自身が行った変更、この run が所有する worktree。 |
@@ -667,7 +759,8 @@ run は `<ws>/tmp/runs` の下に予約される。`<ws>` はセッションを�
 ## しないこと
 
 - **`execute` ターンの前後のロールバックやチェックポイントは無い。** 作業ツリーの安全は、あなたの git の運用に任される。
-- **走っているステップの途中での中断も、再開も無い。** 後続 run は新しい run である。
+- **走っているステップの途中での中断は無い。** すでに走っているターンは待たれ、切られることはない。run は次の動作から続けられる（「別のセッションから run を続ける」）。止まった run は新しい継続 plan でしか続けられない。
+- **以前の run の移行は無い。** この版は台帳の記録（plan、start、予約と、新しい `drive` と `rebind` の記録）を変えた。それより前に始まり、待ち、未承認、または未継続の run はもう読まれない: この版を入れる前に終えるか破棄する。台帳を変換するものは無く、`Same todolist:` はそのような run を数えるだけ。
 - **バージョンの固定は無い。** インストールされたスキルへの編集は、走っているすべての run と待っているすべての plan に及ぶ。
 
 ## 関連ドキュメント

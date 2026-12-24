@@ -1,11 +1,14 @@
 "use strict";
 
+const crypto = require("crypto");
+const fs = require("fs");
 const path = require("path");
 
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { canonical, readRecords } = require("./run_state");
 const { decide, loadRun, viewOf } = require("./exec_state");
 const { buildCalls, readJsonFile } = require("./exec_ops");
+const { taskPath } = require("./turn_call");
 
 const MAX_PRINTED = 20;
 const TEXT_SHOWN = 80;
@@ -59,6 +62,7 @@ function opAudit(args) {
   const happened = new Set();
   const claims = [];
   const sent = [];
+  const issued = [];
   for (const [index, entry] of entries.entries()) {
     const row = entry.record;
     if (row.record === "claim") {
@@ -70,6 +74,7 @@ function opAudit(args) {
     }
     if (typeof row.attempt !== "string") continue;
     if (!happened.has(row.attempt)) continue;
+    if (row.record === "observation" && row.what === "issued" && typeof row.task_sha256 === "string") issued.push({ entry, row });
     if (row.record === "sent" && full.turns.get(row.attempt.split("#")[0])?.mode !== null) sent.push(row.attempt);
   }
   const expected = new Map();
@@ -105,6 +110,21 @@ function opAudit(args) {
         check(false, entry, `the calls of ${where} cannot be derived from the plan: ${error.message}`);
       }
     }
+  }
+  for (const { entry, row } of issued) {
+    const [key, count] = row.attempt.split("#");
+    const name = path.posix.basename(taskPath(run, { key, mode: null }, Number(count)));
+    const recorded = typeof row.task_file === "string" ? path.posix.basename(row.task_file.replace(/\\/g, "/")) : name;
+    if (!check(recorded === name, entry, `attempt ${row.attempt} records the task file ${recorded}, the plan names ${name}`)) continue;
+    let data;
+    try {
+      data = fs.readFileSync(path.join(run, name));
+    } catch {
+      check(false, entry, `task file ${name} is missing; it was issued with sha256 ${row.task_sha256}`);
+      continue;
+    }
+    const digest = crypto.createHash("sha256").update(data).digest("hex");
+    check(digest === row.task_sha256, entry, `task file ${name} was changed after it was issued: its sha256 is ${digest}, the issued one is ${row.task_sha256}`);
   }
   if (actual !== null) {
     const listed = new Set();

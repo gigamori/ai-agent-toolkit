@@ -8,24 +8,17 @@ This section applies when the invocation names no input document and its text st
 
 After Start, before Step 0, run once, with the header's `sid=` and `current_project=`:
 
-    node <scripts>/taskflow_pj.js --ws <ws> --next-steps <sid> <name>
+    node <scripts>/delegation_plan.js resume --ws <ws> --sid <sid> --project <name> [--flag <token>]...
 
-Exit 0 prints one JSON object, `{"name", "task", "linked_at", "sha256", "items"}`:
-
-- `task` is the task this session is working on: the task file in `1_in_progress/` whose `@log` region holds the newest line tagged `[s:<sid>]`; `linked_at` is that line's time.
-- `items` are the top-level list items of its `## Next Steps` section, in order, each with its continuation lines.
-
-Any other exit stops the run before Step 0, quoting the printed reason (exit 1 a refusal such as `no-linked-task` or `empty-next-steps`, exit 2 a command line it could not read). Never pick a task in its place. For `empty-next-steps`, report it as Step 0's reject: the section has no item to run.
-
-The task file is the run's input document: item n is step n, and Step 0 and the metadata rules apply to it unchanged. Its source for `init` is `{"kind": "taskflow-next-steps", "file": <task>}`; with `--plan`, the step-design child takes `--next-steps <task>` and its `steps.md` has the task file as `from` (`references/step-design.md`). The run directory's slug is the task file's name without its leading date and its extension. Below the plan table, write a line naming the task and `linked_at`. The table's `Same todolist:` line names every run of this task file that already started, whatever its Next Steps said then, except a run whose finished work was written back and settled into the task; when it is not `none`, say in `Warnings:` that these Next Steps may already have run. Under `--auto`, `approve` refuses such a plan (`needs-human`).
+Follow `references/resume.md`; never select a task yourself. On `new`, read the task's Next Steps, apply Step 0 as for `--plan` and use step-design `--plan --next-steps <task>` even without a plan flag. Pass the listed stopped runs' `remaining.md` files by `--context`. For `result=document`, use `{"kind": "taskflow-next-steps", "file": <task>}`; for `steps.md` use the task as `from`. The run directory's slug is the task file's name without its leading date and its extension. Below the plan table, write a line naming the task and `linked_at`. The table's `Same todolist:` line names every run of this task file that already started, whatever its Next Steps said then, except a run whose finished work was written back and settled into the task; when it is not `none`, say in `Warnings:` that these Next Steps may already have run. Let `approve` check whether a previous human approval in this chain covered those runs.
 
 ## After a run of the task ends
 
-This section applies to a run whose todolist is a task's Next Steps: its `init` source is `taskflow-next-steps`, or a `steps.md` whose `from` is the task file.
+For a run from Next Steps (directly or via `steps.md`), never put a run marker in the task. Only on the user's instruction, append one taskflow log entry with the first `report` line and the run directory.
 
 taskflow's guidelines in your context tell you to rewrite a task's `## Next Steps` at the end of every turn that advances it. While a run of the task is going, leave its Next Steps unchanged: from the presentation of its plan until `report` says `state=ended` or `state=stopped`, through every wait, and after a re-plan until the run that continues it ends or stops. The run reads them as its source: a change makes `approve` refuse the plan, and makes `next-steps` below refuse to write them back. This section writes them back once the run is over: the items it finished leave the Next Steps, so that the next run of the task starts from the work that is left.
 
-Once `report` (`SKILL.md`, The end) says `state=ended` or `state=stopped`, do this before you write below the report:
+At `state=ended` or `state=stopped`, use `report`'s `writeback` before writing below the report: `applies` → steps 1–3, `settle` → step 3 only (no edit), `none` → skip. Work still awaiting gate approval stays in Next Steps.
 
 1. Run `node <scripts>/delegation_plan.js next-steps --run <run dir>`. Exit 0 prints `OK next-steps task=<task file> kept=<n> removed=<n> settles=<yes|no>`, then the new body of the task's `## Next Steps` section: the lines after its heading line, up to the next `## ` heading, the `<!-- @log:begin -->` line or the end of the file. With no item kept, the body is the lines that stood before the list, or nothing: an empty Next Steps is taskflow's own completion signal.
 2. With the file tool, replace that body in the task file with the printed lines, exactly as printed. The rest of the task file, its `updated:` date and its log lines among them, follows taskflow's own rules in your context.
@@ -49,4 +42,4 @@ Fix every turn's project when you make the plan. A later header naming another p
 
 A turn's project governs the work that turn does, its deliverable included: each such turn's prompt carries a block naming the project's index and rules, which the code adds. Never write a project tag or rules text into a step yourself.
 
-The files you write in the run directory are this skill's records of the run, not work for a project: `request.md` (the user's words, unchanged), `input-todolist.md`, `init-input.json`, the `record` input, a parent step's report, the context files of the step-design child, and `worktree.md`. A project rule that asks you to add something to what you write — a line, a word, a header, a key — does not reach these files, the session project's included: write them exactly as `SKILL.md` and its references prescribe, add nothing such a rule asks for, and ask for no exemption. The rules reminder taskflow repeats on later turns does not change this. A rule that restricts what may be written still holds; if it forbids something one of these files must contain, stop the run `needs-human`, naming the rule and the file.
+The files you write in the run directory are this skill's records of the run, not work for a project: `request.md` (the user's words, unchanged), `approval.md` (likewise), `input-todolist.md`, `init-input.json`, the `record` input, a parent step's report, the context files of the step-design child, and `worktree.md`. A project rule that asks you to add something to what you write — a line, a word, a header, a key — does not reach these files, the session project's included: write them exactly as `SKILL.md` and its references prescribe, add nothing such a rule asks for, and ask for no exemption. The rules reminder taskflow repeats on later turns does not change this. A rule that restricts what may be written still holds; if it forbids something one of these files must contain, stop the run `needs-human`, naming the rule and the file.

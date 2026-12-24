@@ -17,9 +17,10 @@ made and you did not approve it, the issue does not occur.
 
 **What you see.** A later launch on the same todolist (the same todolist text,
 or the same taskflow task, in this workspace) that does not continue that run
-is refused, and the refusal names the run.
+is not started automatically: its plan is presented, naming the run, and a
+headless run stops `needs-human`.
 
-**Why.** The refusal keeps a new launch from dropping the earlier run's
+**Why.** The check keeps a new launch from dropping the earlier run's
 unresolved human gates and its count of automatic re-plans. There is no record
 for "this run will not be continued", so a run you chose not to continue looks
 the same as one that was forgotten.
@@ -28,6 +29,47 @@ the same as one that was forgotten.
 must be presented and not started, and do not approve it. The named run then
 counts as continued, and a launch on the same todolist that continues no run
 is accepted.
+
+## A run begun before this version cannot be continued
+
+**When it occurs.** A run that was waiting, presented and not approved, or
+re-planned and not yet continued when this version was installed.
+
+**What you see.** The run is not read: naming its run directory, or a launch
+on its todolist, finds no run to continue. `Same todolist:` only counts it.
+
+**Why.** This version changed the ledger's records (the plan's start, flags
+and time; the start's range and released gates; the reservation's session; and
+the new `drive` and `rebind` records). Nothing converts a ledger, and a ledger
+that does not read is refused, never guessed at.
+
+**Workaround.** Finish or drop such runs before installing this version, or
+make a new plan from the same document.
+
+## A range or an early answer the session misread
+
+**When it occurs.** You limit a presented plan in words ("run through step
+10"), and the session passes a different `--until` or none.
+
+**What you see.** `approve` and `report` print the range that was applied. A
+range read too wide runs steps you meant to hold back; the code cannot tell.
+
+**Workaround.** Read the applied range in the `approve` line before the run
+goes far; state it as "through step N". `--release-gates` is taken only from a
+token in your message, never from words.
+
+**The fix not made.** Having the code read the range from natural language: a
+wrong reading would skip an approval that cannot be taken back.
+
+## A reader's key points can mislead
+
+**When it occurs.** You open the answer file a gate or decision question names, or you ask the session about a deliverable.
+
+**What you see.** Sentences, each with quotes from the file and their line numbers. The code checks that every quote it kept is in the file and gives the lines where it is, not that it supports the sentence; a claim it dropped is shown only as a count. An item on a `Not written:` line is shown as not found and not checked.
+
+**Workaround.** Before a decision you cannot undo, open the lines the quotes name. A missing item is a reason to look, not proof that the file lacks it. When the question says the deliverable was not read, it gives the path: read it.
+
+**The fix not made.** A second reader judging each sentence against its quotes: it doubles the reading cost of every gate and question for a failure that appears only when a quote is misread.
 
 ## Left open after the implementation review
 
@@ -42,7 +84,7 @@ when the case occurs.
 ### An answer can be recorded for a step that asked nothing
 
 **When it occurs.** The session records your answer to a decision request
-under the wrong attempt, or before that attempt's reply arrived (on Claude
+or another question under the wrong attempt, or before that attempt's reply arrived (on Claude
 Code, also before its denial check).
 
 **What you see.** Nothing at once. The answer is later applied, without asking
@@ -58,7 +100,8 @@ very low.
 path the session shows belong to the step you mean to answer.
 
 **The fix not made.** `record` refusing an answer for an attempt whose reply
-is not `needs-decision`, or whose denial check is still missing. Nothing read
+raised no question (`needs-decision`, or a child's other report that waits for
+an answer), or whose denial check is still missing. Nothing read
 on every run; about 25 tokens in the refusal when it occurs.
 
 ### A step's own marks are not checked against its turn
@@ -86,20 +129,18 @@ every run; about 30 when a warning is shown.
 ### A stop the code caused is reported as the child's own
 
 **When it occurs.** On Claude Code a child reported `ok` and the denial check
-found a denied call, or a steer was accepted for a child that then reported
-`ok`, `failed` or `needs-decision`.
+found a denied call.
 
 **What you see.** The stop's reason is `reported`, and the session gives the
 child's summary of its work as the reason, while the cause was a denied
-permission or the steer.
+permission.
 
-**How often.** None of the 55 denial checks found a denial, and no steer was
-used, in the 70 runs: low.
+**How often.** None of the 55 denial checks found a denial in the 70 runs:
+low.
 
 **Workaround.** For a `reported` stop, read the `report` table: where Child
 said is `ok` and Code decided is `blocked`, a call was denied, and the
-permission setting is what to change; where Code decided is `needs-human`
-after a steer, the steered child may not have finished.
+permission setting is what to change.
 
-**The fix not made.** Separate reasons for these stops (such as `denied`),
+**The fix not made.** A separate reason for this stop (such as `denied`),
 listed in `SKILL.md`. About 15 to 30 tokens read on every run.

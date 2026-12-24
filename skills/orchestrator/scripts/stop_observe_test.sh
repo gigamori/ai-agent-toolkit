@@ -195,6 +195,32 @@ WINDOW=2 cc_run "$CASE" "$CASE/05-1" 'turn starts a call late' stopped
 wait
 verdict_is "a call started during the window: unconfirmed" "UNCONFIRMED" 1
 
+new_case q40
+T="$(mk_agent "$CASE" sessA aaa 'turn of the origin session')"
+printf '%s\n' "$TEXT_LINE" > "$T"
+SESS=sessB
+cc_run "$CASE" "$CASE/05-1" 'turn of the origin session' stopped
+verdict_is "without --session only the calling session's turns are found" "UNCONFIRMED" 1
+cc_run "$CASE" "$CASE/05-2" 'turn of the origin session' stopped --session sessA
+verdict_is "--session observes the stop in the session the turn ran in" "CONFIRMED" 0
+SESS=sessA
+
+new_case q41
+T="$(mk_agent "$CASE" sessA aaa 'turn with an origin child')"
+printf '%s\n' "$TEXT_LINE" > "$T"
+K="$(mk_agent "$CASE" sessA kid3 'child of the origin turn' '"parentAgentId":"aaa"')"
+printf '%s\n' "$TEXT_LINE" > "$K"
+SESS=sessB
+( sleep 0.3; printf '%s\n' "$TEXT_LINE" >> "$K" ) &
+WINDOW=2 cc_run "$CASE" "$CASE/05-1" 'turn with an origin child' stopped --session sessA
+wait
+SESS=sessA
+verdict_is "--session also watches the agents the turn started in that session" "UNCONFIRMED" 1
+
+new_case q42
+run_obs cc --stem "$CASE/05-1" --desc x --task-stop stopped --cause ended --deadline 600 --session
+refusal "a bare --session is a usage error" 64
+
 echo
 echo "passed $PASS / $((N - SKIP)) (skipped $SKIP)"
 [ "$FAIL" -eq 0 ]

@@ -58,7 +58,8 @@ function bound(input, host, extra = {}) {
 }
 
 const ccConfig = path.join(root, 'cc-config');
-const childEnv = (env = {}) => ({ ...process.env, CLAUDE_CODE_SESSION_ID: '', CLAUDE_CONFIG_DIR: ccConfig, ...env });
+const childEnv = (env = {}) => ({ ...process.env, CLAUDE_CODE_SESSION_ID: '', PI_SESSION_ID: '', CLAUDE_CONFIG_DIR: ccConfig, ...env });
+const sessionEnv = (host, n) => (host.harness === 'cc' ? { CLAUDE_CODE_SESSION_ID: `sess-${n}`, PI_SESSION_ID: '' } : { CLAUDE_CODE_SESSION_ID: '', PI_SESSION_ID: `pi-sess-${n}` });
 
 function cli(args, scripts = scriptsDir, env = {}) {
   const done = spawnSync(process.execPath, [path.join(scripts, 'delegation_plan.js'), ...args], { encoding: 'utf8', env: childEnv(env) });
@@ -72,9 +73,18 @@ const SERIAL = [
   { key: '03', mode: 'review-dev', inputs: ['02'] },
 ];
 
-function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC, steps, kind = 'user-plan', auto, decider, ws, at, host = pi, selections } = {}) {
+function gateBasis(text, items, gate) {
+  const index = items.findIndex((row) => row.turns.includes(gate.target ?? gate.holds[0]));
+  const prefix = `${index + 1}. `;
+  const line = text.split('\n').find((entry) => entry.startsWith(prefix));
+  return line.slice(prefix.length).replace(/\s*\((from|split|when): .*$/, '').trim();
+}
+
+function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC, steps, kind = 'user-plan', auto, decider, flags: given, ws, at, host = pi, selections, env: given_env } = {}) {
   const dir = at ?? path.join(root, `case${++counter}`, 'run');
   fs.mkdirSync(dir, { recursive: true });
+  const flags = [...(given ?? []), ...(auto === undefined ? [] : [`--auto=${auto}`]), ...(decider === undefined ? [] : [`--decider=${decider}`])];
+  fs.writeFileSync(path.join(dir, 'request.md'), lf('# Request', ...(flags.length === 0 ? [] : [flags.join(' ')]), 'run the plan'));
   const file = path.join(dir, 'todolist.md');
   fs.writeFileSync(file, doc);
   const stepsFile = path.join(dir, 'steps.md');
@@ -87,20 +97,38 @@ function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC
     turns,
   }, host, selections);
   if (groups !== undefined) input.groups = groups;
-  if (gates !== undefined) input.gates = gates;
-  if (auto !== undefined) input.auto = auto;
-  if (decider !== undefined) input.decider = decider;
+  if (gates !== undefined) input.gates = gates.map((gate) => ({ basis: gateBasis(steps ?? doc, input.items, gate), ...gate }));
+  input.flags = flags;
   if (ws !== undefined) input.ws = ws;
   const inputFile = path.join(dir, 'init-input.json');
   fs.writeFileSync(inputFile, JSON.stringify(input));
+  const env = given_env ?? sessionEnv(host, counter);
   const init = cli(['init', '--run', dir, '--input', inputFile]);
   assert.equal(init.status, 0, init.err);
   const hash = /hash=([0-9a-f]{64})/.exec(init.out)[1];
+  const staged = { dir, ledger: path.join(dir, 'ledger.jsonl'), host, env, hash, table: init.out };
   if (started) {
-    const approved = cli(['approve', '--run', dir, '--plan', 'r0', '--hash', hash, '--kind', kind, '--evidence', 'user message: run r0']);
+    const evidence = kind === 'auto-invocation' ? /^(?:Continues|Start): .*$/m.exec(init.out)[0] : 'user message: run r0';
+    if (kind === 'user-plan') fs.writeFileSync(path.join(dir, 'approval.md'), evidence);
+    const approved = cli(['approve', '--run', dir, '--plan', 'r0', '--hash', hash, '--kind', kind], scriptsDir, env);
     assert.equal(approved.status, 0, approved.err);
   }
-  return { dir, ledger: path.join(dir, 'ledger.jsonl'), host, env: { CLAUDE_CODE_SESSION_ID: `sess-${counter}` } };
+  return staged;
+}
+
+function begin(staged, { approval = 'user-plan', evidence = 'user message: run r0', until = null, released = [] } = {}) {
+  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval, evidence, hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released } });
+}
+
+function inSession(staged, work) {
+  const names = ['CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID'];
+  const saved = names.map((name) => process.env[name]);
+  Object.assign(process.env, staged.env);
+  try {
+    return work();
+  } finally {
+    names.forEach((name, index) => { if (saved[index] === undefined) delete process.env[name]; else process.env[name] = saved[index]; });
+  }
 }
 
 function parsed(result) {
@@ -108,16 +136,65 @@ function parsed(result) {
   return lines.length > 1 ? JSON.parse(lines[1]) : null;
 }
 
-function next(staged) {
-  const result = cli(['next', '--run', staged.dir], scriptsDir, staged.env);
-  assert.equal(result.status, 0, `next failed: ${result.err}`);
-  return parsed(result);
+const ledgerText = (staged) => fs.readFileSync(staged.ledger, 'utf8');
+
+function returnedBy(result) {
+  const lines = result.out.split('\n');
+  const at = lines.findIndex((line) => line.startsWith('OK next action='));
+  return at < 0 ? null : JSON.parse(lines[at + 1]);
 }
 
-function recordRaw(staged, body) {
+function remember(staged, action) {
+  if (action === null || action.action !== 'dispatch') return action;
+  staged.calls = staged.calls ?? new Map();
+  for (const call of action.calls) staged.calls.set(call.attempt, call);
+  staged.latest = action.calls[action.calls.length - 1];
+  return action;
+}
+
+function readerSkip(staged, action) {
+  const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), 'skip', '--run', staged.dir, '--id', action.id, '--reason', 'the reader model is unavailable'], { encoding: 'utf8', env: childEnv(staged.env) });
+  assert.equal(done.status, 0, `reader skip failed: ${done.stdout}${done.stderr}`);
+}
+
+function unread(staged, action) {
+  let current = action;
+  for (let skipped = 0; current !== null && current.action === 'read'; skipped += 1) {
+    assert.ok(skipped < 4, `reads did not end: ${JSON.stringify(current)}`);
+    readerSkip(staged, current);
+    const result = cli(['next', '--run', staged.dir], scriptsDir, staged.env);
+    assert.equal(result.status, 0, `next failed: ${result.err}`);
+    current = parsed(result);
+  }
+  return current;
+}
+
+function next(staged) {
+  const held = staged.returned ?? null;
+  staged.returned = null;
+  if (held !== null && held.ledger === ledgerText(staged)) return remember(staged, unread(staged, held.action));
+  const result = cli(['next', '--run', staged.dir], scriptsDir, staged.env);
+  assert.equal(result.status, 0, `next failed: ${result.err}`);
+  return remember(staged, unread(staged, parsed(result)));
+}
+
+function submit(staged, body) {
   const file = path.join(staged.dir, `rec-${++counter}.json`);
   fs.writeFileSync(file, JSON.stringify(body));
   return cli(['record', '--run', staged.dir, '--input', file], scriptsDir, staged.env);
+}
+
+const stillReserved = (held, action) => held !== null && held.action.action === 'dispatch' && action !== null && action.action === 'wait'
+  && held.action.calls.every((call) => action.attempts.some((entry) => entry.attempt === call.attempt && entry.phase === 'reserved'));
+
+function recordRaw(staged, body) {
+  const result = submit(staged, body);
+  if (result.status === 0) {
+    const action = returnedBy(result);
+    const held = staged.returned ?? null;
+    staged.returned = stillReserved(held, action) ? { action: held.action, ledger: ledgerText(staged) } : action === null ? null : { action, ledger: ledgerText(staged) };
+  }
+  return result;
 }
 
 let doubling = false;
@@ -128,7 +205,7 @@ function record(staged, body) {
   if (doubling) {
     const named = `${body.kind}${body.what === undefined ? '' : ` ${body.what}`}${body.phase === undefined ? '' : ` ${body.phase}`}`;
     const before = fs.readFileSync(staged.ledger, 'utf8');
-    const again = recordRaw(staged, body);
+    const again = submit(staged, body);
     assert.equal(again.status, 0, `${named} recorded a second time failed: ${again.err}`);
     assert.match(again.out, /duplicate/, `${named} recorded a second time is not named a duplicate: ${again.out}`);
     assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before, `${named} recorded a second time changed the ledger`);
@@ -156,6 +233,9 @@ function misused(result, pattern, label) {
 }
 
 const rows = (staged) => state.readRecords(staged.ledger).map((entry) => entry.record);
+const taskBody = (entry) => (typeof entry.task_file === 'string' ? fs.readFileSync(entry.task_file, 'utf8') : '');
+const textOf = (entry) => [entry.args.task ?? entry.args.prompt, taskBody(entry)].join('\n\n');
+const HOST_COMPLETED = lf('[subagent] evidence=host-ref-x', '[subagent] outcome=completed');
 const turnOf = (key, mode) => ({ key, mode, inputs: [] });
 
 function deliverable(staged, key, mode, body = lf('# Report', 'done', '', '## Verification', 'ran the suite: 12 passed', '', '## Notes', 'none'), n = 1) {
@@ -243,8 +323,8 @@ test('a turn that ended ok or needs-human is never reserved again by next', () =
   assert.deepEqual(dispatchOne(accepted).calls.map((entry) => entry.attempt), ['02#1']);
   const held = stage();
   sendAndReply(held, dispatchOne(held), { status: 'needs-human', body: lf('# Report', 'Human request: choose the survey scope') });
-  assert.equal(next(held).action, 'stop');
-  assert.equal(next(held).action, 'stop');
+  assert.equal(next(held).action, 'decision-question');
+  assert.equal(next(held).action, 'decision-question');
   assert.equal(claimsOf(held).length, 1, 'asking again reserves nothing');
   refused(recordRaw(held, { kind: 'sent', attempt: '01#1', call_id: 'run-again' }), /already sent/, 'sending the ended attempt again');
 });
@@ -288,10 +368,12 @@ test('a status line that is not the last line is aborted, never read as a status
   const staged = stage();
   const action = dispatchOne(staged);
   const file = slashed(deliverablePath(staged.dir, { key: '01', mode: 'survey' }));
-  sendAndReply(staged, action, { reply: lf(`status: ok; file: ${file}`, 'and then some prose') });
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop');
-  assert.equal(stop.causes[0].why, 'stop-unconfirmable');
+  sendAndReply(staged, action, { reply: HOST_COMPLETED + lf(`status: ok; file: ${file}`, 'and then some prose') });
+  const question = next(staged);
+  assert.equal(question.action, 'decision-question', JSON.stringify(question));
+  assert.equal(question.work_state, 'stopped');
+  assert.equal(question.request.includes('and then some prose'), true, 'the person is shown what the child said');
+  assert.equal(rows(staged).some((row) => row.record === 'judgement'), false, 'the reply was never read as a status');
 });
 
 function failAt(staged, body = FAILURE) {
@@ -316,9 +398,9 @@ test('a failed execute turn with a full failure report is followed by a recovery
   const action = dispatchOne(staged);
   assert.deepEqual(action.calls.map((entry) => entry.attempt), ['02a#1']);
   assert.equal(action.calls[0].mode, 'debug');
-  assert.equal(action.calls[0].args.task.includes('mode: debug'), true);
-  assert.equal(action.calls[0].args.task.includes(`Context to read: ${slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))}`), true);
-  assert.equal(action.calls[0].args.task.includes(`Write your deliverable to: ${slashed(deliverablePath(staged.dir, { key: '02a', mode: 'debug' }))}`), true);
+  assert.equal(textOf(action.calls[0]).includes('mode: debug'), true);
+  assert.equal(textOf(action.calls[0]).includes(`Context to read: ${slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))}`), true);
+  assert.equal(textOf(action.calls[0]).includes(`Write your deliverable to: ${slashed(deliverablePath(staged.dir, { key: '02a', mode: 'debug' }))}`), true);
 });
 
 test('a diagnosis that is ok is not judged and releases a re-execution fed by the diagnosis', () => {
@@ -329,7 +411,7 @@ test('a diagnosis that is ok is not judged and releases a re-execution fed by th
   const action = dispatchOne(staged);
   assert.deepEqual(action.calls.map((entry) => entry.attempt), ['02b#1']);
   assert.equal(action.calls[0].mode, 'execute');
-  assert.equal(action.calls[0].args.task.includes(`Context to read: ${slashed(deliverablePath(staged.dir, { key: '02a', mode: 'debug' }))}`), true);
+  assert.equal(textOf(action.calls[0]).includes(`Context to read: ${slashed(deliverablePath(staged.dir, { key: '02a', mode: 'debug' }))}`), true);
 });
 
 test('a re-execution that is accepted completes the turn and the next turn reads its deliverable, not the failed one', () => {
@@ -339,7 +421,7 @@ test('a re-execution that is accepted completes the turn and the next turn reads
   runInserted(staged, '02b#1', { judge: true });
   const action = dispatchOne(staged);
   assert.deepEqual(action.calls.map((entry) => entry.attempt), ['03#1']);
-  const task = action.calls[0].args.task;
+  const task = textOf(action.calls[0]);
   assert.equal(task.includes(slashed(deliverablePath(staged.dir, { key: '02b', mode: 'execute' }))), true);
   assert.equal(task.includes(slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))), false);
 });
@@ -355,7 +437,7 @@ test('a rejected execute turn enters recovery with a reason file the diagnosis r
   const reason = path.join(staged.dir, '02a-reason.md');
   assert.equal(fs.existsSync(reason), true);
   assert.equal(fs.readFileSync(reason, 'utf8').includes('does not meet the item'), true);
-  assert.equal(insert.calls[0].args.task.includes(slashed(reason)), true);
+  assert.equal(textOf(insert.calls[0]).includes(slashed(reason)), true);
 });
 
 test('the second failed cycle is the last: the third failure is blocked and no third diagnosis is reserved', () => {
@@ -376,10 +458,10 @@ test('a failed non-execute turn never enters recovery', () => {
   const staged = stage();
   const action = dispatchOne(staged);
   sendAndReply(staged, action, { status: 'failed', body: lf('# Survey', 'it failed') });
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop');
-  assert.equal(stop.causes[0].effective, 'needs-human');
-  assert.equal('detail' in stop.causes[0], false, 'a mode that is not execute is never asked for a Failure report');
+  const question = next(staged);
+  assert.equal(question.action, 'decision-question', JSON.stringify(question));
+  assert.equal(question.work_state, 'stopped');
+  assert.equal(question.request.includes('Failure report'), false, 'a mode that is not execute is never asked for a Failure report');
   assert.equal(claimsOf(staged).length, 1);
 });
 
@@ -416,7 +498,7 @@ test('a listed option with the work complete and the plan unchanged adopts the a
   accept(staged, attempt);
   const after = dispatchOne(staged);
   assert.equal(after.calls[0].attempt, '03#1');
-  assert.equal(after.calls[0].args.task.includes(slashed(path.join(staged.dir, '02-decision-1.md'))), true, 'the next turn receives the decision evidence');
+  assert.equal(textOf(after.calls[0]).includes(slashed(path.join(staged.dir, '02-decision-1.md'))), true, 'the next turn receives the decision evidence');
 });
 
 test('work that was only stopped is run again as a decision-rerun reading the answer, and consumes no recovery', () => {
@@ -426,7 +508,7 @@ test('work that was only stopped is run again as a decision-rerun reading the an
   const action = dispatchOne(staged);
   assert.deepEqual(action.calls.map((entry) => entry.attempt), ['02a#1']);
   assert.equal(action.calls[0].mode, 'execute');
-  const task = action.calls[0].args.task;
+  const task = textOf(action.calls[0]);
   assert.equal(task.includes(slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))), true);
   assert.equal(task.includes(slashed(path.join(staged.dir, '02-decision-1.md'))), true);
   sendAndReply(staged, action, { status: 'failed', body: FAILURE });
@@ -586,7 +668,7 @@ test('under --decider=llm a Decision request is answered by an inserted review-d
   assert.match(text, /turn 02 \(item 2/);
   assert.match(text, /turn 03 \(item 3/);
   assert.doesNotMatch(text.split('## Open')[1], /turn 01 /, 'done work is not among the open steps');
-  const sent = JSON.stringify(action.calls[0].args);
+  const sent = textOf(action.calls[0]);
   assert.equal(sent.includes(slashed(remaining)), true, 'the decision turn is told where the remaining steps are');
   assert.equal(sent.includes(slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))), true, 'it reads the asking deliverable');
   assert.equal(sent.includes('adjudication: work-state='), true);
@@ -604,7 +686,7 @@ test('an adjudication that keeps the plan on finished work sends the asking turn
   accept(staged, '02#1');
   const after = dispatchOne(staged);
   assert.deepEqual(after.calls.map((entry) => entry.attempt), ['03#1']);
-  assert.equal(after.calls[0].args.task.includes(decisionTurnFile(staged, '02a')), true, 'the next turn receives the decision evidence');
+  assert.equal(textOf(after.calls[0]).includes(decisionTurnFile(staged, '02a')), true, 'the next turn receives the decision evidence');
   assert.equal(rows(staged).some((row) => row.record === 'judgement' && row.attempt === '02a#1'), false);
 });
 
@@ -715,15 +797,23 @@ test('on Claude Code a decision turn is deny-scanned before its adjudication is 
   }
 });
 
-function piSession(staged, text, stopReason = 'stop', tools = [], usage = null) {
+const taskReadCall = (entry) => (entry === undefined || entry.task_file === undefined ? null : entry.task_file);
+const callOf = (staged, description) => [...(staged.calls ?? new Map()).values()].find((call) => call.args.description === description);
+
+function piSession(staged, text, stopReason = 'stop', tools = [], usage = null, { entry = staged.latest, read = true, prompt } = {}) {
   const file = path.join(path.dirname(staged.dir), `session-${++counter}.jsonl`);
   const entries = [
     { type: 'session', id: 's0', parentId: null },
-    { type: 'message', id: 'm1', parentId: 's0', message: { role: 'user', content: [{ type: 'text', text: 'the task' }] } },
+    { type: 'message', id: 'm1', parentId: 's0', message: { role: 'user', content: [{ type: 'text', text: prompt ?? (entry === undefined ? 'the task' : `Task: ${entry.args.task}`) }] } },
   ];
   let parent = 'm1';
+  if (read && taskReadCall(entry) !== null) {
+    entries.push({ type: 'message', id: 'rd', parentId: parent, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'task-read', name: 'read', arguments: { path: path.normalize(taskReadCall(entry)) } }], stopReason: 'toolUse' } });
+    entries.push({ type: 'message', id: 'rr', parentId: 'rd', message: { role: 'toolResult', toolCallId: 'task-read', toolName: 'read', isError: false, content: [{ type: 'text', text: 'the task' }] } });
+    parent = 'rr';
+  }
   tools.forEach((tool, index) => {
-    const call = { type: 'message', id: `c${index}`, parentId: parent, message: { role: 'assistant', content: [{ type: 'toolCall', id: `t${index}`, name: tool.name ?? 'bash', arguments: { command: tool.command } }], stopReason: 'toolUse', ...(tool.usage === undefined ? {} : { usage: tool.usage }) } };
+    const call = { type: 'message', id: `c${index}`, parentId: parent, message: { role: 'assistant', content: [{ type: 'toolCall', id: `t${index}`, name: tool.name ?? 'bash', arguments: tool.path === undefined ? { command: tool.command } : { path: tool.path } }], stopReason: 'toolUse', ...(tool.usage === undefined ? {} : { usage: tool.usage }) } };
     entries.push(call);
     parent = call.id;
     if (tool.result !== undefined) {
@@ -737,14 +827,19 @@ function piSession(staged, text, stopReason = 'stop', tools = [], usage = null) 
   return slashed(file);
 }
 
-function ccTranscript(staged, description, text, tools = [], prompt = null) {
+function ccTranscript(staged, description, text, tools = [], prompt = null, { read = true } = {}) {
   const agents = path.join(ccConfig, 'projects', 'proj', staged.env.CLAUDE_CODE_SESSION_ID, 'subagents');
   fs.mkdirSync(agents, { recursive: true });
   const id = `a${++counter}`;
   fs.writeFileSync(path.join(agents, `agent-${id}.meta.json`), JSON.stringify({ description }));
   const entries = prompt === null ? [] : [{ type: 'user', message: { role: 'user', content: prompt } }];
+  const taskFile = taskReadCall(callOf(staged, description));
+  if (read && taskFile !== null) {
+    entries.push({ type: 'assistant', message: { id: 'task-read-m', role: 'assistant', content: [{ type: 'tool_use', id: 'task-read', name: 'Read', input: { file_path: path.normalize(taskFile) } }], stop_reason: 'tool_use' } });
+    entries.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'task-read', is_error: false, content: 'the task' }] } });
+  }
   tools.forEach((tool, index) => {
-    entries.push({ type: 'assistant', message: { id: `c${index}`, role: 'assistant', content: [{ type: 'tool_use', id: `t${index}`, name: tool.name ?? 'Bash', input: { command: tool.command } }], stop_reason: 'tool_use' } });
+    entries.push({ type: 'assistant', message: { id: `c${index}`, role: 'assistant', content: [{ type: 'tool_use', id: `t${index}`, name: tool.name ?? 'Bash', input: tool.path === undefined ? { command: tool.command } : { file_path: tool.path } }], stop_reason: 'tool_use' } });
     if (tool.result !== undefined) entries.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${index}`, is_error: tool.result.error, content: tool.result.text } ] } });
   });
   entries.push({ type: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
@@ -766,18 +861,17 @@ function inOrder(staged, order, entry, reply, sessionPath) {
   if (order === 'path-first') { observe(); respond(); } else { respond(); observe(); }
 }
 
-test('a reply that differs from the record holds the attempt needs-human, and line ends and trailing blanks are no difference', () => {
+test('a reply that differs from the record is flagged and the record stands as the reply, and line ends and trailing blanks are no difference', () => {
   for (const order of ['path-first', 'reply-first']) {
     const staged = stage();
     const { entry, reply } = sendOne(staged, dispatchOne(staged));
     inOrder(staged, order, entry, reply, piSession(staged, reply.replace('did the work', 'did half the work')));
     assert.equal(recordChecks(staged, entry.attempt)[0].verdict, 'mismatch', order);
-    const stop = next(staged);
-    assert.equal(stop.action, 'stop', `${order}: ${JSON.stringify(stop)}`);
-    assert.equal(stop.causes[0].why, 'record-mismatch');
-    assert.equal(stop.causes[0].effective, 'needs-human');
-    assert.equal(stop.causes[0].attempt, entry.attempt);
-    refused(recordRaw(staged, { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'fine' }), /not awaiting a judgement/, `${order}: judging a held attempt`);
+    const judge = next(staged);
+    assert.equal(judge.action, 'judge', `${order}: ${JSON.stringify(judge)}`);
+    assert.equal(judge.attempts[0].material.reply.record, 'mismatch', order);
+    assert.equal(judge.attempts[0].material.reply.gist.includes('did half the work'), true, `${order}: the gist is the record's`);
+    record(staged, { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'fine' });
   }
   const staged = stage();
   const { entry, reply } = sendOne(staged, dispatchOne(staged));
@@ -794,7 +888,8 @@ test('on Claude Code the code finds the record by the attempt description', () =
     assert.equal(recordChecks(staged, entry.attempt)[0].verdict, expected);
     record(staged, { kind: 'observation', attempt: entry.attempt, what: 'deny-scan', verdict: 'CLEAN' });
     const after = next(staged, cc);
-    assert.equal(after.action, expected === 'match' ? 'judge' : 'stop', JSON.stringify(after));
+    assert.equal(after.action, 'judge', JSON.stringify(after));
+    assert.equal(after.attempts[0].material.reply.record, expected);
   }
 });
 
@@ -819,8 +914,7 @@ test('on Claude Code the prompt the child received is compared with the one next
 
 test('two runs in one Claude Code session give the same turn different descriptions, so each reply is checked against its own record', () => {
   const first = stage({ host: cc, at: path.join(root, `case${++counter}`, '2026-12-15_one') });
-  const second = stage({ host: cc, at: path.join(root, `case${++counter}`, '2026-12-15_two') });
-  second.env = first.env;
+  const second = stage({ host: cc, at: path.join(root, `case${++counter}`, '2026-12-15_two'), env: first.env });
   const one = dispatchOne(first, cc);
   const two = dispatchOne(second, cc);
   assert.notEqual(one.calls[0].args.description, two.calls[0].args.description);
@@ -1055,13 +1149,13 @@ test('a decision-rerun reads the asking attempt\'s last reply, which the code pu
   const ccRerun = dispatchOne(claude, cc);
   const ccLast = slashed(path.join(claude.dir, '02-execute-last-reply.md'));
   assert.equal(ccRerun.calls[0].last_reply, ccLast);
-  assert.equal(ccRerun.calls[0].args.prompt.includes(ccLast), true);
+  assert.equal(textOf(ccRerun.calls[0]).includes(ccLast), true);
   assert.equal(ccRerun.calls[0].args.handoff, undefined);
 });
 
 const SOLO = { turns: [turnOf('01', 'execute')], items: [{ mode: 'execute', turns: ['01'] }], doc: lf('# Plan', '1. implement the fix') };
 const runFile = (staged, name) => slashed(path.join(staged.dir, name));
-const contextOf = (call) => (call.args.task ?? call.args.prompt).split('\n\n').find((paragraph) => paragraph.startsWith('Context to read: ')).slice('Context to read: '.length).split(', ');
+const contextOf = (call) => textOf(call).split('\n\n').find((paragraph) => paragraph.startsWith('Context to read: ')).slice('Context to read: '.length).split(', ');
 
 function answerKeepingPlan(staged, attempt) {
   record(staged, { kind: 'decision', attempt, answer: 'use B', option: 'listed', changes_plan: false });
@@ -1101,15 +1195,14 @@ test('a decision-rerun of a re-execution reads the diagnosis first, and a rerun 
   assert.deepEqual(contextOf(again.calls[0]), [runFile(staged, '01a-debug.md'), runFile(staged, '01b-execute.md'), runFile(staged, '01b-decision-1.md'), runFile(staged, '01c-execute.md'), runFile(staged, '01c-decision-1.md'), runFile(staged, 'todolist.md')], 'the second rerun keeps the diagnosis first and names the first decision once');
 });
 
-test('a steer the host accepted turns an ok reply into needs-human', () => {
+test('a steer the host accepted leaves an ok reply to judgement', () => {
   const staged = stage();
   const action = dispatchOne(staged);
   const [attempt] = sendAndReply(staged, action);
   record(staged, { kind: 'observation', attempt, what: 'steer-accepted' });
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop');
-  assert.equal(stop.causes[0].effective, 'needs-human');
-  assert.equal(stop.causes[0].reported, 'ok');
+  const judge = next(staged);
+  assert.equal(judge.action, 'judge', JSON.stringify(judge));
+  assert.deepEqual(judge.attempts.map((entry) => entry.attempt), [attempt]);
 });
 
 test('on Claude Code every response is followed by a deny scan before anything else', () => {
@@ -1156,8 +1249,9 @@ test('a parallel group is reserved by one claim line and collected before anythi
   assert.equal(judge.action, 'judge');
   assert.deepEqual(judge.attempts.map((entry) => entry.attempt), ['02#1']);
   accept(staged, '02#1');
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop');
+  const question = next(staged);
+  assert.equal(question.action, 'decision-question', JSON.stringify(question));
+  assert.equal(question.attempt, '01#1');
   assert.equal(rows(staged).filter((row) => row.record === 'claim' && row.kind === 'attempt').length, 1, 'the second group is never reserved');
 });
 
@@ -1189,8 +1283,8 @@ test('a question names the deliverable it asks about: the asking attempt\'s, or 
 test('a step\'s metadata marks leave its Task line, so a project mark never stops a dispatch', () => {
   const staged = stage({ doc: lf('# Plan', '1. survey the layout (pj: none) (effort: pro) (model: opus)', '2. implement the fix', '3. review the change') });
   const action = dispatchOne(staged);
-  assert.equal(action.calls[0].args.task.includes('Task: survey the layout\n'), true, action.calls[0].args.task.slice(0, 3000));
-  assert.equal(action.calls[0].args.task.includes('(pj:'), false);
+  assert.equal(textOf(action.calls[0]).includes('Task: survey the layout\n'), true, textOf(action.calls[0]).slice(0, 3000));
+  assert.equal(textOf(action.calls[0]).includes('(pj:'), false);
 });
 
 test('only an approving answer to that gate releases the held turn', () => {
@@ -1208,11 +1302,11 @@ test('only an approving answer to that gate releases the held turn', () => {
 test('the turn a gate held is told that a person approved the gate\'s accepted deliverable; the target is not', () => {
   const staged = stage(GATED);
   runTurn(staged);
-  const target = runTurn(staged).calls[0].args.task;
+  const target = textOf(runTurn(staged).calls[0]);
   assert.ok(!target.includes('A person approved'), 'the target turn itself says it was approved');
   const written = /^Write your deliverable to: (.+)$/m.exec(target)[1];
   record(staged, { kind: 'answer', gate: '02', answer: 'approve', evidence: 'user message: approved the design' });
-  const held = dispatchOne(staged).calls[0].args.task;
+  const held = textOf(dispatchOne(staged).calls[0]);
   assert.ok(held.includes(`\n\nA person approved the work in ${written} before this turn was sent.\n\n`), held);
 });
 
@@ -1251,12 +1345,12 @@ test('a plan started by auto-invocation still waits at a human gate', () => {
 test('a competing reservation recorded between the read and the claim leaves the loser without arguments', () => {
   const staged = stage();
   const { nextAction } = require(path.join(scriptsDir, 'exec_ops.js'));
-  const result = nextAction(staged.dir, {
+  const result = inSession(staged, () => nextAction(staged.dir, {
     beforeClaim: () => {
-      const won = state.claim(staged.ledger, { kind: 'attempt', keys: ['01#1'], data: { at: Date.now(), harness: 'pi' }, withToken: true });
+      const won = state.claim(staged.ledger, { kind: 'attempt', keys: ['01#1'], data: { at: Date.now(), harness: 'pi', session: staged.env.PI_SESSION_ID }, withToken: true });
       assert.equal(won.won, true);
     },
-  });
+  }));
   assert.notEqual(result.action, 'dispatch');
   assert.equal(result.calls, undefined);
   assert.equal(result.token, undefined);
@@ -1373,7 +1467,8 @@ test('an interruption with nothing outstanding replans at once and the unstarted
   assert.deepEqual(action.cause, { interrupt: INTERRUPT.evidence });
   assert.deepEqual(action.remaining.done.map((entry) => entry.turn), ['01']);
   assert.deepEqual(action.remaining.open.map((entry) => [entry.turn, entry.state]), [['02', 'not-started'], ['03', 'not-started']]);
-  assert.equal(claimsOf(staged).length, 1, 'nothing new is reserved');
+  assert.equal(claimsOf(staged).length, 2, 'the interruption reserves nothing beyond the reservation the judgement returned');
+  refused(recordRaw(staged, { kind: 'sent', attempt: '02#1', call_id: 'run-02' }), /cancelled/, 'the reservation the judgement returned is withdrawn, never sent');
   assert.match(cli(['report', '--run', staged.dir]).out, /state=replan/);
 });
 
@@ -1397,7 +1492,7 @@ test('a sent turn is collected and judged before the replan, and accepted work i
 test('a reservation that lands after the interruption is void and its caller gets the replan, not arguments', () => {
   const staged = stage();
   const { nextAction } = require(path.join(scriptsDir, 'exec_ops.js'));
-  const result = nextAction(staged.dir, { beforeClaim: () => { record(staged, INTERRUPT); } });
+  const result = inSession(staged, () => nextAction(staged.dir, { beforeClaim: () => { record(staged, INTERRUPT); } }));
   assert.equal(result.action, 'replan', JSON.stringify(result));
   assert.equal(result.token, undefined);
   const replayed = state.replay(state.readRecords(staged.ledger));
@@ -1414,7 +1509,8 @@ test('a failed execute turn is not recovered once the run is interrupted: its fa
   const action = replanOf(staged);
   assert.equal(openOf(action)['02'].state, 'incomplete');
   assert.equal(openOf(action)['02'].evidence.includes(slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))), true);
-  assert.equal(claimsOf(staged).length, 2, 'no diagnosis is reserved');
+  assert.equal(claimsOf(staged).length, 3);
+  refused(recordRaw(staged, { kind: 'sent', attempt: '02a#1', call_id: 'run-02a' }), /cancelled/, 'the diagnosis the response returned is withdrawn, never sent');
 });
 
 const stemOf = (staged, key, n) => slashed(path.join(staged.dir, `${key}-${n}`));
@@ -1516,7 +1612,7 @@ test('a confirmed stop, a clean deny scan and an ALLOW judge give the same turn 
   assert.equal(again.calls[0].deadline, 1234);
   assert.equal(again.calls[0].restart_of, '01#1');
   assert.equal(again.calls[0].args.description, `01#2 survey ${path.basename(staged.dir)}`);
-  assert.equal(again.calls[0].args.prompt.includes(`Write your deliverable to: ${pathAt(staged, '01', 'survey', 2)}`), true);
+  assert.equal(textOf(again.calls[0]).includes(`Write your deliverable to: ${pathAt(staged, '01', 'survey', 2)}`), true);
   assert.equal(pathAt(staged, '01', 'survey', 2).endsWith('/01-survey-attempt2.md'), true);
 });
 
@@ -1524,7 +1620,7 @@ test('every dispatched call names the deliverable its prompt names, inserted and
   const staged = stage();
   const first = dispatchOne(staged);
   assert.equal(first.calls[0].deliverable, pathAt(staged, '01', 'survey', 1));
-  assert.equal(first.calls[0].args.task.includes(`Write your deliverable to: ${first.calls[0].deliverable}`), true);
+  assert.equal(textOf(first.calls[0]).includes(`Write your deliverable to: ${first.calls[0].deliverable}`), true);
   const failed = stage();
   failAt(failed);
   const debug = dispatchOne(failed);
@@ -1536,7 +1632,7 @@ test('every dispatched call names the deliverable its prompt names, inserted and
   allowRestart(stalled, '01', 1, 1234);
   const again = dispatchOne(stalled, cc);
   assert.equal(again.calls[0].deliverable, pathAt(stalled, '01', 'survey', 2));
-  assert.equal(again.calls[0].args.prompt.includes(`Write your deliverable to: ${again.calls[0].deliverable}`), true);
+  assert.equal(textOf(again.calls[0]).includes(`Write your deliverable to: ${again.calls[0].deliverable}`), true);
 });
 
 test('the second attempt is the work of its item: its deliverable is the input of the next turn', () => {
@@ -1553,7 +1649,7 @@ test('the second attempt is the work of its item: its deliverable is the input o
   accept(staged, '01#2', true, cc);
   const action = dispatchOne(staged, cc);
   assert.deepEqual(action.calls.map((entry) => entry.attempt), ['02#1']);
-  assert.equal(action.calls[0].args.prompt.includes(`Context to read: ${second}`), true);
+  assert.equal(textOf(action.calls[0]).includes(`Context to read: ${second}`), true);
 });
 
 test('a malformed reply on Claude Code is scanned, then its stop is observed with the turn already ended', () => {
@@ -1673,14 +1769,14 @@ test('a reply in hand before the stop observation classifies the turn; one after
   assert.equal(claimsOf(late).length, 1);
 });
 
-test('on Pi an aborted attempt cannot be stopped and observed, so it stops with needs-human', () => {
+test('on Pi an aborted attempt cannot be stopped and observed, so a person is asked what to do', () => {
   const staged = stage();
   const action = dispatchOne(staged);
-  sendAndReply(staged, action, { reply: malformed(staged) });
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop');
-  assert.equal(stop.causes[0].why, 'stop-unconfirmable');
-  assert.equal(stop.causes[0].effective, 'needs-human');
+  sendAndReply(staged, action, { reply: HOST_COMPLETED + malformed(staged) });
+  const question = next(staged);
+  assert.equal(question.action, 'decision-question', JSON.stringify(question));
+  assert.equal(question.attempt, '01#1');
+  assert.equal(question.work_state, 'stopped');
   refused(recordRaw(staged, { kind: 'observation', attempt: '01#1', what: 'stop-observed', verdict: 'CONFIRMED' }), /Claude Code/, 'stop on pi');
 });
 
@@ -1756,7 +1852,6 @@ test('a restart of an inserted turn takes the binding of the turn it belongs to'
 });
 
 const launchRefused = (staged, attempt, reason, detail = 'the host said it did not start the turn') => record(staged, { kind: 'observation', attempt, what: 'launch-refused', reason, detail });
-const textOf = (entry) => entry.args.task ?? entry.args.prompt;
 
 test("a launch the host refused for permission on pi is blocked, carries the host's words and is never sent again", () => {
   const staged = stage({ host: pi });
@@ -1872,7 +1967,7 @@ for (const host of [pi, cc]) {
 }
 
 const FRAGMENTS = JSON.parse(fs.readFileSync(path.join(scriptsDir, 'prompt_fragments.json'), 'utf8'));
-const instructionsIn = (call) => ['recoveryDebug', 'recoveryReexecute'].filter((name) => (call.args.task ?? call.args.prompt).includes(FRAGMENTS[name]));
+const instructionsIn = (call) => ['recoveryDebug', 'recoveryReexecute'].filter((name) => textOf(call).includes(FRAGMENTS[name]));
 const scanned = (staged, attempt) => {
   if (staged.host.harness === 'cc') scanClean(staged, attempt);
 };
@@ -1932,14 +2027,15 @@ const incompleteRows = (staged) => rows(staged).filter((row) => row.record === '
 
 for (const host of [pi, cc]) {
   for (const [name, body] of UNREADABLE_WORK_STATES) {
-    test(`a Decision request with ${name} for its Work state stops the run as reported, with the reading that failed, on ${host.harness}`, () => {
+    test(`a Decision request with ${name} for its Work state is a question carrying the reading that failed, on ${host.harness}`, () => {
       const staged = stage({ host });
       const asked = askDecision(staged, body);
       scanned(staged, asked);
-      const stop = next(staged);
-      assert.equal(stop.action, 'stop', JSON.stringify(stop));
-      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.reported]), [['02#1', 'reported', 'needs-human', 'needs-decision']]);
-      assert.equal(stop.causes[0].detail, 'the Decision request lacks: Work state');
+      const question = next(staged);
+      assert.equal(question.action, 'decision-question', JSON.stringify(question));
+      assert.equal(question.attempt, '02#1');
+      assert.equal(question.work_state, 'stopped');
+      assert.equal(question.request.includes('the Decision request lacks: Work state'), true, question.request);
       assert.deepEqual(incompleteRows(staged).map((row) => [row.attempt, row.by]), [['02#1', 'code']], 'the code records the reading once');
     });
   }
@@ -1958,33 +2054,33 @@ for (const host of [pi, cc]) {
     assert.deepEqual(turn.calls.map((entry) => [entry.attempt, entry.kind]), [['02a#1', 'decision-turn']]);
   });
 
-  test(`under --decider=llm a Decision request with no readable Work state stops before any decision turn is reserved, on ${host.harness}`, () => {
+  test(`under --decider=llm a Decision request with no readable Work state reaches a decision turn, on ${host.harness}`, () => {
     for (const [name, body] of UNREADABLE_WORK_STATES) {
       const staged = stage({ host, decider: 'llm' });
       scanned(staged, askDecision(staged, body));
-      const stop = next(staged);
-      assert.equal(stop.action, 'stop', `${name}: ${JSON.stringify(stop)}`);
-      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [['02#1', 'reported']], name);
-      assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1']], `${name}: a decision turn was reserved`);
+      const turn = dispatchOne(staged);
+      assert.deepEqual(turn.calls.map((entry) => [entry.attempt, entry.kind]), [['02a#1', 'decision-turn']], name);
+      assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], name);
     }
   });
 
-  test(`a diagnosis that says ok with no deliverable stops as reported with the code's reading, and a child's own blocked carries no such reading, on ${host.harness}`, () => {
+  test(`a diagnosis that says ok with no deliverable is a question carrying the code's reading, and a child's own blocked carries no such reading, on ${host.harness}`, () => {
     const staged = stage({ ...SOLO, host });
     const [first] = sendAndReply(staged, dispatchOne(staged), { status: 'failed', body: FAILURE });
     scanned(staged, first);
     sendAndReply(staged, dispatchOne(staged), { write: false });
     scanned(staged, '01a#1');
-    const stop = next(staged);
-    assert.equal(stop.action, 'stop', JSON.stringify(stop));
-    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.detail]), [['01a#1', 'reported', 'needs-human', 'the deliverable file does not exist']]);
+    const question = next(staged);
+    assert.equal(question.action, 'decision-question', JSON.stringify(question));
+    assert.equal(question.attempt, '01a#1');
+    assert.equal(question.request.includes('the deliverable file does not exist'), true, question.request);
     const blocked = stage({ host });
     const [attempt] = sendAndReply(blocked, dispatchOne(blocked), { status: 'blocked' });
     scanned(blocked, attempt);
     const plain = next(blocked);
-    assert.equal(plain.action, 'stop', JSON.stringify(plain));
-    assert.equal(plain.causes[0].why, 'reported');
-    assert.equal('detail' in plain.causes[0], false, 'a cause the child gave itself has no reading of the code to add');
+    assert.equal(plain.action, 'decision-question', JSON.stringify(plain));
+    assert.equal(plain.attempt, attempt);
+    assert.equal(plain.request.includes('the deliverable file does not exist') || plain.request.includes('lacks'), false, 'a cause the child gave itself has no reading of the code to add');
   });
 }
 
@@ -2034,8 +2130,7 @@ for (const host of [pi, cc]) {
   test(`a different second reply to an attempt stops a series whose newest turn has no live attempt, instead of reserving that turn again, on ${host.harness}`, () => {
     const staged = stage({ host });
     const { first, diagnosis } = failedThenDiagnosed(staged);
-    record(staged, { kind: 'cancel', attempt: '02a#1', token: diagnosis.token });
-    record(staged, { kind: 'response', attempt: first, reply: otherReply });
+    record(staged, [{ kind: 'cancel', attempt: '02a#1', token: diagnosis.token }, { kind: 'response', attempt: first, reply: otherReply }]);
     const stop = next(staged);
     assert.equal(stop.action, 'stop', JSON.stringify(stop));
     assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[first, 'conflicting-results']]);
@@ -2075,8 +2170,7 @@ test('a late reply of an attempt the series has moved past stops the run as late
 test('a late reply of an earlier attempt stops a series whose newest turn has no live attempt, instead of reserving that turn again, on cc', () => {
   const staged = stage({ ...SOLO, host: cc });
   const diagnosis = stalledThenDiagnosed(staged);
-  record(staged, { kind: 'cancel', attempt: '01a#1', token: diagnosis.token });
-  assert.match(record(staged, { kind: 'response', attempt: '01#1', reply: lateReply(staged) }).out, /late/);
+  assert.match(record(staged, [{ kind: 'cancel', attempt: '01a#1', token: diagnosis.token }, { kind: 'response', attempt: '01#1', reply: lateReply(staged) }]).out, /late/);
   const stop = next(staged);
   assert.equal(stop.action, 'stop', JSON.stringify(stop));
   assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [['01#1', 'late-reply']]);
@@ -2117,27 +2211,26 @@ test('a late reply of an earlier attempt while the newest attempt is past its ti
   assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['01#2'], ['01a#1']]);
 });
 
-test('a child session that differs from the reply of an attempt the series has moved past stops the run as record-mismatch and reserves nothing after the diagnosis, on pi', () => {
+test('a child session that differs from the reply of an attempt the series has moved past is flagged and does not stop the series, on pi', () => {
   const staged = stage();
   const { first, diagnosis } = failedThenDiagnosed(staged);
   record(staged, { kind: 'observation', attempt: first, what: 'child-session', path: mismatchingSession(staged) });
   assert.equal(recordChecks(staged, first)[0].verdict, 'mismatch');
   ends(staged, diagnosis);
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop', JSON.stringify(stop));
-  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective]), [[first, 'record-mismatch', 'needs-human']]);
-  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], 'a child session that disagrees with the reply must not release the re-implementation');
+  const after = next(staged);
+  assert.equal(after.action, 'dispatch', JSON.stringify(after));
+  assert.deepEqual(after.calls.map((entry) => [entry.attempt, entry.kind]), [['02b#1', 'recovery-reexecute']], 'the record says failed, so the series goes on as a failure does');
 });
 
-test('a child session that differs from the reply of an earlier attempt stops a series whose newest turn has no live attempt, instead of reserving that turn again, on pi', () => {
+test('a child session that differs from the reply of an earlier attempt does not stop a series whose newest turn has no live attempt: that turn is reserved again, on pi', () => {
   const staged = stage();
   const { first, diagnosis } = failedThenDiagnosed(staged);
   record(staged, { kind: 'cancel', attempt: '02a#1', token: diagnosis.token });
   record(staged, { kind: 'observation', attempt: first, what: 'child-session', path: mismatchingSession(staged) });
-  const stop = next(staged);
-  assert.equal(stop.action, 'stop', JSON.stringify(stop));
-  assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[first, 'record-mismatch']]);
-  assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1'], ['02a#1']], 'the cancelled diagnosis is not reserved again');
+  assert.equal(recordChecks(staged, first)[0].verdict, 'mismatch');
+  const after = next(staged);
+  assert.equal(after.action, 'dispatch', JSON.stringify(after));
+  assert.deepEqual(after.calls.map((entry) => entry.attempt), ['02a#2']);
 });
 
 test('a denied attempt whose child record also differs stays blocked and is not relabelled record-mismatch, on cc', () => {
@@ -2158,29 +2251,31 @@ const failureWithout = (field) => FAILURE.split('\n').filter((line) => !line.sta
 const FAILURE_NAMES = ['Error', 'Reproduction', 'Error output', 'Target file(s)', 'Context'];
 
 for (const host of [pi, cc]) {
-  test(`a Decision request missing Question, Options or Impact stops the run as reported, naming the field, on ${host.harness}`, () => {
+  test(`a Decision request missing Question, Options or Impact is a question naming the field, on ${host.harness}`, () => {
     for (const field of ['Question', 'Options', 'Impact on remaining steps']) {
       const staged = stage({ host });
       scanned(staged, askDecision(staged, requestWithout(field)));
-      const stop = next(staged);
-      assert.equal(stop.action, 'stop', `${field}: ${JSON.stringify(stop)}`);
-      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.detail]), [['02#1', 'reported', 'needs-human', `the Decision request lacks: ${field}`]], field);
+      const question = next(staged);
+      assert.equal(question.action, 'decision-question', `${field}: ${JSON.stringify(question)}`);
+      assert.equal(question.attempt, '02#1', field);
+      assert.equal(question.request.includes(`the Decision request lacks: ${field}`), true, `${field}: ${question.request}`);
     }
   });
 
-  test(`a failed execute turn whose Failure report lacks a field stops as reported and reserves no diagnosis, on ${host.harness}`, () => {
+  test(`a failed execute turn whose Failure report lacks a field is a question naming the field and reserves no diagnosis, on ${host.harness}`, () => {
     for (const field of FAILURE_NAMES) {
       const staged = stage({ host });
       const [attempt] = failAt(staged, failureWithout(field));
       scanned(staged, attempt);
-      const stop = next(staged);
-      assert.equal(stop.action, 'stop', `${field}: ${JSON.stringify(stop)}`);
-      assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why, cause.effective, cause.detail]), [['02#1', 'reported', 'needs-human', `the Failure report lacks: ${field}`]], field);
+      const question = next(staged);
+      assert.equal(question.action, 'decision-question', `${field}: ${JSON.stringify(question)}`);
+      assert.equal(question.attempt, '02#1', field);
+      assert.equal(question.request.includes(`the Failure report lacks: ${field}`), true, `${field}: ${question.request}`);
       assert.deepEqual(claimsOf(staged).map((row) => row.keys), [['01#1'], ['02#1']], `${field}: a diagnosis was reserved`);
     }
     const bare = stage({ host });
     scanned(bare, failAt(bare, lf('# Change report', '', '## Verification', 'ran npm test: 1 failed'))[0]);
-    assert.equal(next(bare).causes[0].detail, `the Failure report lacks: ${FAILURE_NAMES.join(', ')}`);
+    assert.equal(next(bare).request.includes(`the Failure report lacks: ${FAILURE_NAMES.join(', ')}`), true);
   });
 }
 
@@ -2376,7 +2471,7 @@ test('a Claude Code run with scans, a stalled attempt, its stop, its judge and i
 });
 
 const COND_DOC = lf('# Plan', '1. implement the fix', '2. review the change', '3. remediate the findings', '4. check the build');
-const COND_STEPS = lf('# S', '1. implement the fix (from: 1)', '2. review the change (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate the findings (when: 2) (from: 3)', '4. check the build (from: 4)');
+const COND_STEPS = lf('# S', '1. implement the fix (from: 1)', '2. review the change (from: 2) (split: review)', '   split-reason: judges the patch of step 1', '3. remediate the findings (when: 2) (from: 3)', '4. check the build (from: 4)');
 const COND = {
   doc: COND_DOC, steps: COND_STEPS,
   items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }],
@@ -2433,7 +2528,7 @@ test('a skip waits for the prerequisite to be accepted: a rejected review with f
 
 test('a step that waits on a skipped step is skipped with it, and the next step reaches back to the last turn that ran', () => {
   const doc = lf('# Plan', '1. implement', '2. review', '3. remediate', '4. retest', '5. check');
-  const steps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. retest (when: 3) (from: 4)', '5. check (from: 5)');
+  const steps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: review)', '   split-reason: judges the patch of step 1', '3. remediate (when: 2) (from: 3)', '4. retest (when: 3) (from: 4)', '5. check (from: 5)');
   const plan = {
     doc, steps,
     items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }, { mode: 'execute', turns: ['05'] }],
@@ -2450,7 +2545,7 @@ test('a step that waits on a skipped step is skipped with it, and the next step 
 
 test('a step runs when its prerequisite said required, and the chain below it runs on its own word', () => {
   const doc = lf('# Plan', '1. implement', '2. review', '3. remediate', '4. retest', '5. check');
-  const steps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. retest (when: 3) (from: 4)', '5. check (from: 5)');
+  const steps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: review)', '   split-reason: judges the patch of step 1', '3. remediate (when: 2) (from: 3)', '4. retest (when: 3) (from: 4)', '5. check (from: 5)');
   const plan = {
     doc, steps,
     items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }, { mode: 'execute', turns: ['05'] }],
@@ -2472,7 +2567,7 @@ test('a step runs when its prerequisite said required, and the chain below it ru
 
 const PARTS = {
   doc: lf('# Plan', '1. implement', '2. review', '3. remediate'),
-  steps: lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)'),
+  steps: lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: review)', '   split-reason: judges the patch of step 1', '3. remediate (when: 2) (from: 3)'),
   items: [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02', '03'] }, { mode: 'execute', turns: ['04'] }],
   turns: [
     { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', part: 'the code', inputs: ['01'] },
@@ -2505,14 +2600,15 @@ test('a step split into parts is skipped only when every part of its prerequisit
 test('the call of a turn that has a conditional step after it asks for the followup line, and no other call does', () => {
   const staged = stage(structuredClone(COND));
   const first = dispatchOne(staged);
-  assert.equal(first.calls[0].args.task.includes('followup 3'), false);
+  assert.equal(textOf(first.calls[0]).includes('followup 3'), false);
   sendAndReply(staged, first);
   accept(staged, '01#1');
   const review = dispatchOne(staged);
-  const task = review.calls[0].args.task;
+  const task = textOf(review.calls[0]);
   assert.match(task, /followup <number>: required/);
   assert.match(task, /3: remediate the findings/, 'the step is named by its number and first line');
-  assert.equal(task.indexOf('followup 3') < task.indexOf('Reply contract'), true, 'the request comes before the reply contract');
+  const body = taskBody(review.calls[0]);
+  assert.equal(body.indexOf('followup 3') < body.indexOf('Reply contract'), true, 'the request comes before the reply contract');
 });
 
 test('a re-execution after a rejected closing turn asks for the followup line too, and a diagnosis does not', () => {
@@ -2525,12 +2621,12 @@ test('a re-execution after a rejected closing turn asks for the followup line to
   accept(staged, attempt, false);
   const debug = dispatchOne(staged);
   assert.deepEqual(turnsOf(debug), ['02a']);
-  assert.equal(debug.calls[0].args.task.includes('followup <number>'), false);
+  assert.equal(textOf(debug.calls[0]).includes('followup <number>'), false);
   const [diagnosis] = sendAndReply(staged, debug);
   void diagnosis;
   const again = dispatchOne(staged);
   assert.deepEqual(turnsOf(again), ['02b']);
-  assert.match(again.calls[0].args.task, /followup <number>: required/);
+  assert.match(textOf(again.calls[0]), /followup <number>: required/);
 });
 
 test('the material the parent judges a prerequisite by carries what it declared for each step waiting on it', () => {
@@ -2560,7 +2656,7 @@ test('a skipped step is complete in the report and counted apart, and the run en
   runTurn(staged);
   assert.equal(next(staged).action, 'done');
   const report = cli(['report', '--run', staged.dir]);
-  assert.match(report.out, /^OK report state=ended turns=4 complete=3 skipped=1 next=done$/m);
+  assert.match(report.out, /^OK report state=ended turns=4 complete=3 skipped=1 next=done writeback=none$/m);
   assert.match(report.out, /^\| 03 \| execute \| skipped \| - \| - \| - \| - \|$/m);
   assert.match(report.out, /Not launches: .*, 1 skipped as conditional/);
   everyPrefixDecides(staged);
@@ -2568,10 +2664,10 @@ test('a skipped step is complete in the report and counted apart, and the run en
 
 test('an audit finds a reservation of a step the plan had already skipped', () => {
   const staged = reviewed(['followup 3: none']);
-  state.claim(staged.ledger, { kind: 'attempt', keys: ['03#1'], data: { at: Date.now(), harness: 'pi', group: 3 }, withToken: true });
+  state.claim(staged.ledger, { kind: 'attempt', keys: ['03#1'], data: { at: Date.now(), harness: 'pi', session: staged.env.PI_SESSION_ID, group: 3 }, withToken: true });
   const audited = cli(['audit', '--run', staged.dir], scriptsDir, staged.env);
   assert.equal(audited.status, 1, audited.out + audited.err);
-  assert.match(audited.out, /VIOLATION .*reserved 03#1, but the plan allowed 04#1 at that point/);
+  assert.match(audited.out, /VIOLATION .*reserved 03#1, but the plan allowed/);
 });
 
 test('a remaining-work file lists a skipped step as done and skipped, and leaves it out of the open work', () => {
@@ -2582,5 +2678,184 @@ test('a remaining-work file lists a skipped step as done and skipped, and leaves
   assert.deepEqual(action.remaining.open.map((entry) => entry.turn), ['04']);
   assert.match(fs.readFileSync(path.join(staged.dir, 'remaining.md'), 'utf8'), /^- turn 03 \(item 3, execute\): skipped$/m);
 });
+
+const rawNext = (staged) => cli(['next', '--run', staged.dir], scriptsDir, staged.env);
+const sha256 = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
+const issuedOf = (staged, attempt) => rows(staged).find((row) => row.record === 'observation' && row.what === 'issued' && row.attempt === attempt);
+
+test('a record prints its own line, then the next action as next returns it, and a dispatch it returns is already reserved', () => {
+  const staged = stage();
+  const [attempt] = sendAndReply(staged, dispatchOne(staged));
+  const done = submit(staged, { kind: 'judgement', attempt, accept: true, reason: 'meets the item' });
+  assert.equal(done.status, 0, done.err);
+  const lines = done.out.trimEnd().split('\n');
+  assert.equal(lines.length, 3, done.out);
+  assert.match(lines[0], /^OK record kind=judgement attempt=01#1 next=dispatch$/);
+  assert.equal(lines[1], 'OK next action=dispatch');
+  const action = JSON.parse(lines[2]);
+  assert.deepEqual(action.calls.map((entry) => entry.attempt), ['02#1']);
+  assert.equal(claimsOf(staged).length, 2, 'the record reserved what it returned');
+  const before = ledgerText(staged);
+  const again = rawNext(staged);
+  assert.equal(JSON.parse(again.out.split('\n')[1]).action, 'wait');
+  assert.equal(ledgerText(staged), before, 'a next after the record reserves nothing more');
+});
+
+test('a record that ends the plan or waits for a person prints that action, and one that leaves a child running prints wait', () => {
+  const staged = stage(SOLO);
+  const [attempt] = sendAndReply(staged, dispatchOne(staged));
+  const done = submit(staged, { kind: 'judgement', attempt, accept: true, reason: 'meets the item' });
+  assert.equal(done.out.trimEnd().split('\n')[1], 'OK next action=done');
+  const waiting = stage();
+  const entry = dispatchOne(waiting).calls[0];
+  const sent = submit(waiting, { kind: 'sent', attempt: entry.attempt, call_id: 'run-01#1' });
+  assert.equal(sent.out.trimEnd().split('\n')[1], 'OK next action=wait');
+});
+
+test('a batch is applied in order, each fact has its record line, and one next action follows them', () => {
+  const staged = stage();
+  const [entry] = dispatchOne(staged).calls;
+  const file = slashed(deliverable(staged, '01', 'survey'));
+  const done = submit(staged, [{ kind: 'sent', attempt: entry.attempt, call_id: 'run-01#1' }, { kind: 'response', attempt: entry.attempt, reply: replyOf('ok', file) }]);
+  assert.equal(done.status, 0, done.err);
+  const lines = done.out.trimEnd().split('\n');
+  assert.match(lines[0], /^OK record kind=sent attempt=01#1 /);
+  assert.match(lines[1], /^OK record kind=response attempt=01#1 /);
+  assert.equal(lines.filter((line) => line.startsWith('OK next action=')).length, 1);
+  assert.equal(JSON.parse(lines[lines.length - 1]).action, 'judge');
+  assert.deepEqual(rows(staged).filter((row) => row.record === 'sent' || row.record === 'response').map((row) => row.record), ['sent', 'response']);
+});
+
+test('a batch refused part-way keeps what was recorded before the refused fact, names it, and prints no next action', () => {
+  const staged = stage();
+  const [entry] = dispatchOne(staged).calls;
+  const done = submit(staged, [{ kind: 'sent', attempt: entry.attempt, call_id: 'run-01#1' }, { kind: 'response', attempt: '09#1', reply: 'x' }, { kind: 'abandon', attempt: entry.attempt }]);
+  assert.equal(done.status, 1, done.out + done.err);
+  assert.match(done.err, /input\[1\] \(response 09#1\) was refused, input\[0\.\.0\] were appended/);
+  assert.match(done.out, /^OK record kind=sent attempt=01#1 /m);
+  assert.equal(done.out.includes('OK next'), false);
+  assert.deepEqual(rows(staged).filter((row) => row.record === 'sent' || row.record === 'abandon').map((row) => row.record), ['sent']);
+  const first = stage();
+  dispatchOne(first);
+  const none = submit(first, [{ kind: 'response', attempt: '09#1', reply: 'x' }]);
+  assert.equal(none.status, 1);
+  assert.match(none.err, /input\[0\] \(response 09#1\) was refused, nothing was appended/);
+});
+
+test('a batch with a fact of the wrong shape is refused before any fact is recorded', () => {
+  const staged = stage();
+  const [entry] = dispatchOne(staged).calls;
+  const before = ledgerText(staged);
+  misused(submit(staged, [{ kind: 'sent', attempt: entry.attempt, call_id: 'run-01#1' }, { kind: 'bogus' }]), /input\[1\]/, 'a fact of an unknown kind');
+  misused(submit(staged, []), /empty array/, 'an empty batch');
+  assert.equal(ledgerText(staged), before, 'the accepted-looking first fact was not recorded either');
+});
+
+test('a batch holding a decision records it and prints no next action, and the next call then reserves the rerun', () => {
+  const staged = stage();
+  const attempt = askDecision(staged, DECISION('stopped'));
+  const done = submit(staged, [{ kind: 'decision', attempt, answer: 'use B', option: 'listed', changes_plan: false }]);
+  assert.equal(done.status, 0, done.err);
+  assert.match(done.out, /^OK record kind=decision /m);
+  assert.equal(done.out.includes('OK next'), false, done.out);
+  assert.equal(claimsOf(staged).length, 2, 'the decision reserved nothing');
+  const after = JSON.parse(rawNext(staged).out.split('\n')[1]);
+  assert.deepEqual(after.calls.map((entry) => [entry.attempt, entry.kind]), [['02a#1', 'decision-rerun']]);
+});
+
+for (const host of [pi, cc]) {
+  test(`a dispatch writes the task file, and the call carries only the mode block, the pointer to the file and the status line, on ${host.harness}`, () => {
+    const staged = stage({ host });
+    const call = dispatchOne(staged).calls[0];
+    const file = slashed(path.join(staged.dir, '01-task.md'));
+    assert.equal(call.task_file, file);
+    const sent = call.args.task ?? call.args.prompt;
+    assert.equal(sent.includes('mode: survey'), true);
+    assert.equal(sent.includes(FRAGMENTS.taskPointer.replace('<task path>', file)), true);
+    assert.match(sent, /status: <ok\|blocked\|needs-human\|needs-decision>; file: <path>$/);
+    for (const held of ['Context to read', 'Write your deliverable to', 'survey the layout', 'Reply within', FRAGMENTS.turnDeadline.split('<seconds>')[0]]) {
+      assert.equal(sent.includes(held), false, `the call itself carries ${held}`);
+    }
+    const body = fs.readFileSync(file, 'utf8');
+    assert.equal(body.startsWith('Task: survey the layout\n'), true, body.slice(0, 200));
+    assert.equal(body.includes(`Write your deliverable to: ${call.deliverable}`), true);
+    assert.equal(body.includes(FRAGMENTS.turnDeadline.replace('<seconds>', String(call.deadline))), true, 'the deadline of this call is in the file');
+    assert.equal(body.includes('Reply contract'), true, 'the reply contract is in the file');
+  });
+
+  test(`the call records the digest of the task file and of the text sent, so a call that differs is found, on ${host.harness}`, () => {
+    const staged = stage({ host });
+    const call = dispatchOne(staged).calls[0];
+    const issued = issuedOf(staged, call.attempt);
+    assert.equal(issued.prompt_sha256, sha256(call.args.task ?? call.args.prompt));
+    assert.equal(issued.task_file, call.task_file);
+    assert.equal(issued.task_sha256, sha256(fs.readFileSync(call.task_file, 'utf8')));
+  });
+}
+
+test('a turn run again gets its own task file with its own deadline, and the first one is not touched', () => {
+  const staged = stage({ turns: DEEP_TURNS(), selections: { deep: DEEP.pi } });
+  runTurn(staged);
+  const first = dispatchOne(staged).calls[0];
+  const taken = fs.readFileSync(first.task_file, 'utf8');
+  assert.equal(taken.includes(FRAGMENTS.turnDeadline.replace('<seconds>', '900')), true, 'the deadline of its own turn, not of the plan');
+  assert.equal(taken.includes(FRAGMENTS.turnDeadline.replace('<seconds>', '1800')), false);
+  const [attempt] = sendAndReply(staged, { calls: [first] });
+  accept(staged, attempt, false);
+  const again = dispatchOne(staged).calls[0];
+  assert.notEqual(again.task_file, first.task_file);
+  assert.equal(fs.readFileSync(first.task_file, 'utf8'), taken);
+});
+
+test('on Pi the prompt the child received is compared with the one next returned: the Task prefix and a handoff are taken off, one more character is a mismatch', () => {
+  const cases = [
+    ['the host\'s own wrapper', (task) => `Task: ${task}`, 'match'],
+    ['a handoff before the task', (task) => `# Background\n\nstate of the work\n\nTask: ${task}`, 'match'],
+    ['one more character', (task) => `Task: ${task} `, 'mismatch'],
+    ['another prompt', () => 'Task: something else', 'mismatch'],
+    ['an empty first message', () => '', 'unknown'],
+  ];
+  const seen = [];
+  for (const [label, wrap, expected] of cases) {
+    const staged = stage();
+    const { entry, reply } = sendOne(staged, dispatchOne(staged));
+    const session = piSession(staged, reply, 'stop', [], null, { prompt: wrap(entry.args.task) });
+    inOrder(staged, 'path-first', entry, reply, session);
+    assert.equal(recordChecks(staged, entry.attempt)[0].prompt, expected, label);
+    const report = cli(['report', '--run', staged.dir], scriptsDir, staged.env).out;
+    seen.push(expected === 'mismatch' ? /Prompt sent differs from the one next returned: 01#1/.test(report) : !/Prompt sent differs/.test(report));
+  }
+  assert.deepEqual(seen, [true, true, true, true, true], 'the report names an attempt whose prompt differs, and only that');
+});
+
+for (const host of [pi, cc]) {
+  test(`when the work place cannot be snapshotted, the changed files are the paths the child's file tools wrote, marked as tool calls, on ${host.harness}`, () => {
+    const plain = path.join(root, `plain${++counter}`);
+    fs.mkdirSync(plain);
+    const staged = stage({ ws: slashed(plain), host });
+    runTurn(staged, host);
+    const action = dispatchOne(staged, host);
+    const { entry, reply } = sendOne(staged, action, { host });
+    const tools = [
+      { name: host.harness === 'pi' ? 'write' : 'Write', path: '/w/a.txt', result: { error: false, text: 'ok' } },
+      { name: host.harness === 'pi' ? 'edit' : 'Edit', path: '/w/failed.txt', result: { error: true, text: 'no match' } },
+      { command: 'echo y > /w/shell.txt', result: { error: false, text: '' } },
+    ];
+    if (host.harness === 'pi') record(staged, { kind: 'observation', attempt: entry.attempt, what: 'child-session', path: piSession(staged, reply.trimEnd(), 'stop', tools) });
+    else ccTranscript(staged, entry.args.description, reply.trimEnd(), tools);
+    record(staged, { kind: 'response', attempt: entry.attempt, reply });
+    if (host.harness === 'cc') record(staged, { kind: 'observation', attempt: entry.attempt, what: 'deny-scan', verdict: 'CLEAN' });
+    const judge = next(staged);
+    assert.equal(judge.action, 'judge', JSON.stringify(judge));
+    const material = judge.attempts[0].material;
+    assert.equal(material.changed_files.scope, 'tool-calls');
+    assert.deepEqual(material.changed_files.files, [{ path: '/w/a.txt', change: 'written' }], 'a failed edit and a shell write are not listed');
+    assert.equal(material.unknown.includes('changed-files'), true, 'the parent is told the list is not complete');
+    record(staged, { kind: 'judgement', attempt: entry.attempt, accept: false, reason: 'the item asks for more' });
+    dispatchOne(staged, host);
+    const reason = fs.readFileSync(path.join(staged.dir, '02a-reason.md'), 'utf8');
+    assert.match(reason, /^- Changed files \(not observed on the work tree: .*\): \/w\/a\.txt \(written\)$/m);
+  });
+}
 
 NODE

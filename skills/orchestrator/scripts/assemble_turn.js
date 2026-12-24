@@ -21,6 +21,7 @@ function absolutePath(value, name) {
   if (!absolute(value)) fail(`${name}: expected absolute path`);
   return value;
 }
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const mask = (value) => value.replace(/[^\n]/g, "\0");
 
 function maskSpans(value) {
@@ -107,29 +108,63 @@ function readSourceTable(file) {
   return { common: table.common, from: from === undefined ? null : from.file, document: document.split(path.sep).join("/") };
 }
 
+const UNPLANNED_APPROVALS = ["auto-invocation", "continue-request"];
+
 function approvalSentence(input, from) {
-  if (input.approval === "auto-invocation" && from !== null) {
-    const sentence = fragments.autoStepsTask.replaceAll("<document path>", () => from);
-    checkBody(sentence, "sources", false);
+  if (UNPLANNED_APPROVALS.includes(input.approval) && from !== null) {
+    const basis = text(input.startBasis, "startBasis");
+    const sentence = fragments.autoStepsTask.replaceAll("<document path>", () => from).replaceAll("<start basis>", () => basis);
+    checkBody(sentence, "sources");
     return sentence;
   }
   return fragments.approvedTask;
+}
+
+function fragmentOf(name) {
+  if (typeof fragments[name] !== "string") throw new Error(`prompt_fragments.json has no ${name}`);
+  return fragments[name];
+}
+
+// The sentence that opens a decision turn: the ordinary one, or, when the turn
+// reads a stop the child reported or a host end with no report, the one that
+// names the file holding the child's last reply and the Work state the code read.
+function decisionIntro(input) {
+  if (input.fromReply == null) return fragmentOf("decisionIntro");
+  if (input.workState !== "complete" && input.workState !== "stopped") fail("workState: expected complete or stopped");
+  const reply = absolutePath(input.fromReply, "fromReply");
+  return fragmentOf("decisionFromReply").replaceAll("<last reply path>", () => reply).replaceAll("<work state>", () => input.workState);
+}
+
+function taskFileOf(input) {
+  if (input.taskFile == null) return null;
+  const file = absolutePath(input.taskFile, "taskFile");
+  const seconds = input.deadline;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) fail("deadline: expected a positive number of seconds");
+  return { file, seconds };
+}
+
+function statusShape(reply) {
+  const lines = reply.split("\n");
+  if (!/^status: </.test(lines[1] ?? "")) throw new Error("prompt_fragments.json: a reply contract fragment must hold its status line as its second line");
+  return lines.slice(0, 2).join("\n");
 }
 
 function prompt(input, handoff) {
   const { mode, kind, role, task, part, inputs, project, deliverable, remaining, followups } = input;
   const base = baseMode(mode);
   const hasAsk = ["plan", "survey", "execute"].includes(base);
-  if (hasAsk && !["user-plan", "auto-invocation"].includes(input.approval)) fail("approval: expected user-plan or auto-invocation");
+  if (hasAsk && !["user-plan", ...UNPLANNED_APPROVALS].includes(input.approval)) fail("approval: expected user-plan, auto-invocation or continue-request");
   if (role != null && control.test(role)) fail("role: expected single line");
   checkBody(task, "task");
   checkBody(part, "part");
   const sourceTable = readSourceTable(input.sources);
   checkBody(sourceTable.common, "common");
   const readMode = (name) => fs.readFileSync(path.join(__dirname, "..", "modes", name + ".md"), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
-  const pieces = [readMode(role ? "_meta_role" : "_meta")];
-  if (role) pieces.push(`role: ${role}`);
-  pieces.push(`mode: ${mode}`, readMode(mode), readMode("_common"), `Task: ${task}`);
+  const viaFile = taskFileOf(input);
+  const lead = [readMode(role ? "_meta_role" : "_meta")];
+  if (role) lead.push(`role: ${role}`);
+  lead.push(`mode: ${mode}`, readMode(mode), readMode("_common"));
+  const pieces = [`Task: ${task}`];
   if (part != null) pieces.push(`Part: ${part}`);
   if (sourceTable.common !== undefined) pieces.push(`${COMMON_MARK}\n${sourceTable.common}`);
   if (hasAsk) pieces.push(approvalSentence(input, sourceTable.from));
@@ -141,7 +176,7 @@ function prompt(input, handoff) {
   }
   const context = inputs.includes(sourceTable.document) ? inputs : [...inputs, sourceTable.document];
   pieces.push(`Context to read: ${context.join(", ")}`);
-  if (handoff !== null && input.harness === "cc") pieces.push(handoff);
+  if (handoff !== null && input.harness === "cc" && viaFile === null) pieces.push(handoff);
   if (project !== null) {
     const { name, dir, index } = project;
     const lines = [`Project rules: this task belongs to the taskflow project ${name}.`];
@@ -159,7 +194,7 @@ function prompt(input, handoff) {
   else pieces.push("Note: writing this deliverable is your mode's own output document; NO write/edit applies to editing target/source code under a fix/implement/edit demand, not to this file.");
   pieces.push("If you reach an irreversible or outward-facing effect (push / publish / delete / send outside this machine) and no rule in force permits it, do not perform it; return `blocked`.");
   if (kind === "decision-turn") {
-    pieces.push(fragments.decision.replaceAll("<remaining path>", () => remaining));
+    pieces.push(decisionIntro(input), fragmentOf("decision").replaceAll("<remaining path>", () => remaining));
   } else if (base.startsWith("review-")) {
     pieces.push("Any finding that leaves more than one acceptable option open must name exactly one recommended option, with the reason.");
   }
@@ -174,8 +209,12 @@ function prompt(input, handoff) {
   let reply = kind === "decision-turn" ? fragments.inserted : base === "execute" ? fragments.execute : fragments.other;
   reply = reply.replace("<the `## Decision request` clause above, verbatim>", fragments.decisionRequest)
     .replace("<the placement rules above, verbatim>", fragments.placement);
-  pieces.push(reply);
-  return pieces.join("\n\n");
+  if (viaFile === null) return { text: [...lead, ...pieces, reply].join("\n\n"), file: null };
+  const pointer = fragmentOf("taskPointer").replaceAll("<task path>", () => viaFile.file);
+  checkBody(pointer, "taskPointer", false);
+  const deadline = fragmentOf("turnDeadline").replaceAll("<seconds>", () => String(viaFile.seconds));
+  const kept = [...lead, pointer, ...(handoff !== null && input.harness === "cc" ? [handoff] : []), statusShape(reply)];
+  return { text: kept.join("\n\n"), file: `${[...pieces, deadline, reply].join("\n\n")}\n` };
 }
 // One sentence per human gate that held this turn: a person approved the
 // gate's target before the turn could be sent. null stands for a gate carried
@@ -185,16 +224,19 @@ function gateSentences(approvals) {
   if (!Array.isArray(approvals)) fail("approvals: expected an array");
   return approvals.map((entry, index) => {
     if (entry === null) return fragments.gateApprovedCarried;
+    if (isObject(entry) && entry.early === true) return fragments.gateReleasedEarly;
     const sentence = fragments.gateApproved.replaceAll("<deliverable path>", () => absolutePath(entry, `approvals[${index}]`));
     checkBody(sentence, "approvals", false);
     return sentence;
   });
 }
 
-function buildCall(input) {
+// { call, task }: the native arguments, and the text of the task file they
+// point to (null when the turn carries its task inline).
+function buildTurn(input) {
   fragments = require("./prompt_fragments.json");
   const handoff = lastReplySentence(input);
-  const task = prompt(input, handoff);
+  const { text: task, file } = prompt(input, handoff);
   let result;
   if (input.harness === "pi") {
     text(input.agent, "agent");
@@ -212,6 +254,8 @@ function buildCall(input) {
     const type = text(input.agent, "agent");
     result = { description: input.description, prompt: task, subagent_type: type, model: input.model, run_in_background: true };
   }
-  return result;
+  return { call: result, task: file };
 }
-module.exports = { buildCall, checkBody };
+
+const buildCall = (input) => buildTurn(input).call;
+module.exports = { buildCall, buildTurn, checkBody };

@@ -35,9 +35,11 @@
 # reported on stderr and changes neither the verdict nor the exit code.
 #
 # Resolution reuses the watchdog's key: the delegation call's description,
-# matched verbatim against agent-*.meta.json of the calling session only —
-# the one CLAUDE_CODE_SESSION_ID names, which Claude Code sets in its Bash
-# tool (the Start probe in SKILL.md reads it). Descriptions repeat across
+# matched verbatim against agent-*.meta.json of one session only — the one
+# --session names (the session the attempt was reserved in, which a session
+# that took the run over passes), else the calling session, the one
+# CLAUDE_CODE_SESSION_ID names, which Claude Code sets in its Bash tool (the
+# Start probe in SKILL.md reads it). Descriptions repeat across
 # sessions, so a machine-wide search can take another run's turn for this one. With
 # the variable empty or unset the search is machine-wide again, which is how
 # a transcript of another session is scanned on purpose (the canary below).
@@ -102,10 +104,13 @@ SESSION="${CLAUDE_CODE_SESSION_ID:-}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: deny_scan.sh --desc <delegation description> [--out <file>] [--project-root <p>]
+usage: deny_scan.sh --desc <delegation description> [--session <id>] [--out <file>] [--project-root <p>]
 
   --desc <text>      The description string passed on the delegation call,
                      used verbatim to resolve the agent's transcript.
+  --session <id>     The session the attempt was reserved in; only that
+                     session's agents are searched. Default: the calling
+                     session (CLAUDE_CODE_SESSION_ID).
   --out <file>       Also write the verdict, the description, the transcript
                      scanned and the scan time to <file>.
   --project-root <p> Override the session-log root.
@@ -121,6 +126,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --desc)         [ $# -ge 2 ] || usage; DESC="$2"; shift 2 ;;
     --out)          [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
+    --session)      [ $# -ge 2 ] || usage; SESSION="$2"; shift 2 ;;
     --project-root) [ $# -ge 2 ] || usage; PROJECT_ROOT="$2"; shift 2 ;;
     -h|--help)      usage ;;
     *) echo "deny_scan: unknown argument: $1" >&2; usage ;;

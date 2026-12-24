@@ -44,7 +44,7 @@ function stage(doc = lf('# Plan', '1. survey the layout', '2. implement the fix'
 }
 
 function cli(scripts, args) {
-  const done = spawnSync(process.execPath, [path.join(scripts, 'delegation_plan.js'), ...args], { encoding: 'utf8' });
+  const done = spawnSync(process.execPath, [path.join(scripts, 'delegation_plan.js'), ...args], { encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', PI_SESSION_ID: '' } });
   return { status: done.status, out: done.stdout, err: done.stderr };
 }
 
@@ -79,6 +79,7 @@ function bound(input) {
 
 function init(staged, scripts = scriptsDir, input = staged.input) {
   const inputFile = path.join(staged.dir, 'init-input.json');
+  if ((input.flags ?? []).length > 0 && !fs.existsSync(path.join(staged.dir, 'request.md'))) fs.writeFileSync(path.join(staged.dir, 'request.md'), lf(`launch ${input.flags.join(' ')}`));
   fs.writeFileSync(inputFile, JSON.stringify(bound(input)));
   return cli(scripts, ['init', '--run', staged.dir, '--input', inputFile]);
 }
@@ -86,9 +87,16 @@ function init(staged, scripts = scriptsDir, input = staged.input) {
 const ledgerOf = (staged) => path.join(staged.dir, 'ledger.jsonl');
 const hashOf = (result) => /hash=([0-9a-f]{64})/.exec(result.out)[1];
 
+function evidenceOf(dir, plan, kind) {
+  if (kind !== 'auto-invocation') return 'user message: run plan r0';
+  const lines = fs.readFileSync(path.join(dir, `${plan}-table.md`), 'utf8').split('\n');
+  return lines.find((line) => line.startsWith('Continues:')) ?? lines.find((line) => line.startsWith('Start:'));
+}
+
 function approve(staged, hash, scripts = scriptsDir, extra = {}) {
-  const args = { kind: 'user-plan', evidence: 'user message: run plan r0', ...extra };
-  return cli(scripts, ['approve', '--run', staged.dir, '--plan', 'r0', '--hash', hash, '--kind', args.kind, '--evidence', args.evidence]);
+  const args = { kind: 'user-plan', ...extra };
+  if (args.kind === 'user-plan') fs.writeFileSync(path.join(staged.dir, 'approval.md'), extra.evidence ?? evidenceOf(staged.dir, 'r0', args.kind));
+  return cli(scripts, ['approve', '--run', staged.dir, '--plan', 'r0', '--hash', hash, '--kind', args.kind]);
 }
 
 function refused(result, pattern, label) {
@@ -150,7 +158,7 @@ test('approve starts the plan once and records the approval', () => {
   const replayed = state.replay(state.readRecords(ledgerOf(staged)));
   assert.equal(state.holds(replayed, 'start', 'r0'), true);
   const row = state.readRecords(ledgerOf(staged)).map((entry) => entry.record).find((record) => record.record === 'claim');
-  assert.deepEqual(row.data, { approval: 'user-plan', evidence: 'user message: run plan r0', hash });
+  assert.deepEqual({ ...row.data, at: typeof row.data.at }, { approval: 'user-plan', evidence: 'user message: run plan r0', hash, session: null, at: 'number', until: null, released: [] });
 });
 
 test('a second approve of the same plan is refused for a human and adds no claim', () => {
@@ -183,7 +191,7 @@ test('approve refuses a source edited after init and a plan record altered after
 });
 
 test('approve refuses a steps.md plan whose document changed since init, and starts one whose document did not', () => {
-  const steps = lf('# S', '1. survey a (from: 1)', '2. review b (from: 2) (split: context)', '   split-reason: reads other files');
+  const steps = lf('# S', '1. survey a (from: 1)', '2. review b (from: 2) (split: capacity)', '   split-reason: reads other files');
   const items = [{ mode: 'survey', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
   const turns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
   const edited = stageSteps(lf('# Plan', '1. survey a', '2. review b'), steps, items, turns);
@@ -197,8 +205,9 @@ test('approve refuses a steps.md plan whose document changed since init, and sta
 test('six approvals started at once record exactly one start', async () => {
   const staged = stage();
   const hash = hashOf(init(staged));
+  fs.writeFileSync(path.join(staged.dir, 'approval.md'), 'user message: go');
   const results = await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(scriptsDir, 'delegation_plan.js'), 'approve', '--run', staged.dir, '--plan', 'r0', '--hash', hash, '--kind', 'user-plan', '--evidence', 'user message: go'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(scriptsDir, 'delegation_plan.js'), 'approve', '--run', staged.dir, '--plan', 'r0', '--hash', hash, '--kind', 'user-plan'], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (chunk) => { out += chunk; });
     child.on('close', (code) => resolve({ code, out }));
@@ -224,7 +233,7 @@ function stageSteps(original, steps, items, turns) {
 }
 
 const autoDoc = lf('# Plan', '1. auto-execute fix a', '2. review b');
-const twoSteps = lf('# S', '1. fix a (from: 1)', '2. review b (from: 2) (split: context)', '   split-reason: reads other files');
+const twoSteps = lf('# S', '1. fix a (from: 1)', '2. review b (from: 2) (split: capacity)', '   split-reason: reads other files');
 const twoTurns = [{ key: '01', mode: 'auto-execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
 const twoItems = [{ mode: 'auto-execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
 
@@ -238,16 +247,16 @@ test('a document mark that no step carries is a warning in the table and stops a
   const doc = lf('# Plan', '1. fix a (model: opus)', '2. review b');
   const items = [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }];
   const turns = [{ key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }];
-  const tail = ['2. review b (split: context)', '   split-reason: reads other files'];
+  const tail = ['2. review b (split: capacity)', '   split-reason: reads other files'];
   const dropped = stageSteps(doc, lf('# S', '1. fix a', ...tail), items, turns);
-  dropped.input.auto = 0;
+  dropped.input.flags = ['--auto=0'];
   const result = init(dropped);
   assert.equal(result.status, 0, result.err);
   assert.match(result.out, /^Warning: .*document item 1: \(model: opus\).*--auto cannot start this plan$/m);
   refused(approve(dropped, hashOf(result), scriptsDir, { kind: 'auto-invocation' }), /needs-human: .*\(model: opus\)/, 'automatic start');
   assert.equal(approve(dropped, hashOf(result)).status, 0);
   const kept = stageSteps(doc, lf('# S', '1. fix a (model: opus)', ...tail), items, turns);
-  kept.input.auto = 0;
+  kept.input.flags = ['--auto=0'];
   const keptResult = init(kept);
   assert.equal(keptResult.status, 0, keptResult.err);
   assert.doesNotMatch(keptResult.out, /model: opus\).*--auto cannot start/);
@@ -269,7 +278,7 @@ test('merging dev rows keeps each workflow mark and warns only for a missing row
 });
 
 test('an auto item whose step names no origin is refused', () => {
-  const staged = stageSteps(autoDoc, lf('# S', '1. fix a', '2. review b (split: context)', '   split-reason: reads other files'), twoItems, twoTurns);
+  const staged = stageSteps(autoDoc, lf('# S', '1. fix a', '2. review b (split: capacity)', '   split-reason: reads other files'), twoItems, twoTurns);
   refused(init(staged), /item 1 is auto-execute, but the document carries no auto-execute mark for it/, 'no origin');
 });
 
@@ -279,7 +288,7 @@ test('a step merging an auto item with a plain one is refused whatever mode it r
 });
 
 test('init prints the plan table and keeps the same table beside the ledger', () => {
-  const staged = stage(undefined, { gates: [{ target: '02', holds: ['03'] }] });
+  const staged = stage(undefined, { gates: [{ target: '02', basis: 'implement the fix', holds: ['03'] }] });
   const result = init(staged);
   assert.equal(result.status, 0, result.err);
   const [first, ...rest] = result.out.split('\n');
@@ -329,7 +338,7 @@ test('runs that cannot be compared are counted once and runs with nothing in the
 test('an automatic start stops for a human when the todolist already has a started run, shown or not', () => {
   const first = stage();
   approve(first, hashOf(init(first)));
-  const second = stage(undefined, { auto: 2 }, sameDir(first, 'run2'));
+  const second = stage(undefined, { flags: ['--auto'] }, sameDir(first, 'run2'));
   const hash = hashOf(init(second));
   refused(approve(second, hash, scriptsDir, { kind: 'auto-invocation' }), /needs-human: .*already has a started run/, 'automatic start');
 });
@@ -338,7 +347,7 @@ test('an automatic start needs a plan launched with --auto', () => {
   const plain = stage();
   refused(approve(plain, hashOf(init(plain)), scriptsDir, { kind: 'auto-invocation' }), /not launched with --auto/, 'automatic start without --auto');
   assert.equal(state.readRecords(ledgerOf(plain)).length, 1);
-  const zero = stage(undefined, { auto: 0 });
+  const zero = stage(undefined, { flags: ['--auto=0'] });
   assert.equal(approve(zero, hashOf(init(zero)), scriptsDir, { kind: 'auto-invocation' }).status, 0);
 });
 
@@ -375,7 +384,7 @@ test('turns listed before an input they need are refused when no groups are give
 test('a gate must hold turns that run in a later group than its target', () => {
   const staged = stage(undefined, {
     turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['01'] }],
-    groups: [['01'], ['02', '03']], gates: [{ target: '02', holds: ['03'] }],
+    groups: [['01'], ['02', '03']], gates: [{ target: '02', basis: 'implement the fix', holds: ['03'] }],
   });
   refused(init(staged), /holds turn 03, which runs in the same or an earlier group/, 'gate within a group');
 });
@@ -440,23 +449,55 @@ test('an unknown project and a project with no workspace are refused and leave n
 const { deliverablePath } = require(path.join(scriptsDir, 'turn_call.js'));
 const STOPPED = lf('# Report', '', '## Decision request', '**Question**: which survey?', '**Options**: A, B', '**Impact on remaining steps**: changes them', '**Work state**: stopped');
 const DONE = lf('# Report', 'done', '', '## Verification', 'ran it');
-const SPLIT = (text, from) => [`${text} (from: ${from}) (split: context)`, '   split-reason: reads other files'];
+const SPLIT = (text, from) => [`${text} (from: ${from}) (split: capacity)`, '   split-reason: reads other files'];
+
+const handedActions = new Map();
+
+function handedAction(out) {
+  const lines = out.trimEnd().split('\n');
+  const at = lines.findIndex((line) => line.startsWith('OK next action='));
+  return at === -1 ? undefined : JSON.parse(lines[at + 1]);
+}
+
+function unread(staged, action) {
+  let current = action;
+  for (let skipped = 0; current !== undefined && current.action === 'read'; skipped += 1) {
+    assert.ok(skipped < 4, `reads did not end: ${JSON.stringify(current)}`);
+    const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), 'skip', '--run', staged.dir, '--id', current.id, '--reason', 'the reader model is unavailable'], { encoding: 'utf8' });
+    assert.equal(done.status, 0, `reader skip failed: ${done.stdout}${done.stderr}`);
+    const result = cli(scriptsDir, ['next', '--run', staged.dir]);
+    assert.equal(result.status, 0, `next failed: ${result.err}`);
+    current = JSON.parse(result.out.trim().split('\n')[1]);
+  }
+  return current;
+}
 
 function nextOf(staged) {
+  if (handedActions.has(staged.dir)) {
+    const action = handedActions.get(staged.dir);
+    handedActions.delete(staged.dir);
+    return unread(staged, action);
+  }
   const result = cli(scriptsDir, ['next', '--run', staged.dir]);
   assert.equal(result.status, 0, `next failed: ${result.err}`);
-  return JSON.parse(result.out.trim().split('\n')[1]);
+  return unread(staged, JSON.parse(result.out.trim().split('\n')[1]));
 }
 
 function recordOf(staged, body) {
   const file = path.join(staged.dir, `rec-${++counter}.json`);
   fs.writeFileSync(file, JSON.stringify(body));
-  return cli(scriptsDir, ['record', '--run', staged.dir, '--input', file]);
+  const result = cli(scriptsDir, ['record', '--run', staged.dir, '--input', file]);
+  const handed = result.status === 0 ? handedAction(result.out) : undefined;
+  if (handed === undefined) handedActions.delete(staged.dir);
+  else handedActions.set(staged.dir, handed);
+  return result;
 }
 
 function recorded(staged, body) {
   const result = recordOf(staged, body);
-  assert.equal(result.status, 0, `record ${body.kind} failed: ${result.err}`);
+  const label = Array.isArray(body) ? body.map((row) => row.kind).join('+') : body.kind;
+  assert.equal(result.status, 0, `record ${label} failed: ${result.err}`);
+  return result;
 }
 
 function answerCall(staged, entry, status, body) {
@@ -518,11 +559,14 @@ function stageContinue(prior, { steps = CONTINUED_STEPS, items, turns, gates, ro
   return { dir, file: root, input };
 }
 
-const approveAs = (staged, hash, plan, kind) => cli(scriptsDir, ['approve', '--run', staged.dir, '--plan', plan, '--hash', hash, '--kind', kind, '--evidence', 'user message: go on']);
+function approveAs(staged, hash, plan, kind) {
+  if (kind === 'user-plan') fs.writeFileSync(path.join(staged.dir, 'approval.md'), 'user message: go on');
+  return cli(scriptsDir, ['approve', '--run', staged.dir, '--plan', plan, '--hash', hash, '--kind', kind]);
+}
 const continueClaims = (staged) => state.readRecords(ledgerOf(staged)).map((entry) => entry.record).filter((row) => row.record === 'claim' && row.kind === 'continue');
 
 test('a plan that continues a re-planned run claims the continuation once and fixes where it came from', () => {
-  const prior = started({ auto: 2 });
+  const prior = started({ flags: ['--auto'] });
   askToReplan(prior);
   const next = stageContinue(prior);
   const result = init(next);
@@ -530,7 +574,7 @@ test('a plan that continues a re-planned run claims the continuation once and fi
   assert.match(result.out, new RegExp(`Continues: ${slashed(prior.dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   const plan = state.readRecords(ledgerOf(next))[0].record.plan;
   assert.equal(plan.auto, 2, 'the --auto setting comes from the run it continues');
-  assert.deepEqual({ ...plan.continues, gates: undefined }, { run: slashed(prior.dir), plan: 'r0', chain: [slashed(prior.dir)], used: 1, granted: true, gates: undefined, ambiguous: [], grounds: [] });
+  assert.deepEqual({ ...plan.continues, gates: undefined }, { run: slashed(prior.dir), plan: 'r0', chain: [slashed(prior.dir)], used: 1, granted: true, stopped: false, until: null, outside: [], gates: undefined, ambiguous: [], grounds: [] });
   assert.equal(continueClaims(prior).length, 1);
   const again = stageContinue(prior);
   refused(init(again), /already continued/, 'a second continuation');
@@ -539,7 +583,7 @@ test('a plan that continues a re-planned run claims the continuation once and fi
 
 test('in a continuing plan, a mark of a document item a step comes from that no step carries stops an automatic start', () => {
   const replanned = () => {
-    const prior = stage(lf('# Plan', '1. survey the layout', '2. implement the fix (model: opus)', '3. review the change'), { auto: 2 });
+    const prior = stage(lf('# Plan', '1. survey the layout', '2. implement the fix (model: opus)', '3. review the change'), { flags: ['--auto'] });
     assert.equal(approve(prior, hashOf(init(prior))).status, 0);
     askToReplan(prior);
     return prior;
@@ -576,7 +620,7 @@ test('init refuses a mode outside the vocabulary, implement included, before any
 });
 
 test('a plan that continues a run re-planned for a changed resolution names the change and is never started by --auto', () => {
-  const prior = started({ auto: 2 });
+  const prior = started({ flags: ['--auto'] });
   const action = nextOf(prior);
   recorded(prior, { kind: 'observation', attempt: action.calls[0].attempt, what: 'launch-refused', reason: 'stale', detail: 'resolution host-ref-x was replaced by host-ref-y' });
   assert.equal(nextOf(prior).action, 'replan');
@@ -595,7 +639,7 @@ test('a plan that continues a run re-planned for a changed resolution names the 
 const CHANGED_NOTE = /document changed since the run it continues was planned/;
 
 test('a continuation of a changed document is presented with a warning and never started unapproved', () => {
-  const prior = started({ auto: 2 });
+  const prior = started({ flags: ['--auto'] });
   askToReplan(prior);
   fs.appendFileSync(prior.file, '4. one more step\n');
   const next = stageContinue(prior);
@@ -621,7 +665,7 @@ test('a launch that continues nothing is refused while a re-plan of the same tod
 });
 
 test('automatic re-plans are counted along the chain: --auto=1 lets the first go and stops the second', () => {
-  const first = started({ auto: 1 }, 'auto-invocation');
+  const first = started({ flags: ['--auto=1'] }, 'auto-invocation');
   assert.deepEqual(askToReplan(first).auto, { limit: 1, used: 0, granted: true });
   const second = stageContinue(first);
   assert.equal(approveAs(second, hashOf(init(second)), 'r1', 'auto-invocation').status, 0);
@@ -698,20 +742,20 @@ test('a task run is continued only by a plan that names a task, and a document r
   refused(init(named), /the task file has no usable Next Steps/, 'a task source continuing a document run');
 });
 
-const HELD = { gates: [{ target: '02', holds: ['03'] }] };
+const HELD = { gates: [{ target: '02', basis: 'implement the fix', holds: ['03'] }] };
 
 test('an unresolved gate must be carried by a gate that holds every turn carrying the held work', () => {
   const prior = started(HELD);
   askToReplan(prior);
   refused(init(stageContinue(prior)), /leaves the gate 02 unresolved/, 'gate dropped');
-  refused(init(stageContinue(prior, { gates: [{ target: '02', holds: ['03'], carries: '09' }] })), /carries 09, which is no unresolved gate/, 'unknown gate');
+  refused(init(stageContinue(prior, { gates: [{ target: '02', basis: 'implement the fix', holds: ['03'], carries: '09' }] })), /carries 09, which is no unresolved gate/, 'unknown gate');
   const four = lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), ...SPLIT('4. write the notes', 3));
   const fourItems = [{ mode: 'survey', turns: ['01'] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }, { mode: 'review-dev', turns: ['04'] }];
   const fourTurns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }, { key: '04', mode: 'review-dev', inputs: ['02'] }];
-  const partial = stageContinue(prior, { steps: four, items: fourItems, turns: fourTurns, gates: [{ target: '02', holds: ['04'], carries: '02' }] });
+  const partial = stageContinue(prior, { steps: four, items: fourItems, turns: fourTurns, gates: [{ target: '02', basis: 'implement the fix', holds: ['04'], carries: '02' }] });
   partial.input.groups = [['01'], ['02'], ['03', '04']];
   refused(init(partial), /turn 03 carries the work of turn 03, which gate 02 held/, 'held work outside the carried gate');
-  const carried = stageContinue(prior, { gates: [{ target: '02', holds: ['03'], carries: '02' }] });
+  const carried = stageContinue(prior, { gates: [{ target: '02', basis: 'implement the fix', holds: ['03'], carries: '02' }] });
   const result = init(carried);
   assert.equal(result.status, 0, result.err);
   assert.deepEqual(state.readRecords(ledgerOf(carried))[0].record.plan.continues.ambiguous, []);
@@ -723,8 +767,8 @@ const splitTurns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode
 
 test('a review, a gate and an implementation split from one item, sent back, never continue unapproved', () => {
   const prior = stageSteps(lf('# Plan', '1. survey the layout', '2. implement the fix', '3. review the change'), SPLIT_ORIGIN, splitItems, splitTurns);
-  prior.input.gates = [{ target: '02', holds: ['03'] }];
-  prior.input.auto = 2;
+  prior.input.gates = [{ target: '02', basis: 'implement the fix', holds: ['03'] }];
+  prior.input.flags = ['--auto'];
   prior.file = path.join(prior.dir, 'document.md');
   const presented = init(prior);
   assert.equal(presented.status, 0, presented.err);
@@ -739,7 +783,7 @@ test('a review, a gate and an implementation split from one item, sent back, nev
     steps: redo,
     items: [{ mode: 'review-dev', turns: ['01'] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
     turns: [{ key: '01', mode: 'review-dev', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }],
-    gates: [{ target: '01', holds: ['02'], carries: '02' }],
+    gates: [{ target: '01', basis: 'redesign the fix', holds: ['02'], carries: '02' }],
   });
   const result = init(next);
   assert.equal(result.status, 0, result.err);
@@ -755,7 +799,7 @@ test('a carried gate whose target finished in the earlier run asks its question 
     items: [{ mode: 'survey', turns: ['01'] }, { mode: 'survey', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
     turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'survey', inputs: [] }, { key: '03', mode: 'review-dev', inputs: ['01', '02'] }],
     groups: [['01', '02'], ['03']],
-    gates: [{ target: '02', holds: ['03'] }],
+    gates: [{ target: '02', basis: 'survey b', holds: ['03'] }],
   });
   assert.equal(approve(prior, hashOf(init(prior))).status, 0);
   const action = nextOf(prior);
@@ -792,7 +836,7 @@ test('the held work cannot become the target of the gate that carries it', () =>
     steps: lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. review the change', 3), ...SPLIT('3. implement the fix', 2)),
     items: [{ mode: 'survey', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }],
     turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }, { key: '03', mode: 'execute', inputs: ['02'] }],
-    gates: [{ target: '02', holds: ['03'], carries: '02' }],
+    gates: [{ target: '02', basis: 'implement the fix', holds: ['03'], carries: '02' }],
   });
   refused(init(swapped), /turn 02 carries the work of turn 03, which gate 02 held, but it is that gate's target/, 'held work as the target');
 });
@@ -802,7 +846,7 @@ const THREE_TURNS = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mod
 
 function stageAdded(prior, { mark = '', mode = 'review-dev', first = '' } = {}) {
   return stageContinue(prior, {
-    steps: lf('# Steps', `1. survey c instead (from: 1)${first}`, ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), `4. write the notes${mark} (split: context)`, '   split-reason: reads other files'),
+    steps: lf('# Steps', `1. survey c instead (from: 1)${first}`, ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), `4. write the notes${mark} (split: capacity)`, '   split-reason: reads other files'),
     items: [...THREE_ITEMS, { mode, turns: ['04'] }],
     turns: [...THREE_TURNS, { key: '04', mode, inputs: ['02'] }],
   });
@@ -811,7 +855,7 @@ function stageAdded(prior, { mark = '', mode = 'review-dev', first = '' } = {}) 
 const continuesOf = (staged) => state.readRecords(ledgerOf(staged))[0].record.plan.continues;
 const planOfRun = (staged) => state.readRecords(ledgerOf(staged))[0].record.plan;
 
-const BASIS_ONLY_STEPS = lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), '4. write the notes (basis: decision:01#1) (split: context)', '   split-reason: reads other files');
+const BASIS_ONLY_STEPS = lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), '4. write the notes (basis: decision:01#1) (split: capacity)', '   split-reason: reads other files');
 
 test('a continuing plan of a task may carry a step that names only the answer asking for it, and a first plan may not', () => {
   const task = taskFileOf();
@@ -839,7 +883,7 @@ test('a continuing plan of a task may carry a step that names only the answer as
 });
 
 test('a step that adds work names the answer that asks for it, and the plan records that answer and starts unapproved', () => {
-  const prior = started({ auto: 2 }, 'auto-invocation');
+  const prior = started({ flags: ['--auto'] }, 'auto-invocation');
   askToReplan(prior);
   const next = stageAdded(prior, { mark: ' (basis: decision:01#1)' });
   const result = init(next);
@@ -855,10 +899,13 @@ test('a step that adds work names the answer that asks for it, and the plan reco
   assert.match(result.out, /Basis: step 4 rests on decision:01#1 \(human: survey c instead/);
   assert.notEqual(state.planHash(plan), state.planHash({ ...plan, continues: { ...plan.continues, grounds: [] } }), 'the recorded answer is part of the hashed plan');
   assert.equal(approveAs(next, hashOf(result), 'r1', 'auto-invocation').status, 0);
+  const start = state.readRecords(ledgerOf(next)).map((entry) => entry.record).find((row) => row.record === 'claim' && row.kind === 'start');
+  assert.equal(start.data.evidence, evidenceOf(next.dir, 'r1', 'auto-invocation'));
+  assert.match(start.data.evidence, /^Continues: /);
 });
 
 test('a step that adds work and names neither a document item nor an answer waits for the user', () => {
-  const prior = started({ auto: 2 }, 'auto-invocation');
+  const prior = started({ flags: ['--auto'] }, 'auto-invocation');
   askToReplan(prior);
   const next = stageAdded(prior);
   const result = init(next);
@@ -871,7 +918,7 @@ test('a step that adds work and names neither a document item nor an answer wait
 });
 
 test('an answer the run it continues does not hold cannot be named as a basis', () => {
-  const prior = started({ auto: 2 }, 'auto-invocation');
+  const prior = started({ flags: ['--auto'] }, 'auto-invocation');
   askToReplan(prior);
   for (const token of ['decision:09#1', 'decision:01#2', 'gate:02', 'interrupt']) {
     refused(init(stageAdded(prior, { mark: ` (basis: ${token})` })), new RegExp(`step 4 rests on ${escaped(token)}, which is no answer of the run it continues`), token);
@@ -880,7 +927,7 @@ test('an answer the run it continues does not hold cannot be named as a basis', 
 });
 
 function approvedThenInterrupted() {
-  const prior = started({ ...HELD, auto: 2 }, 'auto-invocation');
+  const prior = started({ ...HELD, flags: ['--auto'] }, 'auto-invocation');
   acceptNext(prior);
   acceptNext(prior);
   assert.equal(nextOf(prior).action, 'gate-question');
@@ -906,7 +953,7 @@ test('an answer that does not change the remaining steps does not ground added w
 });
 
 test('added work in a mode the run it continues never planned waits for the user even when an answer asks for it', () => {
-  const prior = started({ auto: 2 }, 'auto-invocation');
+  const prior = started({ flags: ['--auto'] }, 'auto-invocation');
   askToReplan(prior);
   const next = stageAdded(prior, { mark: ' (basis: decision:01#1)', mode: 'debug' });
   const result = init(next);
@@ -942,7 +989,7 @@ for (const [label, mutate, status, pattern] of badBindings) {
 
 test('a selection that matched its request in any way but exact is a warning in the table and cannot start unapproved', () => {
   for (const match of ['alias', 'prefix', 'series', 'nl-interpret']) {
-    const staged = stage(undefined, { auto: 1, selections: { pro: { ...PI_SELECTION, match } } });
+    const staged = stage(undefined, { flags: ['--auto=1'], selections: { pro: { ...PI_SELECTION, match } } });
     const result = init(staged);
     assert.match(result.out, new RegExp(`Warning: selection pro matched its request as ${match}, not exact: --auto cannot start this plan`));
     const hash = hashOf(result);
@@ -961,7 +1008,7 @@ const withBuilder = (staged, agent = BUILDER) => {
 };
 
 test('a declared model that is not the turn\'s resolved model is a warning, and it stops an automatic start', () => {
-  const staged = stage(undefined, { auto: 1 });
+  const staged = stage(undefined, { flags: ['--auto=1'] });
   withBuilder(staged);
   staged.input.agents = [{ ...BUILDER, model: ['pi-claude-agent-sdk/opus'] }];
   const result = init(staged);
@@ -969,7 +1016,7 @@ test('a declared model that is not the turn\'s resolved model is a warning, and 
   const hash = hashOf(result);
   refused(approve(staged, hash, scriptsDir, { kind: 'auto-invocation' }), /needs-human: agent builder declares model pi-claude-agent-sdk\/opus.*present plan r0 and wait/, 'automatic start with a model mismatch');
   assert.equal(approve(staged, hash).status, 0, 'the user\'s own approval still starts the plan');
-  const matching = stage(undefined, { auto: 1 });
+  const matching = stage(undefined, { flags: ['--auto=1'] });
   withBuilder(matching);
   matching.input.agents = [{ ...BUILDER, model: ['pi-claude-agent-sdk/sonnet'] }];
   assert.equal(approve(matching, hashOf(init(matching)), scriptsDir, { kind: 'auto-invocation' }).status, 0);
@@ -1114,7 +1161,7 @@ test('a Claude Code table shows no environment line', () => {
 });
 
 const condDoc = lf('# Plan', '1. implement', '2. review', '3. remediate', '4. check');
-const condSteps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: context)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. check (from: 4)');
+const condSteps = lf('# S', '1. implement (from: 1)', '2. review (from: 2) (split: capacity)', '   split-reason: reads other files', '3. remediate (when: 2) (from: 3)', '4. check (from: 4)');
 const condItems = [{ mode: 'execute', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'execute', turns: ['04'] }];
 const condTurns = [
   { key: '01', mode: 'execute', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] },
@@ -1137,7 +1184,7 @@ const badConditions = [
   ['a prerequisite no input of the conditional turn comes from', (staged) => { staged.input.turns[2].inputs = ['01']; }, /step 3 waits on step 2, but turn 03 takes no input from it/],
   ['a prerequisite that is a parent step', (staged) => { staged.input.items[1] = { mode: null, turns: ['02'] }; staged.input.turns[1] = { key: '02', mode: null, inputs: ['01'] }; }, /step 3 waits on step 2, which is a parent step/],
   ['a prerequisite that runs no turn', (staged) => { staged.input.items[1] = { mode: 'discuss', turns: [] }; staged.input.turns.splice(1, 1); staged.input.turns[1].inputs = ['01']; }, /step 3 waits on step 2, which runs no turn/],
-  ['a conditional step that is a human gate\'s target', (staged) => { staged.input.gates = [{ target: '03', holds: ['04'] }]; }, /step 3 is conditional, so no human gate can wait on its approval/],
+  ['a conditional step that is a human gate\'s target', (staged) => { staged.input.gates = [{ target: '03', basis: 'review the change', holds: ['04'] }]; }, /step 3 is conditional, so no human gate can wait on its approval/],
   ['a conditional step that runs no turn', (staged) => { staged.input.items[2] = { mode: 'discuss', turns: [] }; staged.input.turns.splice(2, 1); staged.input.turns[2].inputs = ['02']; }, /step 3 waits on step 2, but it runs no turn/],
 ];
 for (const [label, change, pattern] of badConditions) {
@@ -1178,11 +1225,16 @@ function startedTask(task, options = {}, change = () => {}) {
   return staged;
 }
 
+function ensureStopped(staged) {
+  recorded(staged, { kind: 'halt', evidence: 'the person stopped the run' });
+  assert.equal(nextOf(staged).action, 'stop');
+}
+
 function stopNext(staged) {
   const action = nextOf(staged);
   assert.equal(action.action, 'dispatch', JSON.stringify(action));
   answerCall(staged, action.calls[0], 'blocked', DONE);
-  assert.equal(nextOf(staged).action, 'stop');
+  ensureStopped(staged);
 }
 
 function refuseNext(staged) {
@@ -1244,7 +1296,7 @@ test('settle refuses a task file that does not hold the printed items, and once 
   assert.equal(result.out, `OK settle task=${slashed(task)} runs=1\n`);
   assert.deepEqual(settleClaims(run).map((row) => row.data), [{ run: slashed(run.dir), task: slashed(task), kept: [2, 3], removed: [1, 4] }]);
   const next = later('next');
-  next.input.auto = 0;
+  next.input.flags = ['--auto=0'];
   const presented = init(next);
   assert.equal(presented.status, 0, presented.err);
   assert.match(presented.out, /Same todolist: none/);
@@ -1463,7 +1515,7 @@ test('a step split into parts stays while one part is not complete', () => {
   answerCall(run, byTurn('02'), 'ok', DONE);
   recorded(run, { kind: 'judgement', attempt: byTurn('02').attempt, accept: true, reason: 'meets the item' });
   answerCall(run, byTurn('04'), 'blocked', DONE);
-  assert.equal(nextOf(run).action, 'stop');
+  ensureStopped(run);
   written(task, run, 'kept=2 removed=1 settles=no', lf('', '1. implement the fix', '2. review the change', ''));
 });
 
@@ -1477,21 +1529,22 @@ test('a turn whose launch was refused is no attempt, so the run still settles', 
   assert.equal(result.status, 0, result.err);
 });
 
-test('next-steps and settle are refused while a gate of the stopped run waits for a person\'s answer', () => {
+test('next-steps keeps the item behind a gate of the stopped run that waits for a person\'s answer, and settle stays refused while that item was attempted', () => {
   const task = taskFileOf();
   const run = startedTask(task, {}, (input) => {
     input.turns[1].inputs = [];
     input.groups = [['01', '02'], ['03']];
-    input.gates = [{ target: '01', holds: ['03'] }];
+    input.gates = [{ target: '01', basis: 'survey the layout', holds: ['03'] }];
   });
   const action = nextOf(run);
   const byTurn = (key) => action.calls.find((entry) => entry.turn === key);
   answerCall(run, byTurn('01'), 'ok', DONE);
   recorded(run, { kind: 'judgement', attempt: byTurn('01').attempt, accept: true, reason: 'meets the item' });
   answerCall(run, byTurn('02'), 'blocked', DONE);
-  assert.equal(nextOf(run).action, 'stop');
-  refused(writeBack(run), /gate 01 of the run still waits for a person's answer, so nothing is written back/, 'an unanswered gate');
-  refused(settle(run), /gate 01 of the run still waits for a person's answer/, 'settle with an unanswered gate');
+  ensureStopped(run);
+  written(task, run, 'kept=3 removed=0 settles=no', lf('', '1. survey the layout', '2. implement the fix', '3. review the change', ''));
+  refused(settle(run), /settle applies only where next-steps prints settles=yes/, 'settle with an unanswered gate');
+  assert.equal(settleClaims(run).length, 0);
 });
 
 const UNPLANNED = (token, evidence) => new RegExp(`the run holds an answer that changes its remaining steps, and no re-plan took it up: ${escaped(token)} \\(evidence: ${escaped(evidence)}\\); a person must carry it into the task's Next Steps, so nothing is written back`);
@@ -1506,7 +1559,7 @@ function stoppedAfterAnswer(answer, gates = []) {
   const action = nextOf(run);
   const byTurn = (key) => action.calls.find((entry) => entry.turn === key);
   answer(run, byTurn('01'));
-  answerCall(run, byTurn('02'), 'blocked', DONE);
+  recorded(run, { kind: 'observation', attempt: byTurn('02').attempt, what: 'launch-refused', reason: 'permission', detail: 'denied by the permission layer' });
   assert.equal(nextOf(run).action, 'stop');
   assert.match(cli(scriptsDir, ['report', '--run', run.dir]).out, /^OK report state=stopped /, 'the answer is in the ledger and the run reads as stopped');
   return { task, run };
@@ -1530,7 +1583,7 @@ test('next-steps is refused for a stopped run whose gate a person rejected', () 
     answerCall(staged, entry, 'ok', DONE);
     recorded(staged, { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'meets the item' });
     recorded(staged, { kind: 'answer', gate: '01', answer: 'reject', evidence: 'survey c instead' });
-  }, [{ target: '01', holds: ['03'] }]);
+  }, [{ target: '01', basis: 'survey the layout', holds: ['03'] }]);
   refused(writeBack(run), UNPLANNED('gate:01', slashed(ledgerOf(run))), 'a rejected gate no re-plan took up');
 });
 
@@ -1542,7 +1595,11 @@ test('next-steps is refused for a run the user interrupted that then stopped', (
   recorded(run, { kind: 'interrupt', evidence: 'skip the survey' });
   const file = deliverablePath(run.dir, { key: entry.turn, mode: entry.mode });
   fs.writeFileSync(file, DONE);
-  recorded(run, { kind: 'response', attempt: entry.attempt, reply: lf('did it', `status: blocked; file: ${slashed(file)}`) });
+  recorded(run, [
+    { kind: 'response', attempt: entry.attempt, reply: lf('did it', `status: blocked; file: ${slashed(file)}`) },
+    { kind: 'response', attempt: entry.attempt, reply: lf('other text', 'status: ok; file: x') },
+  ]);
+  assert.equal(nextOf(run).action, 'stop');
   assert.match(cli(scriptsDir, ['report', '--run', run.dir]).out, /^OK report state=stopped /);
   refused(writeBack(run), UNPLANNED('interrupt', slashed(ledgerOf(run))), 'an interrupt no re-plan took up');
 });
@@ -1553,10 +1610,113 @@ test('a re-planned run that a conflicting reply stopped afterwards is not writte
   acceptNext(run);
   askToReplan(run);
   const conflict = recordOf(run, { kind: 'response', attempt: '02#1', reply: lf('other text', 'status: ok; file: x') });
-  assert.match(conflict.out, /conflict next=stop/);
+  const conflictLines = conflict.out.trimEnd().split('\n');
+  assert.match(conflictLines[0], /^OK record kind=response attempt=02#1 conflict next=stop$/);
+  assert.equal(conflictLines[1], 'OK next action=stop');
+  assert.equal(JSON.parse(conflictLines[2]).action, 'stop');
+  assert.equal(conflictLines.length, 3);
   assert.match(cli(scriptsDir, ['report', '--run', run.dir]).out, /^OK report state=stopped /, 'the re-planned run now reads as stopped');
   refused(writeBack(run), /the run re-planned: its remaining work is written back when the run that continues it ends or stops/, 'a re-planned run read as stopped');
 });
+
+function recordPrint(result) {
+  assert.equal(result.status, 0, result.err);
+  const lines = result.out.trimEnd().split('\n');
+  const nextAt = lines.findIndex((line) => line.startsWith('OK next action='));
+  return {
+    heads: lines.filter((line) => line.startsWith('OK record ')),
+    next: nextAt === -1 ? null : { line: lines[nextAt], action: JSON.parse(lines[nextAt + 1]) },
+    nextLines: lines.filter((line) => line.startsWith('OK next ')).length,
+    lines,
+  };
+}
+
+test('a dispatch call keeps the step and the rules of the turn in its task file, and its task argument holds the mode, a pointer to that file and the status line shape', () => {
+  const staged = started();
+  const [entry] = nextOf(staged).calls;
+  assert.equal(entry.task_file, `${slashed(staged.dir)}/01-task.md`);
+  const file = fs.readFileSync(entry.task_file, 'utf8');
+  assert.ok(file.includes('survey the layout'), 'the task file holds the step');
+  assert.match(file, /status: <ok\|blocked\|needs-human\|needs-decision>; file: <path>/, 'the task file holds the reply contract');
+  assert.ok(file.includes(`Reply within ${entry.deadline}s of launch`), 'the task file holds the deadline of this call');
+  const sent = entry.args.task ?? entry.args.prompt;
+  assert.match(sent, /^mode: survey$/m);
+  assert.ok(sent.includes(`First read ${entry.task_file} in full`), 'the task argument points to the task file');
+  assert.match(sent, /^status: <ok\|blocked\|needs-human\|needs-decision>; file: <path>$/m);
+  assert.equal(sent.includes('survey the layout'), false, 'the step is not repeated in the task argument');
+  assert.equal(sent.includes('Context to read'), false, 'the inputs are not repeated in the task argument');
+});
+
+test('record prints its record line and then the next action, and a dispatch it reserves is handed once, not again by next', () => {
+  const staged = started();
+  const [entry] = nextOf(staged).calls;
+  const sent = recordPrint(recordOf(staged, { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` }));
+  assert.deepEqual(sent.heads, ['OK record kind=sent attempt=01#1 next=wait']);
+  assert.equal(sent.next.line, 'OK next action=wait');
+  const file = deliverablePath(staged.dir, { key: entry.turn, mode: entry.mode });
+  fs.writeFileSync(file, DONE);
+  const answered = recordPrint(recordOf(staged, { kind: 'response', attempt: entry.attempt, reply: lf('did it', `status: ok; file: ${slashed(file)}`) }));
+  assert.equal(answered.heads.length, 1);
+  assert.equal(answered.nextLines, 1);
+  const judged = recordPrint(recordOf(staged, { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'meets the item' }));
+  assert.deepEqual(judged.heads, ['OK record kind=judgement attempt=01#1 next=dispatch']);
+  assert.equal(judged.next.line, 'OK next action=dispatch');
+  assert.equal(judged.next.action.action, 'dispatch');
+  assert.deepEqual(judged.next.action.calls.map((call) => call.attempt), ['02#1']);
+  assert.ok(judged.next.action.token, 'the handed dispatch holds the token of its reservation');
+  const again = JSON.parse(cli(scriptsDir, ['next', '--run', staged.dir]).out.trim().split('\n')[1]);
+  assert.equal(again.action, 'wait', 'the reservation was made by record: next hands no second dispatch');
+  assert.ok(state.readRecords(ledgerOf(staged)).filter((row) => row.record.record === 'claim' && row.record.kind === 'attempt').length === 2);
+});
+
+test('record takes an array of facts, appends them in order, prints one record line each and one next action after them', () => {
+  const staged = started();
+  const [entry] = nextOf(staged).calls;
+  const file = deliverablePath(staged.dir, { key: entry.turn, mode: entry.mode });
+  fs.writeFileSync(file, DONE);
+  const printed = recordPrint(recordOf(staged, [
+    { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` },
+    { kind: 'response', attempt: entry.attempt, reply: lf('did it', `status: ok; file: ${slashed(file)}`) },
+    { kind: 'judgement', attempt: entry.attempt, accept: true, reason: 'meets the item' },
+  ]));
+  assert.equal(printed.heads.length, 3);
+  assert.deepEqual(printed.heads.map((line) => /^OK record kind=([a-z-]+) /.exec(line)[1]), ['sent', 'response', 'judgement']);
+  assert.equal(printed.nextLines, 1);
+  assert.equal(printed.lines.indexOf(printed.next.line) > printed.lines.indexOf(printed.heads[2]), true, 'the next action follows the last record line');
+  assert.equal(printed.next.action.action, 'dispatch');
+  assert.deepEqual(printed.next.action.calls.map((call) => call.attempt), ['02#1']);
+  assert.deepEqual(state.readRecords(ledgerOf(staged)).map((row) => row.record.record).filter((name) => ['sent', 'response', 'judgement'].includes(name)), ['sent', 'response', 'judgement']);
+});
+
+test('an array stopped at a refused fact keeps the facts before it and prints no next action', () => {
+  const staged = started();
+  const [entry] = nextOf(staged).calls;
+  const result = recordOf(staged, [
+    { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` },
+    { kind: 'response', attempt: '09#1', reply: lf('did it', 'status: ok; file: -') },
+  ]);
+  assert.equal(result.status, 1, result.out + result.err);
+  assert.match(result.out, /^OK record kind=sent attempt=01#1 next=wait$/m, 'what was appended is printed');
+  assert.equal(/^OK next /m.test(result.out), false);
+  assert.match(result.out + result.err, /09#1/);
+  const rows = state.readRecords(ledgerOf(staged)).map((row) => row.record);
+  assert.equal(rows.some((row) => row.record === 'sent' && row.attempt === entry.attempt), true);
+  assert.equal(rows.some((row) => row.record === 'response'), false);
+});
+
+for (const [shape, wrap] of [['alone', (body) => body], ['in an array', (body) => [body]]]) {
+  test(`a decision recorded ${shape} prints its record line and leaves the next action to a next call`, () => {
+    const staged = started();
+    const [entry] = nextOf(staged).calls;
+    answerCall(staged, entry, 'needs-decision', STOPPED);
+    const printed = recordPrint(recordOf(staged, wrap({ kind: 'decision', attempt: entry.attempt, answer: 'survey c instead', option: 'unlisted', changes_plan: true })));
+    assert.equal(printed.heads.length, 1);
+    assert.match(printed.heads[0], /^OK record kind=decision attempt=01#1 /);
+    assert.equal(printed.next, null, 'a batch holding a decision hands no next action');
+    assert.equal(printed.nextLines, 0);
+    assert.equal(nextOf(staged).action, 'replan');
+  });
+}
 
 test('a task file with CRLF line ends is written back and settled like any other', () => {
   const task = taskFileOf();
@@ -1594,5 +1754,271 @@ test('the lines before the list stay, and are all that is left once every item f
   applyBody(finished, written(finished, run, 'kept=0 removed=3 settles=yes', lf('', 'Work in this order.', '')));
   assert.equal(stepsOf(fs.readFileSync(finished, 'utf8')).reason, 'empty-next-steps', 'text with no list is an empty Next Steps for taskflow');
   assert.equal(settle(run).status, 0);
+});
+
+test('the table says how the plan starts, how many re-plans may start by themselves and who decides, and has no Automatic line', () => {
+  const staged = stage(undefined, { flags: ['--auto'] });
+  const result = init(staged);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, /^Start: automatic \(--auto from request\.md\)$/m);
+  assert.match(result.out, /^Re-plans: 2 \(--auto from request\.md\)$/m);
+  assert.match(result.out, /^Decider: human \(default\)$/m);
+  assert.doesNotMatch(result.out, /^Automatic:/m);
+  const plain = stage();
+  const plainResult = init(plain);
+  assert.match(plainResult.out, /^Start: presented \(default\)$/m);
+  assert.match(plainResult.out, /^Re-plans: 0 \(default\)$/m);
+});
+
+test('a re-plan may start unapproved when every run of its todolist that was started is one the approved first plan of its chain showed', () => {
+  const earlier = stage();
+  assert.equal(approve(earlier, hashOf(init(earlier))).status, 0);
+  const later = stage(undefined, {}, sameDir(earlier, 'run2'));
+  assert.equal(approve(later, hashOf(init(later))).status, 0);
+  const prior = stage(undefined, { flags: ['--auto'] }, sameDir(earlier, 'run3'));
+  const presented = init(prior);
+  assert.match(presented.out, new RegExp(`Same todolist: ${escaped(slashed(earlier.dir))}, ${escaped(slashed(later.dir))}`));
+  assert.equal(approve(prior, hashOf(presented)).status, 0);
+  askToReplan(prior);
+  const next = stageContinue(prior);
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(approveAs(next, hashOf(result), 'r1', 'auto-invocation').status, 0);
+});
+
+test('a run of the todolist that started after the approved plan was shown still stops an automatic re-plan, and so does one the chain started by itself', () => {
+  const earlier = stage();
+  assert.equal(approve(earlier, hashOf(init(earlier))).status, 0);
+  const prior = stage(undefined, { flags: ['--auto'] }, sameDir(earlier, 'run2'));
+  assert.equal(approve(prior, hashOf(init(prior))).status, 0);
+  askToReplan(prior);
+  const next = stageContinue(prior);
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  const stranger = stage(undefined, {}, sameDir(earlier, 'run3'));
+  assert.equal(approve(stranger, hashOf(init(stranger))).status, 0);
+  refused(approveAs(next, hashOf(result), 'r1', 'auto-invocation'), /needs-human: .*already has a started run: .*run3/, 'a run started after the first plan');
+  const solo = started({ flags: ['--auto'] }, 'auto-invocation');
+  askToReplan(solo);
+  const second = stageContinue(solo);
+  assert.equal(approveAs(second, hashOf(init(second)), 'r1', 'auto-invocation').status, 0, 'the chain\'s own runs never count');
+});
+
+test('a step that comes from document items does not warn about an answer that leaves the steps as they are, and a step with no item warns unless another answer changes them', () => {
+  const withOrigin = stageAdded(approvedThenInterrupted(), { first: ' (basis: gate:02)', mark: ' (basis: interrupt)' });
+  const originResult = init(withOrigin);
+  assert.equal(originResult.status, 0, originResult.err);
+  assert.deepEqual(continuesOf(withOrigin).ambiguous, []);
+  const mixed = stageAdded(approvedThenInterrupted(), { mark: ' (basis: gate:02, interrupt)' });
+  const mixedResult = init(mixed);
+  assert.equal(mixedResult.status, 0, mixedResult.err);
+  assert.deepEqual(continuesOf(mixed).ambiguous, []);
+  const weakOnly = stageAdded(approvedThenInterrupted(), { mark: ' (basis: gate:02)' });
+  const weakResult = init(weakOnly);
+  assert.equal(weakResult.status, 0, weakResult.err);
+  assert.equal(continuesOf(weakOnly).ambiguous.length, 1);
+  assert.match(continuesOf(weakOnly).ambiguous[0], /step 4 rests on gate:02/);
+});
+
+function withRequest(prior, next, added) {
+  const first = 'review the plan and run it\n';
+  fs.writeFileSync(path.join(prior.dir, 'request.md'), first);
+  fs.writeFileSync(path.join(next.dir, 'request.md'), added === null ? first : `${first}\n${added}\n`);
+}
+
+const ADDED = 'also write the release notes';
+
+function stoppedRun(override = {}) {
+  const prior = started(override);
+  ensureStopped(prior);
+  return prior;
+}
+
+test('a plan continues a run that stopped, and its table and record say so and spend no automatic re-plan', () => {
+  const prior = stoppedRun({ flags: ['--auto'] });
+  const next = stageContinue(prior);
+  withRequest(prior, next, ADDED);
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  const continues = continuesOf(next);
+  assert.equal(continues.stopped, true);
+  assert.equal(continues.granted, false);
+  assert.equal(continues.used, 0);
+  assert.match(result.out, new RegExp(`^Continues: ${escaped(slashed(prior.dir))} \\(the run stopped; `, 'm'));
+  assert.equal(planOfRun(next).auto, 2, 'the automatic re-plans come from the run it continues');
+  assert.deepEqual(planOfRun(next).flags, ['--auto']);
+  assert.equal(continueClaims(prior).length, 1);
+});
+
+test('a run that is neither re-planned nor stopped is not continued', () => {
+  const waiting = started();
+  refused(init(stageContinue(waiting)), /neither re-planned nor stopped/, 'a run that still has work to do');
+  assert.equal(continueClaims(waiting).length, 0);
+});
+
+test('a plan that continues a stopped run starts only on the user\'s continuation request, which request.md holds word for word', () => {
+  const prior = stoppedRun({ flags: ['--auto'] });
+  const next = stageContinue(prior);
+  withRequest(prior, next, ADDED);
+  const result = init(next);
+  const hash = hashOf(result);
+  refused(approveAs(next, hash, 'r1', 'auto-invocation'), /stopped run.*continue-request/, 'automatic start of a stopped run\'s continuation');
+  const ask = () => cli(scriptsDir, ['approve', '--run', next.dir, '--plan', 'r1', '--hash', hash, '--kind', 'continue-request']);
+  const first = fs.readFileSync(path.join(prior.dir, 'request.md'), 'utf8');
+  fs.writeFileSync(path.join(next.dir, 'request.md'), `another request\n${ADDED}\n`);
+  const unrelated = ask();
+  assert.equal(unrelated.status, 64, unrelated.err);
+  assert.match(unrelated.err, /request\.md does not extend the request of/);
+  fs.writeFileSync(path.join(next.dir, 'request.md'), `${first}\n  \n`);
+  const nothing = ask();
+  assert.equal(nothing.status, 64, nothing.err);
+  assert.match(nothing.err, /request\.md appends nothing to the request of/);
+  fs.writeFileSync(path.join(next.dir, 'request.md'), `${first}\n${ADDED}\n`);
+  const done = ask();
+  assert.equal(done.status, 0, done.err);
+  const start = state.readRecords(ledgerOf(next)).map((entry) => entry.record).find((row) => row.record === 'claim' && row.kind === 'start');
+  assert.equal(start.data.approval, 'continue-request');
+  assert.equal(start.data.evidence, ADDED);
+});
+
+test('continue-request is for a stopped run\'s continuation only, and stops where an automatic start stops', () => {
+  const replanned = started({ flags: ['--auto'] }, 'auto-invocation');
+  askToReplan(replanned);
+  const afterReplan = stageContinue(replanned);
+  withRequest(replanned, afterReplan, null);
+  const replanResult = init(afterReplan);
+  const wrongKind = (staged, hash, plan = 'r1') => cli(scriptsDir, ['approve', '--run', staged.dir, '--plan', plan, '--hash', hash, '--kind', 'continue-request']);
+  refused(wrongKind(afterReplan, hashOf(replanResult)), /continue-request.*stopped run/, 'a re-plan\'s continuation');
+  const first = stage();
+  const firstResult = init(first);
+  refused(wrongKind(first, hashOf(firstResult), 'r0'), /continue-request.*stopped run/, 'a first plan');
+  const stopped = stoppedRun();
+  const ungrounded = stageAdded(stopped);
+  withRequest(stopped, ungrounded, ADDED);
+  const ungroundedResult = init(ungrounded);
+  assert.equal(continuesOf(ungrounded).ambiguous.length > 0, true);
+  refused(wrongKind(ungrounded, hashOf(ungroundedResult), 'r1'), /cannot be matched/, 'work no document item or answer asks for');
+});
+
+test('a stopped run with an attempt that may still be running is continued only after a person approves the table', () => {
+  const prior = started();
+  const action = nextOf(prior);
+  recorded(prior, { kind: 'abandon', attempt: action.calls[0].attempt });
+  assert.equal(nextOf(prior).action, 'stop');
+  const next = stageContinue(prior);
+  withRequest(prior, next, ADDED);
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, /^Warning: .*attempt 01#1.*waits for the user's approval$/m);
+  const ask = cli(scriptsDir, ['approve', '--run', next.dir, '--plan', 'r1', '--hash', hashOf(result), '--kind', 'continue-request']);
+  refused(ask, /cannot be matched/, 'continue-request over an attempt of unknown end');
+  assert.equal(approveAs(next, hashOf(result), 'r1', 'user-plan').status, 0);
+});
+
+test('a step may rest on the user\'s request of a stopped run\'s continuation, with the added words as its evidence', () => {
+  const prior = stoppedRun({ flags: ['--auto'] });
+  const next = stageAdded(prior, { mark: ' (basis: request)' });
+  withRequest(prior, next, ADDED);
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  const [ground] = continuesOf(next).grounds;
+  assert.deepEqual({ item: ground.item, token: ground.token, kind: ground.kind, by: ground.by, answer: ground.answer, evidence: ground.evidence }, { item: 4, token: 'request', kind: 'request', by: 'user', answer: ADDED, evidence: slashed(path.join(next.dir, 'request.md')) });
+  assert.match(result.out, new RegExp(`Basis: step 4 rests on request \\(user: ${escaped(ADDED)}`));
+  assert.deepEqual(continuesOf(next).ambiguous, []);
+});
+
+test('a step cannot rest on the request when the new request.md adds nothing, or when the run it continues was re-planned', () => {
+  const stopped = stoppedRun();
+  const same = stageAdded(stopped, { mark: ' (basis: request)' });
+  withRequest(stopped, same, null);
+  refused(init(same), /step 4 rests on request, but request\.md holds no text beyond the one of/, 'a request with nothing added');
+  const replanned = started();
+  askToReplan(replanned);
+  const after = stageAdded(replanned, { mark: ' (basis: request)' });
+  withRequest(replanned, after, ADDED);
+  refused(init(after), /step 4 rests on request, which only a stopped run's continuation has/, 'a request after a re-plan');
+});
+
+test('an unreleased range of the run it continues is shown, and no automatic start or continue-request passes it', () => {
+  const ranged = stage(undefined, { flags: ['--auto'] });
+  const rangedResult = init(ranged);
+  assert.equal(cli(scriptsDir, ['approve', '--run', ranged.dir, '--plan', 'r0', '--hash', hashOf(rangedResult), '--kind', 'auto-invocation', '--until', '1']).status, 0);
+  ensureStopped(ranged);
+  const next = stageContinue(ranged);
+  withRequest(ranged, next, ADDED);
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(continuesOf(next).until, 1);
+  assert.match(result.out, /^Unreleased scope: --until=1 \(steps after 1 of .*: 2: implement the fix; 3: review the change\)$/m);
+  const ask = cli(scriptsDir, ['approve', '--run', next.dir, '--plan', 'r1', '--hash', hashOf(result), '--kind', 'continue-request']);
+  refused(ask, /unreleased scope/, 'continue-request over an unreleased range');
+  assert.equal(approveAs(next, hashOf(result), 'r1', 'user-plan').status, 0);
+});
+
+test('a gate needs a basis that is a stretch of the text of its target\'s step or of a step it holds', () => {
+  const missing = stage(undefined, { gates: [{ target: '02', holds: ['03'] }] });
+  const noBasis = init(missing);
+  assert.equal(noBasis.status, 64, noBasis.out + noBasis.err);
+  assert.match(noBasis.err, /gate 1 needs a basis/);
+  const invented = stage(undefined, { gates: [{ target: '02', basis: 'deploy to production', holds: ['03'] }] });
+  refused(init(invented), /the basis of the gate on turn 02 is not in the text of step 2 or of a step it holds: "deploy to production"/, 'a basis the steps do not hold');
+  assert.equal(fs.existsSync(ledgerOf(invented)), false);
+  const held = stage(undefined, { gates: [{ target: '02', basis: 'review   the change', holds: ['03'] }] });
+  assert.equal(init(held).status, 0, 'a held step\'s words count, and whitespace is not compared');
+  const shown = stage(undefined, { gates: [{ target: '02', basis: 'implement the fix', holds: ['03'] }] });
+  assert.match(init(shown).out, /^Human gate: turn 02 must be approved by a person before turn 03; basis: "implement the fix"$/m);
+});
+
+test('a gate that carries another keeps the basis of the gate it carries unless it names its own', () => {
+  const prior = started(HELD);
+  askToReplan(prior);
+  const next = stageContinue(prior, { gates: [{ target: '02', holds: ['03'], carries: '02' }] });
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(planOfRun(next).gates[0].basis, 'implement the fix');
+  const wrong = stageContinue(prior, { gates: [{ target: '02', basis: 'something else', holds: ['03'], carries: '02' }] });
+  refused(init(wrong), /the basis of the gate on turn 02 is not in the text/, 'an own basis that the steps do not hold');
+});
+
+function inputTodolist(body, request, { omitRequest = false } = {}) {
+  const staged = stage();
+  const todolist = path.join(staged.dir, 'input-todolist.md');
+  fs.writeFileSync(todolist, body);
+  staged.input.source = { kind: 'document', file: slashed(todolist), heading_line: 0 };
+  if (!omitRequest) fs.writeFileSync(path.join(staged.dir, 'request.md'), request);
+  return staged;
+}
+
+const LISTED = lf('1. survey the layout', '2. implement the fix', '3. review the change');
+
+test('a todolist saved as input-todolist.md must be a stretch of request.md, line ends aside', () => {
+  const exact = inputTodolist(LISTED, lf('pj:ai-workflow') + LISTED + 'and then nothing else\n');
+  assert.equal(init(exact).status, 0);
+  const crlf = inputTodolist(LISTED, LISTED.replace(/\n/g, '\r\n'));
+  assert.equal(init(crlf).status, 0, 'request.md written with CRLF still holds the todolist');
+  const written = inputTodolist(LISTED, lf('1. survey the layout', '2. implement the fix and add a changelog', '3. review the change'));
+  const refusedWrite = init(written);
+  assert.equal(refusedWrite.status, 64, refusedWrite.out + refusedWrite.err);
+  assert.match(refusedWrite.err, /input-todolist\.md is not a stretch of request\.md/);
+  assert.equal(fs.existsSync(ledgerOf(written)), false);
+  const lacking = inputTodolist(LISTED, '', { omitRequest: true });
+  const noRequest = init(lacking);
+  assert.equal(noRequest.status, 64, noRequest.out + noRequest.err);
+  assert.match(noRequest.err, /request\.md/);
+});
+
+test('a document of the user\'s own is not compared with request.md', () => {
+  const staged = stage();
+  fs.writeFileSync(path.join(staged.dir, 'request.md'), 'something else entirely\n');
+  assert.equal(init(staged).status, 0);
+});
+
+test('an automatic start is refused for a plan whose todolist has a newer plan that waits unstarted, and the older plan may still be approved by the user', () => {
+  const older = stage(undefined, { flags: ['--auto'] });
+  const olderHash = hashOf(init(older));
+  const newer = stage(undefined, { flags: ['--auto'] }, sameDir(older, 'run2'));
+  init(newer);
+  refused(approve(older, olderHash, scriptsDir, { kind: 'auto-invocation' }), /needs-human: .*newer plan.*run2/, 'automatic start of a superseded plan');
+  assert.equal(approve(older, olderHash).status, 0, 'a person who read this table may still start it');
 });
 NODE

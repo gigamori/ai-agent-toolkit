@@ -4,7 +4,7 @@
 //   node stop_observe.js cc --stem <S> --desc <description>
 //                           --task-stop stopped|completed|failed
 //                           --cause deadline|ended --deadline <seconds>
-//                           [--window <1-60>] [--project-root <p>]
+//                           [--window <1-60>] [--session <id>] [--project-root <p>]
 //
 // Why this exists: a deadline notice is not a stop, and a stop request is not
 // a confirmed stop. An attempt may be run again only when it and everything
@@ -36,6 +36,11 @@
 //           soon after TaskStop returns Claude Code stops writing the
 //           transcript.
 // What a record never speaks for is written into it (`not_observed`).
+//
+// --session names the session the attempt was reserved in. The transcripts are
+// read from that session; without it, from the calling session
+// (CLAUDE_CODE_SESSION_ID). A session that took the run over passes the
+// attempt's own.
 //
 // --cause says why the attempt was stopped: `deadline` (its wall-clock budget,
 // --deadline seconds, ran out) or `ended` (anything else: a stall, no reply, a
@@ -74,11 +79,11 @@ const NOT_OBSERVED = {
 
 const USAGE = [
   "usage: stop_observe.js cc --stem <S> --desc <description> --task-stop stopped|completed|failed",
-  "                          --cause deadline|ended --deadline <seconds> [--window <1-60>] [--project-root <p>]",
+  "                          --cause deadline|ended --deadline <seconds> [--window <1-60>] [--session <id>] [--project-root <p>]",
 ];
 
 const FLAGS = {
-  cc: ["stem", "desc", "task-stop", "cause", "deadline", "window", "project-root"],
+  cc: ["stem", "desc", "task-stop", "cause", "deadline", "window", "session", "project-root"],
 };
 
 function stemFiles(stemArgument) {
@@ -87,7 +92,7 @@ function stemFiles(stemArgument) {
 }
 
 function observeCc(options) {
-  const resolve = () => ccTranscripts.delegationTranscripts(options.desc, options.projectRoot);
+  const resolve = () => ccTranscripts.delegationTranscripts(options.desc, options.projectRoot, options.session);
   const { transcripts: watched, reason } = resolve();
   const reasons = [];
   if (watched.length === 0) {
@@ -148,7 +153,7 @@ function observe(facet, args) {
   }
   const options = {
     stem: files.stem, window, desc: requireFlag(flags, "desc"),
-    taskStop: requireFlag(flags, "task-stop"), projectRoot: flags["project-root"],
+    taskStop: requireFlag(flags, "task-stop"), projectRoot: flags["project-root"], session: flags.session,
   };
 
   const prior = util.readJson(files.stop);

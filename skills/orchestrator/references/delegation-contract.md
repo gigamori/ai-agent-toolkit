@@ -61,10 +61,11 @@ Resolution starts once the source is chosen. Existence grounds are the host's pu
 
 An approval ties a plan to a user event, and `approve` records it once, for the plan's exact hash.
 
-- `user-plan`: the user approved a presented plan; the evidence is their message. A message that asks for a change to a presented plan and approves in the same breath approves the new plan only as `SKILL.md` (Presenting and approval) says.
-- `auto-invocation`: the user's `--auto[=N]` invocation, its evidence that text. It starts the invocation's first plan, and a plan made again when the run it continues was granted an automatic start (`references/continuing.md`). The code counts the plans made again unapproved, up to `N`; one made again because a resolution changed is never one of them. It is refused unless every selection's `match` is `exact`, no agent declares a model other than its turn's, and the code could match a continuing plan to the run it continues. A mechanical or unique resolution is not a user approval, and neither is a model writing that something was approved.
+- `user-plan`: the user approved a presented plan; the evidence is their message, which `approve` reads from `<run dir>/approval.md`. A message that asks for a change to a presented plan and approves in the same breath approves the new plan only as `SKILL.md` (Presenting and approval) says.
+- `auto-invocation`: the table permits automatic start; `approve` records its `Start:` line, or `Continues:` after a re-plan, as the evidence.
+- `continue-request`: the person asked to continue a stopped run; `approve` records as the evidence what their request appended to the earlier `request.md`. The automatic-start guards still apply. A model's claim of approval is never evidence.
 
-A plan's approval covers its parent steps and every turn the recovery and decision loops insert into it. When the scope's reading or the match kind cannot be confirmed, approval is not skipped.
+Approval covers parent steps and recovery or decision turns only within the approved scope. An early gate release is permission to proceed without waiting, not confirmation that the user saw a deliverable. Resolve unclear scope before approval.
 
 ## 5. Reading a host's answer to a call
 
@@ -78,7 +79,7 @@ The call carries the approved binding: the resolution reference, or the model na
 | A transient launch failure, or an argument the tool rejected, with not-started confirmed | `launch-refused`, `rejected`: one more attempt, then `needs-human` |
 | The route vanished at the call | `launch-refused`, `unavailable`: `blocked` |
 | A started child's result | `response`, as the harness reference says |
-| A steer the host accepted for the attempt | `steer-accepted`: its `ok`, `failed` or `needs-decision` counts as `needs-human` |
+| A steer the host accepted for the attempt | `steer-accepted`: an observation, not a change to the reply's status |
 
 A refusal is never routed around: no other shape, no CLI, no other agent. When the host cannot show that a call never started, it started: record what came back as its `response`. The code records no report of the model a child ran. When the host's evidence of a call shows a model or thinking other than the approved binding, that is a contract violation: say so in your report, naming the attempt and the evidence.
 

@@ -7,7 +7,9 @@
 //
 // A turn is found the way watchdog.sh and deny_scan.sh find it: by the
 // description given on its delegation call, matched verbatim against the
-// agent-*.meta.json files of the calling session only (the session that
+// agent-*.meta.json files of one session only: the session the caller names
+// (the one the attempt was reserved in, which another session that took the
+// run over still reads), else the calling session (the one
 // CLAUDE_CODE_SESSION_ID names). A turn's transcript, plus the transcript of
 // every agent it started at any depth, is what a stop has to leave quiet.
 //
@@ -147,9 +149,11 @@ function descendantsOf(transcript) {
 }
 
 // { transcripts, reason }: the turn's transcript followed by those of every
-// agent it started -- or why there are none.
-function delegationTranscripts(description, rootArgument) {
-  const session = currentSession();
+// agent it started -- or why there are none. `sessionArgument` is the session
+// the turn ran in; without one, the calling session.
+function delegationTranscripts(description, rootArgument, sessionArgument) {
+  const named = typeof sessionArgument === "string" ? sessionArgument.trim() : "";
+  const session = named !== "" ? named : currentSession();
   if (!session) {
     return { transcripts: [], reason: "not running under Claude Code (no session id)" };
   }

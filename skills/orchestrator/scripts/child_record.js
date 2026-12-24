@@ -22,15 +22,19 @@
 //
 // Given a deliverable, writeRecord copies its `## Decision request` section
 // (to the next heading of level 1 or 2 outside code fences) verbatim above the
-// marker. The output file is created, never overwritten.
+// marker. A deliverable that does not exist or does not read gives
+// `decision-request: none`, never a refusal. The output file is created, never
+// overwritten.
 //
 // Exports the readers of a record: piReply / ccReply (the last reply, as
 // above), piTools / ccTools (the names of the tools the host gave the child:
 // on Pi the `toolsAdded` of every system message, on Claude Code the
 // `shape.tools` of every api-request-shape entry; null when the record holds
-// none), piCommands / ccCommands, piUsage / ccUsage and ccPrompt (the first
-// user message of a Claude Code record: the prompt the child received); and
-// writeRecord.
+// none), piCommands / ccCommands, piUsage / ccUsage, ccPrompt (the first
+// user message of a Claude Code record: the prompt the child received) and
+// piPrompt (the same for a Pi record, with the host's `Task: ` wrapper, and a
+// handoff that precedes it, taken off); toolActivity (whether the child read
+// the task file, and the paths its file tools wrote); and writeRecord.
 //
 // Node's standard library only.
 
@@ -50,6 +54,14 @@ const CC_CLEAN_STOP = "end_turn";
 const CC_HANDBACK = "SubagentHandback";
 const PI_SHELL = "bash";
 const CC_SHELL = "Bash";
+const PI_SHELLS = ["bash", "powershell"];
+const CC_SHELLS = ["Bash", "PowerShell"];
+const PI_READ = "read";
+const CC_READ = "Read";
+const PI_WRITES = ["edit", "write"];
+const CC_WRITES = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const PI_TASK_PREFIX = "Task: ";
+const PI_HANDOFF_JOIN = "\n\nTask: ";
 const PI_EXIT = /Command exited with code (\d+)\s*$/;
 const CC_EXIT = /^Exit code (\d+)/;
 const DECISION_HEADING = /^## Decision request[ \t]*$/;
@@ -154,6 +166,21 @@ function ccPrompt(file) {
   return null;
 }
 
+function piPrompt(file) {
+  for (const entry of piBranch(jsonLines(file))) {
+    const message = entry.type === "message" ? entry.message : null;
+    if (!message || message.role !== "user") continue;
+    const text = typeof message.content === "string"
+      ? message.content
+      : (Array.isArray(message.content) ? message.content : []).map(textOf).filter((value) => value !== null).join("\n");
+    if (text === "") continue;
+    if (text.startsWith(PI_TASK_PREFIX)) return text.slice(PI_TASK_PREFIX.length);
+    const at = text.indexOf(PI_HANDOFF_JOIN);
+    return at < 0 ? text : text.slice(at + PI_HANDOFF_JOIN.length);
+  }
+  return null;
+}
+
 function toolNames(holders) {
   const names = new Set();
   let found = false;
@@ -226,6 +253,108 @@ function ccCommands(file) {
     }
   }
   return commandRows(calls, results, CC_EXIT);
+}
+
+const slash = (given) => given.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+const fold = (given) => (process.platform === "win32" ? given.toLowerCase() : given);
+
+function pathForms(file, cwd) {
+  const absolute = util.absolutePath(file);
+  const forms = new Set([slash(absolute)]);
+  const drive = /^([A-Za-z]):\/(.*)$/.exec(slash(absolute));
+  if (drive) forms.add(`/${drive[1].toLowerCase()}/${drive[2]}`);
+  if (typeof cwd === "string" && cwd !== "") {
+    const relative = slash(path.relative(util.absolutePath(cwd), absolute));
+    if (relative !== "" && !relative.startsWith("../") && !path.isAbsolute(relative)) forms.add(relative);
+  }
+  return [...forms].map(fold);
+}
+
+function sameFile(given, file, cwd) {
+  if (typeof given !== "string" || given === "") return false;
+  const base = typeof cwd === "string" && cwd !== "" ? util.absolutePath(cwd) : process.cwd();
+  return util.samePath(path.isAbsolute(given) || /^\/[A-Za-z](?:\/|$)/.test(given) ? given : path.resolve(base, given), file);
+}
+
+function activityOf(calls, results, harness, file, cwd) {
+  const shells = harness === "pi" ? PI_SHELLS : CC_SHELLS;
+  const reads = harness === "pi" ? PI_READ : CC_READ;
+  const writes = harness === "pi" ? PI_WRITES : CC_WRITES;
+  const forms = typeof file === "string" && file !== "" ? pathForms(file, cwd) : [];
+  let read = false;
+  const files = [];
+  for (const call of calls) {
+    const failed = results.get(call.id) === true;
+    if (call.name === reads && forms.length > 0 && !failed && sameFile(call.path, file, cwd)) read = true;
+    if (shells.includes(call.name) && forms.length > 0 && typeof call.command === "string") {
+      const text = fold(slash(call.command));
+      if (forms.some((form) => text.includes(form))) read = true;
+    }
+    if (writes.includes(call.name) && !failed && typeof call.path === "string" && call.path !== "") {
+      const shown = slash(call.path);
+      if (!files.includes(shown)) files.push(shown);
+    }
+  }
+  return { read: forms.length === 0 ? "unknown" : read ? "read" : "missing", files };
+}
+
+function piActivity(file, taskFile) {
+  const calls = [];
+  const results = new Map();
+  let usable = false;
+  let cwd = null;
+  for (const { entry } of jsonLines(file)) if (entry.type === "session" && typeof entry.cwd === "string") cwd = entry.cwd;
+  for (const entry of piBranch(jsonLines(file))) {
+    const message = entry.type === "message" ? entry.message : null;
+    if (!message) continue;
+    if (message.role === "assistant" || message.role === "user") usable = true;
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!block || block.type !== "toolCall" || typeof block.name !== "string" || typeof block.id !== "string") continue;
+        const given = block.arguments && typeof block.arguments === "object" ? block.arguments : {};
+        calls.push({ id: block.id, name: block.name, path: given.path, command: given.command });
+      }
+    } else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
+      results.set(message.toolCallId, message.isError === true);
+    }
+  }
+  return usable ? activityOf(calls, results, "pi", taskFile, cwd) : null;
+}
+
+function ccActivity(file, taskFile) {
+  const calls = [];
+  const results = new Map();
+  const seen = new Set();
+  let usable = false;
+  let cwd = null;
+  for (const { entry } of jsonLines(file)) {
+    if (cwd === null && typeof entry.cwd === "string") cwd = entry.cwd;
+    if (entry.type !== "assistant" && entry.type !== "user") continue;
+    usable = true;
+    const content = entry.message && entry.message.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "tool_use" && typeof block.name === "string" && typeof block.id === "string" && !seen.has(block.id)) {
+        seen.add(block.id);
+        const given = block.input && typeof block.input === "object" ? block.input : {};
+        calls.push({ id: block.id, name: block.name, path: given.file_path ?? given.notebook_path, command: given.command });
+      } else if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
+        results.set(block.tool_use_id, block.is_error === true);
+      }
+    }
+  }
+  return usable ? activityOf(calls, results, "cc", taskFile, cwd) : null;
+}
+
+function toolActivity(file, harness, taskFile) {
+  try {
+    if (typeof file !== "string" || file === "" || (harness !== "pi" && harness !== "cc")) return { read: "unknown", files: [] };
+    const found = harness === "pi" ? piActivity(file, taskFile) : ccActivity(file, taskFile);
+    return found === null ? { read: "unknown", files: [] } : found;
+  } catch {
+    return { read: "unknown", files: [] };
+  }
 }
 
 const counted = (rows, key) => rows.reduce((total, row) => total + (Number.isFinite(row[key]) ? row[key] : 0), 0);
@@ -303,7 +432,11 @@ function writeRecord({ out, source, reply, deliverable }) {
   let request = "-";
   let section = null;
   if (deliverable !== undefined) {
-    section = decisionRequest(deliverable);
+    try {
+      section = decisionRequest(deliverable);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+    }
     request = section === null ? "none" : "copied";
   }
 
@@ -326,4 +459,4 @@ function writeRecord({ out, source, reply, deliverable }) {
   return { state, request };
 }
 
-module.exports = { piReply, ccReply, ccPrompt, piTools, ccTools, piCommands, ccCommands, piUsage, ccUsage, writeRecord };
+module.exports = { piReply, ccReply, ccPrompt, piPrompt, toolActivity, piTools, ccTools, piCommands, ccCommands, piUsage, ccUsage, writeRecord };

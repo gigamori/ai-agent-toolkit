@@ -233,28 +233,31 @@ function stepsOf(text) {
   return { items, sha256 };
 }
 
-function nextSteps(root, ws, sid, name) {
+// The task a session is working on: { found: { name, task, linked_at, sha256,
+// items } } or { refusal: [lines] }, the lines being those --next-steps prints
+// on stderr.
+function linkedOf(root, sid, name) {
   const top = latest(candidates(path.join(root, "_projects", name), sid));
-  if (top.length === 0) return refuse([`taskflow_pj: no-linked-task ${name}`]);
+  if (top.length === 0) return { refusal: [`taskflow_pj: no-linked-task ${name}`] };
   if (top.length > 1) {
     const paths = top.map((c) => slashed(c.full)).sort();
-    return refuse([`taskflow_pj: tied-linked-tasks ${name}`, ...paths.map((p) => `  ${p}`)]);
+    return { refusal: [`taskflow_pj: tied-linked-tasks ${name}`, ...paths.map((p) => `  ${p}`)] };
   }
   const chosen = top[0];
   const task = slashed(chosen.full);
   if (chosen.state !== ACTIVE_STATE) {
-    return refuse([`taskflow_pj: linked-task-not-in-progress ${name}`, `  ${task} is in ${chosen.state}`]);
+    return { refusal: [`taskflow_pj: linked-task-not-in-progress ${name}`, `  ${task} is in ${chosen.state}`] };
   }
   const steps = stepsOf(chosen.text);
-  if (steps.reason) return refuse([`taskflow_pj: ${steps.reason} ${name}`]);
+  if (steps.reason) return { refusal: [`taskflow_pj: ${steps.reason} ${name}`] };
   const { items, sha256 } = steps;
-  process.stdout.write(JSON.stringify({
-    name,
-    task,
-    linked_at: chosen.link.text,
-    sha256,
-    items,
-  }) + "\n");
+  return { found: { name, task, linked_at: chosen.link.text, sha256, items } };
+}
+
+function nextSteps(root, ws, sid, name) {
+  const linked = linkedOf(root, sid, name);
+  if (linked.refusal) return refuse(linked.refusal);
+  process.stdout.write(JSON.stringify(linked.found) + "\n");
 }
 
 function checkName(root, name) {
@@ -335,5 +338,13 @@ function resolveProject(ws, name) {
   return { name, dir: slashed(checked.dir), index: slashed(checked.index), rules: checked.rules === null ? null : slashed(checked.rules) };
 }
 
-module.exports = { itemLines, readText, sectionBody, stepsOf, resolveProject };
+function linkedTask(ws, sid, name) {
+  if (!SID_RE.test(sid)) return { refusal: ["taskflow_pj: <sid> must be 12 lowercase hex digits"] };
+  const root = findStateRoot(ws);
+  const checked = checkName(root, name);
+  if (checked.failure) return { refusal: [checked.failure] };
+  return linkedOf(root, sid, name);
+}
+
+module.exports = { itemLines, readText, sectionBody, stepsOf, resolveProject, linkedTask };
 if (require.main === module) main();
