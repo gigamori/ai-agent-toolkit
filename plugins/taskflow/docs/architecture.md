@@ -1,4 +1,4 @@
-# taskflow internal architecture (v0.5.2)
+# taskflow internal architecture (v0.5.3)
 
 Internal design document for developers — read this when you need to understand or modify how the plugin works.
 
