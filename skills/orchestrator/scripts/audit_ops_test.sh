@@ -104,16 +104,8 @@ function handedAction(out) {
 }
 
 function unread(staged, action) {
-  let current = action;
-  for (let skipped = 0; current !== undefined && current.action === 'read'; skipped += 1) {
-    assert.ok(skipped < 4, `reads did not end: ${JSON.stringify(current)}`);
-    const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), 'skip', '--run', staged.dir, '--id', current.id, '--reason', 'the reader model is unavailable'], { encoding: 'utf8' });
-    assert.equal(done.status, 0, `reader skip failed: ${done.stdout}${done.stderr}`);
-    const result = cli(['next', '--run', staged.dir], staged.env);
-    assert.equal(result.status, 0, `next failed: ${result.err}`);
-    current = JSON.parse(result.out.trim().split('\n')[1]);
-  }
-  return current;
+  assert.notEqual(action == null ? null : action.action, 'read', `next returned a read: ${JSON.stringify(action)}`);
+  return action;
 }
 
 function next(staged) {

@@ -232,7 +232,6 @@ For `record`, write the JSON object with the file tool to `<run dir>/record.json
 | `wait` | `attempts`: `attempt`, `turn`, `phase` | Wait for the host's results of the listed attempts (harness reference). A `wait` with no attempts and a `note` lost a race to another `next`: run `next` again. | For each result, `response`; the harness reference names the observations that come with it |
 | `deny-scan` | `attempts` with `call_id` | Claude Code only: the denial check (`references/harness-cc.md`) | the `deny-scan` observation |
 | `judge` | `attempts` with `material` | Judging a turn (below) | `judgement` per attempt |
-| `read` | reader request | Follow `references/reader.md`, then `next` | nothing |
 | `decision-question` | `attempt`, `turn`, `ask`, `work_state` | Questions (below) | `decision` or `halt` |
 | `gate-question` | `gate` with `id`, `ask` | Questions (below) | `answer` or `halt` |
 | `parent-step` | `token`, `attempt`, `turn`, `item`, `inputs`, `report`, `work_place` | Record `begin` within 120 seconds; do the item's work in `work_place`, reading `inputs`; write what you did to `report`; record `end` | `parent-step` `begin`, then `end` with `ok`, `blocked` or `needs-human` (`ok` needs the report file) |

@@ -271,6 +271,15 @@ test('a turn a human gate held says a person approved the gate\'s work, by path 
   checkRejected(generate({approvals:['01-plan.md']}), /approvals\[0\]: expected absolute path/);
   checkRejected(generate({approvals:target}), /approvals: expected an array/);
 });
+test('a gate\'s target is asked, right after its deliverable path, for what the person who approves it should decide', () => {
+  const asked = paragraphsOf(args({approver:true}).task);
+  const at = asked.findIndex((paragraph) => paragraph.startsWith('Write your deliverable to: '));
+  assert.equal(asked[at + 1], fragmentText.approverSection);
+  assert.ok(fragmentText.approverSection.includes('`## For the approver`'));
+  assert.ok(!args({}).task.includes(fragmentText.approverSection));
+  assert.deepEqual(args({approver:false}).task, args({}).task);
+  checkRejected(generate({approver:'yes'}), /approver: expected a boolean/);
+});
 test('a turn whose gate the user released ahead of its target is told that, which is not an approval of the work', () => {
   const target = path.join(ws, '01-plan $&.md');
   const held = paragraphsOf(args({approvals:[{early:true}, target]}).task);

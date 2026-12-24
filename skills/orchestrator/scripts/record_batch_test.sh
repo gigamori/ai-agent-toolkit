@@ -127,16 +127,8 @@ function nextOf(result) {
 const recordLines = (result) => result.out.split('\n').filter((line) => line.startsWith('OK record '));
 
 function unread(staged, action) {
-  let current = action;
-  for (let skipped = 0; current !== undefined && current.action === 'read'; skipped += 1) {
-    assert.ok(skipped < 4, `reads did not end: ${JSON.stringify(current)}`);
-    const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), 'skip', '--run', staged.dir, '--id', current.id, '--reason', 'the reader model is unavailable'], { encoding: 'utf8', env: childEnv(staged.env) });
-    assert.equal(done.status, 0, `reader skip failed: ${done.stdout}${done.stderr}`);
-    const result = cli(['next', '--run', staged.dir], staged.env);
-    assert.equal(result.status, 0, `next failed: ${result.err}`);
-    current = nextOf(result).action;
-  }
-  return current;
+  assert.notEqual(action == null ? null : action.action, 'read', `next returned a read: ${JSON.stringify(action)}`);
+  return action;
 }
 
 function next(staged) {
@@ -375,9 +367,19 @@ test('a Pi end is confirmed only by a host control line of a finished outcome, w
   assert.deepEqual(verdictOf('[subagent] outcome=stopped cause=delegation\n'), { action: 'decision-question', kind: 'host-end', why: undefined }, 'a stopped line alone');
   assert.deepEqual(verdictOf('I did the work.\n[subagent] outcome=error\n'), { action: 'stop', kind: undefined, why: 'stop-unconfirmable' }, 'the child text beside an error line');
   assert.deepEqual(verdictOf('[subagent] outcome=completed unconfirmed_descendants=2\n'), { action: 'stop', kind: undefined, why: 'stop-unconfirmable' }, 'a descendant not confirmed gone');
-  assert.deepEqual(verdictOf('[subagent] outcome=stopped cause=timeout\n'), { action: 'stop', kind: undefined, why: 'stop-unconfirmable' }, 'a stop at the time limit');
+  assert.deepEqual(verdictOf('[subagent] outcome=stopped cause=timeout\n'), { action: 'stop', kind: undefined, why: 'deadline' }, 'a stop at the time limit is named for its cause');
+  assert.deepEqual(verdictOf('[subagent] outcome=stopped cause=deadline unconfirmed_descendants=1\n'), { action: 'stop', kind: undefined, why: 'stop-unconfirmable' }, 'a stop at the time limit with a descendant not confirmed gone');
   assert.deepEqual(verdictOf('[subagent] noted something\n'), { action: 'stop', kind: undefined, why: 'stop-unconfirmable' }, 'host text with no control line');
   assert.deepEqual(verdictOf('[subagent] outcome=completed\n[subagent] outcome=error\n'), { action: 'stop', kind: undefined, why: 'stop-unconfirmable' }, 'two control lines');
+});
+test('a Pi turn the host stopped at its time limit stops as deadline, and the report says that stop does not confirm the child ended', () => {
+  const staged = stage();
+  const [entry] = dispatchOne(staged).calls;
+  record(staged, sent(staged, entry));
+  const done = record(staged, { kind: 'response', attempt: entry.attempt, reply: '[subagent] outcome=stopped cause=deadline elapsed=150s\n' });
+  assert.equal(nextOf(done).action.causes[0].why, 'deadline');
+  const report = cli(['report', '--run', staged.dir], staged.env).out;
+  assert.match(report, /01#1, [^\n]*: the host stopped it at its time limit, which does not confirm that the child ended/, report);
 });
 
 test('next records what was issued for both hosts, and the task file is outside the host arguments', () => {

@@ -152,21 +152,9 @@ function remember(staged, action) {
   return action;
 }
 
-function readerSkip(staged, action) {
-  const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), 'skip', '--run', staged.dir, '--id', action.id, '--reason', 'the reader model is unavailable'], { encoding: 'utf8', env: childEnv(staged.env) });
-  assert.equal(done.status, 0, `reader skip failed: ${done.stdout}${done.stderr}`);
-}
-
 function unread(staged, action) {
-  let current = action;
-  for (let skipped = 0; current !== null && current.action === 'read'; skipped += 1) {
-    assert.ok(skipped < 4, `reads did not end: ${JSON.stringify(current)}`);
-    readerSkip(staged, current);
-    const result = cli(['next', '--run', staged.dir], scriptsDir, staged.env);
-    assert.equal(result.status, 0, `next failed: ${result.err}`);
-    current = parsed(result);
-  }
-  return current;
+  assert.notEqual(action == null ? null : action.action, 'read', `next returned a read: ${JSON.stringify(action)}`);
+  return action;
 }
 
 function next(staged) {
@@ -2293,7 +2281,7 @@ test('a reservation that was abandoned cannot be cancelled afterwards, so its tu
 const SUBAGENT_LINES = lf('[subagent] evidence=host-ref-x', '[subagent] outcome=stopped cause=timeout elapsed=1800s');
 
 for (const order of ['path-first', 'respond-first']) {
-  test(`a Pi response holding only the host's [subagent] lines is not compared with the child session, so the run stops as stop-unconfirmable, ${order}`, () => {
+  test(`a Pi response holding only the host's [subagent] lines is not compared with the child session, so the run stops on the host's time limit, ${order}`, () => {
     const staged = stage();
     const [entry] = dispatchOne(staged).calls;
     record(staged, { kind: 'sent', attempt: entry.attempt, call_id: `run-${entry.attempt}` });
@@ -2301,7 +2289,7 @@ for (const order of ['path-first', 'respond-first']) {
     assert.deepEqual(recordChecks(staged, entry.attempt).map((row) => row.verdict), ['none']);
     const stop = next(staged);
     assert.equal(stop.action, 'stop', JSON.stringify(stop));
-    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[entry.attempt, 'stop-unconfirmable']]);
+    assert.deepEqual(stop.causes.map((cause) => [cause.attempt, cause.why]), [[entry.attempt, 'deadline']]);
   });
 }
 

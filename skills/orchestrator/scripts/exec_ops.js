@@ -7,7 +7,7 @@ const path = require("path");
 const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_util");
 const { appendRecord, canonical, checkDriver, claim, currentSession, holdsToken, unfinished } = require("./run_state");
 const { JUDGE_VERDICTS, OBSERVATIONS, PARENT_STATUSES, SCAN_VERDICTS, STOP_VERDICTS, TIME_BOUND_CAUSES, UNTIL_GATE, readRecordReply, recordSource, taskFileOf, taskReadOf, outOfScopeOf, askKindOfView, awaitingJudgement, changedFilesOf, checkRecordReply, describe, deciderStopOf, editsTree, humanDecisionsOf, lastReplyOf, replyTextOf, treeFile, untilOf, awaitingScan, carriedGate, decide, gateId, decisionFile, decisionRequestOf, deliverableProblem, loadRun, materialOf, reportProblem, outputsOf, parseReply, remainingOf, renderRemaining, stemOf, stopCause, stoppedRemaining, viewOf } = require("./exec_state");
-const { gateQuestionOf, questionOf, readRequestOf, waitingOf } = require("./question");
+const { gateQuestionOf, questionOf, waitingOf } = require("./question");
 const { deliverablePath, deriveCall, deriveInsertedCall, taskPath } = require("./turn_call");
 const { changedSince, snapshotTree } = require("./work_tree");
 const { costLines, costOf } = require("./run_cost");
@@ -68,10 +68,6 @@ function publicAction(action, st) {
   }
   if (action.action === "restart-judge") {
     return { action: "restart-judge", attempts: action.attempts.map((view) => ({ ...describeView(view), stem: stemOf(st.run, view), deliverable: deliverablePath(st.run, view.turn, view.n), session: sessionOf(view) })) };
-  }
-  if (action.action === "decision-question" || action.action === "gate-question") {
-    const read = readRequestOf(st, action);
-    if (read !== null) return { action: "read", ...read };
   }
   if (action.action === "decision-question") {
     const asked = questionOf(st, action.view, { kind: action.ask, via: action.via });
@@ -430,13 +426,9 @@ function validateReply(st, attemptId, view, append) {
   }
 }
 
-function publicName(st, decided) {
-  return readRequestOf(st, decided) === null ? decided.action : "read";
-}
-
 function reply(kind, attempt, extra, st) {
   const after = loadRun(st.run);
-  const next = publicName(after, decide(after));
+  const next = decide(after).action;
   return `OK record kind=${kind} ${attempt === null ? "" : `attempt=${attempt} `}${extra}next=${next}\n`;
 }
 
@@ -738,7 +730,7 @@ function opReport(args) {
   }
   const decided = decide(st);
   const state = decided.action === "done" ? "ended" : decided.action === "stop" ? "stopped" : decided.action === "replan" ? "replan" : "waiting";
-  const lines = [`OK report state=${state} turns=${turns} complete=${decided.completeKeys.size - decided.skipped.size}${decided.skipped.size > 0 ? ` skipped=${decided.skipped.size}` : ""} next=${publicName(st, decided)}${writebackToken(st.run)}`];
+  const lines = [`OK report state=${state} turns=${turns} complete=${decided.completeKeys.size - decided.skipped.size}${decided.skipped.size > 0 ? ` skipped=${decided.skipped.size}` : ""} next=${decided.action}${writebackToken(st.run)}`];
   if (st.replanned !== null) lines.push(`Re-planned: remaining turns ${st.replanned.data.remaining.open.map((entry) => entry.turn).join(", ") || "none"}; continue from ${st.run.split(path.sep).join("/")}`);
   lines.push("| Turn | Mode | State | Attempt | Child said | Code decided | Parent judged |", "| --- | --- | --- | --- | --- | --- | --- |");
   const every = [...st.turns.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));

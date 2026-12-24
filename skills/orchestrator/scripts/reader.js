@@ -7,20 +7,12 @@
 //   node reader.js prepare --run <run dir> --file <file> --question <file>
 //   node reader.js launch  --run <run dir> --file <file> --harness pi|cc --resolved-model <model id>
 //        (--expected-resolution <ref> for pi | --model sonnet|opus|haiku|fable for cc)
-//        (--id <id> --kind gate|ask [--status <status>] | [--id <id>] --question <file>)
-//        [--retry <reason>]
+//        [--id <id>] --question <file> [--retry <reason>]
 //   node reader.js skip    --run <run dir> --id <id> --reason <reason>
 //   node reader.js reply   --run <run dir> --id <id> (--pi-session <child session.jsonl> | [--cc-root <dir>])
 //
-// Module: readerRequest(run, id, file, kind, status) is null when the file is
-// missing, empty or unreadable (or an argument is not usable), else the
-// request { id, file, kind, status, effort, deadline, bytes, question };
-// kind is `gate` or `ask`, and an `ask` needs the status the child stopped
-// with. readerResult(run, id) is null until the reader ended, then a Markdown
-// string safe to put into a message: the checked answer, or why there is none.
-// readerSummary(run, id) is null until then too, then one such line: for an
-// answer, its counts and the path of its file, never its words; else why
-// there is none. This file requires nothing of the state or operation scripts.
+// The reader answers a person's question about a deliverable. This file
+// requires nothing of the state or operation scripts, and nothing requires it.
 //
 // prepare prints the request of a person's question (id user-<n>). launch
 // builds the call, records it in <run dir>/read-<id>.json (the launch again,
@@ -53,8 +45,7 @@
 // longer than the limit, asks for one more launch (exit 1), and a second
 // failure ends the reader as failed. A reader that ended (answered, failed,
 // skipped, blocked) is never launched again, and reply prints the same ending
-// again: for a gate or an ask the one line of readerSummary, for a person's
-// question the whole answer.
+// again: the whole checked answer, or why there is none.
 //
 // skip ends a reader that must not run (its model did not resolve, its child
 // never started) in <run dir>/read-<id>.result.json.
@@ -88,9 +79,7 @@ const MAX_ANSWER_CHARS = 65536;
 const MAX_REASON_CHARS = 400;
 const MAX_ATTEMPTS = 2;
 const CC_MODELS = ["sonnet", "opus", "haiku", "fable"];
-const ID_RE = /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|ask-[0-9]{2,}[a-z]*#[1-9][0-9]*)$/;
-const STATUS_RE = /^[a-z][a-z0-9-]{0,39}$/;
-const KINDS = ["gate", "ask"];
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const USER_ID_RE = /^read-user-([0-9]+)[.-]/;
 const QUOTE_RE = /^Quote(?: ([1-9][0-9]{0,8})(?:-([1-9][0-9]{0,8}))?)?: (.*)$/;
 const CLAIM_PREFIX = "Claim:";
@@ -197,32 +186,8 @@ function fileProblem(file, found) {
   return found.problem === "empty" ? "--file holds no text" : `--file names no readable text file: ${slash(file)}`;
 }
 
-function questionOf(kind, status) {
-  const held = fragments();
-  if (kind === "gate") return held.readerGate;
-  return held.readerAsk.replaceAll("<status>", () => status);
-}
-
-function requestOf(id, found, kind, status, question) {
-  return {
-    id, file: found.file, kind, status, effort: EFFORT, deadline: DEADLINE_SECONDS, bytes: found.bytes, question,
-  };
-}
-
-function readerRequest(run, id, file, kind, status) {
-  try {
-    if (typeof run !== "string" || !isDirectory(run)) return null;
-    if (typeof id !== "string" || !ID_RE.test(id)) return null;
-    if (typeof file !== "string" || file === "" || PATH_CONTROLS.test(file) || DOT_SEGMENT.test(file)) return null;
-    if (!KINDS.includes(kind)) return null;
-    if (kind === "ask" && !(typeof status === "string" && STATUS_RE.test(status))) return null;
-    const found = inspectFile(path.isAbsolute(file) ? util.absolutePath(file) : path.resolve(run, file));
-    if (found.problem !== undefined) return null;
-    const shown = kind === "ask" ? status : null;
-    return requestOf(id, found, kind, shown, questionOf(kind, shown));
-  } catch {
-    return null;
-  }
+function requestOf(id, found, question) {
+  return { id, file: found.file, effort: EFFORT, deadline: DEADLINE_SECONDS, bytes: found.bytes, question };
 }
 
 // Markdown that carries no markup of its own: the answer is a model's words.
@@ -273,53 +238,6 @@ function endingOf(run, id) {
     return { state: held.state, reason: held.reason, text: endedText(held.state, held.reason, held.file) };
   }
   return null;
-}
-
-function readerResult(run, id) {
-  try {
-    if (typeof run !== "string" || typeof id !== "string" || !ID_RE.test(id)) return null;
-    const ending = endingOf(run, id);
-    return ending === null ? null : ending.text;
-  } catch {
-    return null;
-  }
-}
-
-const COUNT_NAMES = ["claims", "not_written", "dropped"];
-
-// The counts the answered reply recorded, or null (an answer written before
-// replies held counts, or a record that cannot be read).
-function answeredCounts(run, id) {
-  for (const what of ["reply2", "reply1"]) {
-    const held = util.readJson(recordFile(run, id, what));
-    if (held === null || held.state !== "answered") continue;
-    const counts = held.counts;
-    if (counts === null || typeof counts !== "object") return null;
-    return COUNT_NAMES.every((name) => Number.isInteger(counts[name]) && counts[name] >= 0) ? counts : null;
-  }
-  return null;
-}
-
-const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
-function summaryOf(run, id, ending) {
-  if (ending.state !== "answered") return ending.text;
-  const where = codeSpan(slash(recordFile(run, id, "answer")));
-  const counts = answeredCounts(run, id);
-  const what = counts === null
-    ? "A read-only reader child extracted from the deliverable"
-    : `A read-only reader child extracted from the deliverable ${counted(counts.claims, "claim", "claims")} with checked quotes and ${counted(counts.not_written, "item", "items")} it did not find, and the check dropped ${counted(counts.dropped, "claim", "claims")}`;
-  return `${what}; its answer is in ${where}. It is an extract, not a judgment: nothing in it approves or accepts the work.`;
-}
-
-function readerSummary(run, id) {
-  try {
-    if (typeof run !== "string" || typeof id !== "string" || !ID_RE.test(id)) return null;
-    const ending = endingOf(run, id);
-    return ending === null ? null : summaryOf(run, id, ending);
-  } catch {
-    return null;
-  }
 }
 
 function writeOnce(file, content) {
@@ -383,7 +301,7 @@ function opPrepare(args) {
   if (flags.question === undefined) throw new UsageError("--question is required");
   const found = inspected(flags);
   const question = questionFromFile(flags);
-  process.stdout.write(`${JSON.stringify(requestOf(nextUserId(run), found, "question", null, question))}\n`);
+  process.stdout.write(`${JSON.stringify(requestOf(nextUserId(run), found, question))}\n`);
   return 0;
 }
 
@@ -397,8 +315,6 @@ function promptOf(found, question, retry) {
 
 function changedInput(earlier, now) {
   if (!util.samePath(earlier.file, now.file)) return ["file", earlier.file, now.file];
-  if (earlier.kind !== now.kind) return ["kind", earlier.kind, now.kind];
-  if ((earlier.status ?? null) !== (now.status ?? null)) return ["status", earlier.status ?? "none", now.status ?? "none"];
   if (earlier.question !== now.question) return ["question", "its text", "another text"];
   return null;
 }
@@ -408,7 +324,7 @@ function endedRefusal(id, ending) {
 }
 
 function opLaunch(args) {
-  const flags = parse(args, ["run", "id", "file", "kind", "status", "question", "harness", "resolved-model", "expected-resolution", "model", "retry"]);
+  const flags = parse(args, ["run", "id", "file", "question", "harness", "resolved-model", "expected-resolution", "model", "retry"]);
   const run = runDirOf(flags);
   const harness = flags.harness;
   if (harness !== "pi" && harness !== "cc") throw new UsageError("--harness must be pi or cc");
@@ -423,26 +339,9 @@ function opLaunch(args) {
   if (flags["expected-resolution"] !== undefined && (flags["expected-resolution"].trim() === "" || PATH_CONTROLS.test(flags["expected-resolution"]))) {
     throw new UsageError("--expected-resolution must be one non-empty line");
   }
-  const given = ["kind", "question"].filter((name) => flags[name] !== undefined);
-  if (given.length !== 1) throw new UsageError("give exactly one of --kind and --question");
-  let kind = "question";
-  let status = null;
-  if (flags.kind !== undefined) {
-    if (flags.id === undefined) throw new UsageError("--kind needs --id");
-    if (!KINDS.includes(flags.kind)) throw new UsageError("--kind must be gate or ask");
-    kind = flags.kind;
-    if (kind === "ask") {
-      if (flags.status === undefined) throw new UsageError("--kind ask needs --status");
-      if (!STATUS_RE.test(flags.status)) throw new UsageError("--status must be lowercase letters, digits and `-`, at most 40 characters, starting with a letter");
-      status = flags.status;
-    } else if (flags.status !== undefined) {
-      throw new UsageError("--status goes with --kind ask");
-    }
-  } else if (flags.status !== undefined) {
-    throw new UsageError("--status goes with --kind ask");
-  }
+  if (flags.question === undefined) throw new UsageError("--question is required");
   const found = inspected(flags);
-  const question = kind === "question" ? questionFromFile(flags) : questionOf(kind, status);
+  const question = questionFromFile(flags);
   const chosen = flags.id === undefined;
   const id = chosen ? nextUserId(run) : idOf(flags);
   const retry = flags.retry === undefined ? null : oneLine(flags.retry, "retry");
@@ -458,9 +357,9 @@ function opLaunch(args) {
     }
     attempt = 2;
     if (retry === null) throw new UsageError("the second launch needs --retry with the one-line reason the first was not taken");
-    const changed = changedInput(first, { file: found.file, kind, status, question });
+    const changed = changedInput(first, { file: found.file, question });
     if (changed !== null) {
-      throw new UsageError(`the launch again must repeat launch 1's file, kind, status and question: its ${changed[0]} differs (launch 1: ${changed[1]}; now: ${changed[2]})`);
+      throw new UsageError(`the launch again must repeat launch 1's file and question: its ${changed[0]} differs (launch 1: ${changed[1]}; now: ${changed[2]})`);
     }
     const earlier = util.readJson(recordFile(run, id, "reply1"));
     if (earlier === null) {
@@ -477,7 +376,7 @@ function opLaunch(args) {
     : { description, prompt, subagent_type: AGENT, model: flags.model, run_in_background: true };
   const record = {
     record: "reader-launch", id, attempt, harness, agent: AGENT, resolved_model: resolved, effort: EFFORT, deadline: DEADLINE_SECONDS,
-    kind, status, file: found.file, bytes: found.bytes, sha256: found.sha256, question, retry, call,
+    file: found.file, bytes: found.bytes, sha256: found.sha256, question, retry, call,
   };
   writeOnce(recordFile(run, id, attempt === 1 ? "launch" : "retry"), `${JSON.stringify(record)}\n`);
   if (chosen) process.stderr.write(`${SCRIPT}: id=${id}\n`);
@@ -494,26 +393,15 @@ function opSkip(args) {
   if (ending !== null) throw endedRefusal(id, ending);
   const launch = readLaunch(run, id, "launch");
   writeResult(run, id, "skipped", reason, launch === null ? null : launch.file, 0);
-  return printEndingOf(run, id, endingOf(run, id));
+  return printEndingOf(id, endingOf(run, id));
 }
 
 function lineText(text) {
   return text.endsWith("\n") ? text : `${text}\n`;
 }
 
-// A gate or an ask prints the one line a person is shown; a person's question
-// prints the whole answer.
-function printEndingOf(run, id, ending) {
-  const head = `OK ${SCRIPT} id=${id} state=${ending.state}\n\n`;
-  let kind = null;
-  try {
-    const launch = readLaunch(run, id, "launch");
-    kind = launch === null ? null : launch.kind;
-  } catch {
-    kind = null;
-  }
-  const text = KINDS.includes(kind) ? summaryOf(run, id, ending) : ending.text;
-  process.stdout.write(`${head}${lineText(text)}`);
+function printEndingOf(id, ending) {
+  process.stdout.write(`OK ${SCRIPT} id=${id} state=${ending.state}\n\n${lineText(ending.text)}`);
   return 0;
 }
 
@@ -671,7 +559,7 @@ function opReply(args) {
   const ending = endingOf(run, id);
   if (ending !== null) {
     if (ending.state === "blocked" || ending.state === "damaged") throw new Refusal(`not taken, stop blocked: ${ending.reason}`);
-    return printEndingOf(run, id, ending);
+    return printEndingOf(id, ending);
   }
   const retryLaunch = readLaunch(run, id, "retry");
   const launch = retryLaunch !== null ? retryLaunch : readLaunch(run, id, "launch");
@@ -735,16 +623,16 @@ function opReply(args) {
     }
     writeResult(run, id, "failed", reason, launch.file, attempt);
     writeOnce(recordFile(run, id, replyName), replyRecord("failed", { reason }));
-    return printEndingOf(run, id, endingOf(run, id));
+    return printEndingOf(id, endingOf(run, id));
   }
   writeOnce(recordFile(run, id, "answer"), renderAnswer(launch.file, checked));
   writeOnce(recordFile(run, id, replyName), replyRecord("answered", { counts: countsOf(checked) }));
-  return printEndingOf(run, id, endingOf(run, id));
+  return printEndingOf(id, endingOf(run, id));
 }
 
 const USAGE = [
   `usage: node ${SCRIPT}.js prepare --run <run dir> --file <file> --question <file>`,
-  `       node ${SCRIPT}.js launch --run <run dir> --file <file> --harness pi|cc --resolved-model <id> (--expected-resolution <ref> | --model sonnet|opus|haiku|fable) (--id <id> --kind gate|ask [--status <status>] | [--id <id>] --question <file>) [--retry <reason>]`,
+  `       node ${SCRIPT}.js launch --run <run dir> --file <file> --harness pi|cc --resolved-model <id> (--expected-resolution <ref> | --model sonnet|opus|haiku|fable) [--id <id>] --question <file> [--retry <reason>]`,
   `       node ${SCRIPT}.js skip --run <run dir> --id <id> --reason <reason>`,
   `       node ${SCRIPT}.js reply --run <run dir> --id <id> (--pi-session <child session.jsonl> | [--cc-root <dir>])`,
 ];
@@ -760,5 +648,3 @@ function main(args) {
 }
 
 if (require.main === module) runCli(SCRIPT, USAGE, main);
-
-module.exports = { readerRequest, readerResult, readerSummary };

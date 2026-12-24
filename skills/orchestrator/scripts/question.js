@@ -6,7 +6,7 @@
 
 const path = require("path");
 
-const { askKindOfView, askReadOf, carriedGate, decide, decisionRequestOf, deliverableProblem, gateReadOf, loadRun, outputsOf, replyTextOf, workStateOf } = require("./exec_state");
+const { approverSectionOf, askKindOfView, carriedGate, decide, decisionRequestOf, deliverableProblem, loadRun, outputsOf, replyTextOf, workStateOf } = require("./exec_state");
 const { deliverablePath } = require("./turn_call");
 const { withoutMetadata } = require("./task_sources");
 
@@ -28,22 +28,6 @@ const GATE_ANSWERS = [
   "1. Approve: the work above stands and the held turns start.",
   "2. Reject: the plan is made again; say what to change.",
 ].join("\n");
-
-const readerApi = () => require("./reader");
-
-function readerPart(st, wanted) {
-  return wanted === null ? null : readerApi().readerSummary(st.run, wanted.id);
-}
-
-// The read a person's question still waits for: what a reader child would be
-// asked, when the deliverable reads and no answer or skip is on record.
-function readRequestOf(st, decided) {
-  let wanted = null;
-  if (decided.action === "decision-question") wanted = askReadOf(st, decided.view, decided.ask);
-  else if (decided.action === "gate-question") wanted = gateReadOf(st, decided, decided.gate);
-  if (wanted === null || readerApi().readerResult(st.run, wanted.id) !== null) return null;
-  return readerApi().readerRequest(st.run, wanted.id, wanted.file, wanted.kind, wanted.status);
-}
 
 function stepOf(st, turn) {
   if (turn === undefined) return "(unknown step)";
@@ -127,8 +111,6 @@ function questionOf(st, view, options = {}) {
   if (filed !== null) parts.push(`The deliverable's Decision request, verbatim:\n${filed}`);
   if (kind !== "decision" || request === null) parts.push(deliverableLine(st, view));
   else parts.push(`Deliverable: ${file}`);
-  const read = readerPart(st, askReadOf(st, view, kind));
-  if (read !== null) parts.push(read);
   if (kind !== "decision" && workState !== null) parts.push(`Work state (read by the code): ${workState}`);
   const decider = via === null ? null : deciderPart(via);
   if (decider !== null) parts.push(decider);
@@ -172,7 +154,8 @@ function untilQuestionOf(st, decided, gate) {
 }
 
 // What a person is asked at a gate: the work awaiting approval, its reply,
-// the Decision request it carries if any, the turns held, and the two answers.
+// the Decision request it carries if any, what its child wrote for the
+// approver, the turns held, and the two answers.
 function gateQuestionOf(st, decided, gate) {
   if (gate.until !== undefined) return untilQuestionOf(st, decided, gate);
   const carried = carriedGate(st, gate);
@@ -188,11 +171,11 @@ function gateQuestionOf(st, decided, gate) {
     parts.push(`It reported:\n${gistOf(work.view)}`);
     const asked = decisionRequestOf(work.st.run, work.view);
     if (asked.request !== null) parts.push(asked.request);
+    const approver = approverSectionOf(work.st.run, work.view);
+    if (approver !== null) parts.push(`For the approver, as its child wrote it:\n${approver}`);
   } else parts.push("Its reply is not available here.");
   const files = gate.target !== null ? outputsOf(st, decided, gate.target) : carried === null ? [] : carried.outputs;
   parts.push(files.length === 0 ? "Deliverable: none recorded" : `Deliverable: ${files[0]}`);
-  const read = readerPart(st, gateReadOf(st, decided, gate));
-  if (read !== null) parts.push(read);
   const held = gate.holds.map((key) => `- turn ${key}: ${stepOf(st, st.turns.get(key))}`);
   parts.push(`Approving lets these turns start:\n${held.join("\n")}`);
   parts.push(GATE_ANSWERS);
@@ -223,4 +206,4 @@ function waitingOf(st, decided) {
   return found;
 }
 
-module.exports = { questionOf, gateQuestionOf, readRequestOf, waitingOf };
+module.exports = { questionOf, gateQuestionOf, waitingOf };

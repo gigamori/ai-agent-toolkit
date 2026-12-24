@@ -133,10 +133,22 @@ function replyEnded(facts, reply) {
   return exec().hostEndOf({ claim: facts.claim, response: { reply: host.lines.join("\n") } }).confirmed;
 }
 
+// A Pi reply whose host lines say the time limit stopped the child.
+function stoppedAtLimit(facts, reply) {
+  if (facts.claim.data?.harness !== "pi") return false;
+  const host = exec().hostEndOf({ claim: facts.claim, response: reply });
+  if (host === null) return false;
+  if (!host.child || host.lines.length === 0) return host.timed;
+  return exec().hostEndOf({ claim: facts.claim, response: { reply: host.lines.join("\n") } }).timed;
+}
+
 function unfinishedWhy(facts, interrupted) {
   if (facts.cancelled) return null;
   const reply = facts.response ?? facts.late;
-  if (reply !== null) return replyEnded(facts, reply) ? null : "the host did not confirm that the child ended";
+  if (reply !== null) {
+    if (replyEnded(facts, reply)) return null;
+    return stoppedAtLimit(facts, reply) ? "the host stopped it at its time limit, which does not confirm that the child ended" : "the host did not confirm that the child ended";
+  }
   if (facts.refused) return null;
   if (facts.abandoned) return "abandoned";
   if (facts.sent === null) return interrupted ? null : "reserved, not sent";

@@ -153,21 +153,9 @@ function remember(staged, action) {
   return action;
 }
 
-function readerSkip(staged, action) {
-  const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), 'skip', '--run', staged.dir, '--id', action.id, '--reason', 'the reader model is unavailable'], { encoding: 'utf8', env: childEnv(staged.env) });
-  assert.equal(done.status, 0, `reader skip failed: ${done.stdout}${done.stderr}`);
-}
-
 function unread(staged, action) {
-  let current = action;
-  for (let skipped = 0; current !== null && current.action === 'read'; skipped += 1) {
-    assert.ok(skipped < 4, `reads did not end: ${JSON.stringify(current)}`);
-    readerSkip(staged, current);
-    const result = cli(['next', '--run', staged.dir], scriptsDir, staged.env);
-    assert.equal(result.status, 0, `next failed: ${result.err}`);
-    current = parsed(result);
-  }
-  return current;
+  assert.notEqual(action == null ? null : action.action, 'read', `next returned a read: ${JSON.stringify(action)}`);
+  return action;
 }
 
 function next(staged) {

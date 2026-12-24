@@ -98,6 +98,10 @@ function followupsFor(plan, row) {
   return plan.items.filter((item) => item.when === row.item).map((item) => ({ step: item.item, text: withoutMetadata(item.text).split("\n", 1)[0].trim() }));
 }
 
+// The turn whose work a human gate holds for approval writes, for that
+// person, what they should decide first.
+const gateTarget = (plan, key) => (plan.gates ?? []).some((gate) => gate.target === key);
+
 function deriveCall({ run, plan, turn: turnKey, description, inputs: given, attempt = 1, approvals = [], state, deadline, write }) {
   const { absolute, found, start, sources } = state ?? startedPlan(run, plan);
   const turn = found.plan.turns.find((candidate) => candidate.key === turnKey);
@@ -121,6 +125,7 @@ function deriveCall({ run, plan, turn: turnKey, description, inputs: given, atte
     ...(followups.length === 0 ? {} : { followups }),
     project: projectOf(found, turn),
     deliverable: deliverablePath(absolute, turn, attempt),
+    ...(gateTarget(found.plan, turnKey) ? { approver: true } : {}),
     sources,
     taskSource: "user",
     approval: start.data.approval,
@@ -151,6 +156,7 @@ function deriveInsertedCall({ run, plan, insert, description, lastReply = null, 
     ...(followups.length === 0 ? {} : { followups }),
     project: projectOf(found, origin),
     deliverable: deliverablePath(absolute, insert, attempt),
+    ...(!diagnosis && gateTarget(found.plan, origin.key) ? { approver: true } : {}),
     ...(insert.kind === "decision-turn" ? { remaining: insert.remaining } : {}),
     ...(insert.kind === "decision-turn" && insert.from_reply !== undefined ? { fromReply: insert.from_reply, workState: insert.work_state } : {}),
     ...(lastReply === null ? {} : { lastReply }),

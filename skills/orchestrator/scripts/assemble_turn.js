@@ -189,6 +189,8 @@ function prompt(input, handoff) {
     pieces.push(lines.join("\n"));
   }
   pieces.push(`Write your deliverable to: ${deliverable}`);
+  if (input.approver !== undefined && typeof input.approver !== "boolean") fail("approver: expected a boolean");
+  if (input.approver === true) pieces.push(fragments.approverSection);
   if (base === "execute") pieces.push("Note: editing target source is the task; writing this deliverable is your mode's own change-report.");
   else if (base === "debug") pieces.push("Note: writing this deliverable is your mode's diagnosis. Report the evidence even if you find no defect. Only for a reachable violation, propose a minimal diff and a verification command; never apply the diff. NO write/edit applies to target/source code, not to this file.");
   else pieces.push("Note: writing this deliverable is your mode's own output document; NO write/edit applies to editing target/source code under a fix/implement/edit demand, not to this file.");

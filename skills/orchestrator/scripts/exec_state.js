@@ -19,6 +19,7 @@ const ADJUDICATION = /^adjudication: work-state=(complete|stopped); option=(list
 const VERIFICATION_HEADING = "## Verification";
 const DECISION_HEADING = "## Decision request";
 const FAILURE_HEADING = "## Failure report";
+const APPROVER_HEADING = "## For the approver";
 const NON_EXECUTE_STATUSES = ["ok", "blocked", "needs-human", "needs-decision"];
 const PARENT_STATUSES = ["ok", "blocked", "needs-human"];
 const SCAN_VERDICTS = ["CLEAN", "DENIED", "NO-TRANSCRIPT"];
@@ -129,7 +130,8 @@ function hostEndOf(attempt) {
   const text = host.join("\n");
   const outcome = controls.length === 1 ? controls[0][1] : null;
   const finished = outcome !== null && HOST_OUTCOMES.includes(outcome) && (rest.length === 0 || outcome === "completed");
-  return { lines: host, child: rest.length > 0, outcome, confirmed: finished && !HOST_DESCENDANTS.test(text) && !HOST_TIMED.test(text) };
+  const timed = outcome === "stopped" && HOST_TIMED.test(text) && !HOST_DESCENDANTS.test(text);
+  return { lines: host, child: rest.length > 0, outcome, confirmed: finished && !HOST_DESCENDANTS.test(text) && !HOST_TIMED.test(text), timed };
 }
 
 const hardStopOf = (attempt) => attempt.observations.some((row) => row.what === "time-bound" || (row.what === "deny-scan" && row.verdict === "DENIED"));
@@ -464,7 +466,7 @@ function refusalGate(lv, cause) {
 }
 
 function restartGate(lv, cause) {
-  if (lv.harness !== "cc") return cause("stop-unconfirmable", "needs-human", lv);
+  if (lv.harness !== "cc") return cause(lv.hostEnd != null && lv.hostEnd.timed ? "deadline" : "stop-unconfirmable", "needs-human", lv);
   if (lv.stop === null) return { state: "need-stop", view: lv };
   if (lv.stop.verdict !== "CONFIRMED") return cause("stop-unconfirmed", "needs-human", lv);
   if (stopCause(lv) === "deadline") return cause("deadline", "needs-human", lv);
@@ -589,28 +591,6 @@ function outputsOf(st, summary, origin) {
   if (summary.skipped.has(origin)) return st.turns.get(origin).inputs.flatMap((input) => outputsOf(st, summary, input));
   const final = summary.frontiers.get(origin);
   return [slashed(deliverablePath(st.run, final.view.turn, final.view.n)), ...decisionFilesOf(st, summary.views, origin)];
-}
-
-const readIdOf = (text) => String(text).replace(/[^A-Za-z0-9._#-]/g, "-");
-
-// What a reader child would read for a person's question about an attempt: the
-// deliverable of an N1-N4 stop (N5 asks about the same attempt) whose own
-// Decision request cannot be read. null when there is nothing to read.
-function askReadOf(st, view, kind) {
-  if (kind === "decision" || reportProblem(st.run, view.turn, "needs-decision", view.n) === null) return null;
-  if (deliverableProblem(st.run, view.turn, view.n) !== null) return null;
-  return { id: `ask-${readIdOf(view.id)}`, file: slashed(deliverablePath(st.run, view.turn, view.n)), kind: "ask", status: view.effective };
-}
-
-// What a reader child would read for a gate: the first output of its target,
-// or of the work it carries over from the runs this plan continues. A range
-// gate has no work of its own.
-function gateReadOf(st, summary, gate) {
-  if (gate.until !== undefined) return null;
-  const carried = carriedGate(st, gate);
-  const files = gate.target !== null ? outputsOf(st, summary, gate.target) : carried === null ? [] : carried.outputs;
-  if (files.length === 0) return null;
-  return { id: `gate-${readIdOf(gate.target ?? gateId(gate))}`, file: files[0], kind: "gate", status: "ok" };
 }
 
 function insertionFor(st, summary, origin, need) {
@@ -915,6 +895,15 @@ function reportProblem(run, turn, status, n) {
   return missing.length === 0 ? null : `the ${failed ? "Failure report" : "Decision request"} lacks: ${missing.join(", ")}`;
 }
 
+// What the child of a gate's target wrote for the person who approves its
+// work, verbatim. null when the section is absent, empty or says none.
+function approverSectionOf(run, view) {
+  const text = readDeliverable(run, view.turn, view.n);
+  const section = text === null ? null : sectionOf(text, APPROVER_HEADING);
+  if (section === null || section === "" || /^none\.?$/i.test(section)) return null;
+  return section;
+}
+
 function decisionRequestOf(run, view) {
   const text = readDeliverable(run, view.turn, view.n);
   const section = text === null ? null : sectionOf(text, DECISION_HEADING);
@@ -1070,8 +1059,8 @@ function materialOf(st, view) {
 module.exports = {
   RESERVE_MS, SCAN_VERDICTS, OBSERVATIONS, VERIFICATION_HEADING,
   UNTIL_GATE, untilOf, scopeOf, outOfScopeOf, gateStates, effectivePlan, stoppedRemaining, humanDecisionsOf,
-  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, answersOf, remainingOf, renderRemaining,
+  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, approverSectionOf, answersOf, remainingOf, renderRemaining,
   decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
   describe, checkRecordReply, lastReplyOf, lastReplyPath, IN_MEMORY, replyTextOf, hostEndOf, askKindOf, askKindOfView, workStateOf, deciderStopOf, hardStopOf,
-  recordSource, readRecordReply, taskFileOf, taskReadOf, askReadOf, gateReadOf,
+  recordSource, readRecordReply, taskFileOf, taskReadOf,
 };

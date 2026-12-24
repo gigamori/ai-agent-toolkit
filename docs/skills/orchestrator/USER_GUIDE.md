@@ -463,7 +463,7 @@ A step saying a person must approve work before later steps go on (a design befo
 - **approve**: the held turns start, each told that a person approved that work;
 - **reject**: the run re-plans, with the work you ask for in the next plan.
 
-The code builds the question and the session pastes it unchanged, never a bare path: the target step's first line, the gist of its accepted reply, the deliverable's `## Decision request` verbatim when it has one, one line with how many claims a reader found in the deliverable with checked quotes and the path of its answer file, which you open to read them ("Reading a deliverable"), the first line of the step the gate holds, and the two answers. A gate nobody answers does not stop the work being written back into a taskflow task: the item stays in its Next Steps.
+The code builds the question and the session pastes it unchanged, never a bare path: the target step's first line, the gist of its accepted reply, the deliverable's `## Decision request` verbatim when it has one, what the target's child wrote under `## For the approver` (each point you should decide first, with its options and the option the work assumed) verbatim when it wrote any, the first line of the step the gate holds, and the two answers. A gate nobody answers does not stop the work being written back into a taskflow task: the item stays in its Next Steps.
 
 **Where a gate comes from.** Every gate carries a `basis`: a passage of the target or held step's own text, quoted on the `Human gate:` line of the plan table. `init` refuses a gate whose basis is not in that text. You see before approving whether the gate came from your document.
 
@@ -507,12 +507,11 @@ Choose one, or state your own; a reply that does not clearly choose gets the que
 
 ### Reading a deliverable
 
-The session reads no deliverable. When a question to you needs what one says, or you ask about one, a read-only reader child (`orchestrator-reader`) reads it and the code checks what it returns.
+The session reads no deliverable. When you ask about one, a read-only reader child (`orchestrator-reader`) reads it and the code checks what it returns. A question the run asks you carries, instead, what the deliverable's own child wrote for you: its `## Decision request`, or at a gate its `## For the approver` section. The code checks nothing in those.
 
-- **When the code calls it:** before it builds a gate question (not for an `--until` range), and for a decision question whose deliverable has no readable `## Decision request`. It is not called before each acceptance judgement, only once per question, and not for a deliverable that is missing or empty.
 - **When you ask:** ask about a deliverable during a run or after it. The session hands your words to the reader and pastes the checked answer with its quotes.
-- **What the answer is:** one sentence per claim, each with one or more exact quotes from the named file and their line numbers. The code finds each quote in the file, line ends read as LF, and gives the lines where it found it; a quote not in the file is dropped, and so is a claim left with no quote, with the number dropped written at the top of the answer. A question waiting for your answer carries only these counts and the path of the answer file; when you ask yourself, the session pastes the whole answer. What the reader did not find is a separate line, `Not written: <item>`, of which the code checks only the form: it does not show that the deliverable lacks the item, and the question says the reader found nothing and that this was not checked.
-- **When it fails:** an answer with nothing left after the check gets one more launch with the reason; after a second refusal the question says the deliverable could not be read and gives its path. The same happens, with no approval asked and nothing added to the plan, when the reader's model does not resolve `exact` or the reader cannot run. A reader that held more than read tools is `blocked`: its answer is not used.
+- **What the answer is:** one sentence per claim, each with one or more exact quotes from the named file and their line numbers. The code finds each quote in the file, line ends read as LF, and gives the lines where it found it; a quote not in the file is dropped, and so is a claim left with no quote, with the number dropped written at the top of the answer. The session pastes the whole answer. What the reader did not find is a separate line, `Not written: <item>`, of which the code checks only the form: it does not show that the deliverable lacks the item, and the answer says the reader found nothing and that this was not checked.
+- **When it fails:** an answer with nothing left after the check gets one more launch with the reason; after a second refusal the session says the deliverable could not be read and gives its path. The same happens, with no approval asked and nothing added to the plan, when the reader's model does not resolve `exact` or the reader cannot run. A reader that held more than read tools is `blocked`: its answer is not used.
 - **Its model:** always `pro` (`LIMITS.md`).
 - **What it does not do:** it extracts only. It accepts no work and approves no gate.
 
@@ -589,7 +588,7 @@ A turn is aborted when its reply has no valid final status line, or when its wat
 
 Only on the judge's `ALLOW` does the turn run once more, writing `…-attempt2.md`. These stop the run `needs-human` instead: an unconfirmed stop, a denial on a stopped turn, a refusal by the judge, or a second abort.
 
-**On Pi** a stop cannot be observed. When the host's last line shows the child ended (`completed` without a status line, `error`, or a `stopped` it confirmed), the turn waits for your answer like any other report you can answer. When it does not, the child may still be running and the run stops `needs-human` (`stop-unconfirmable`); running the turn again is your call, as a follow-up run.
+**On Pi** a stop cannot be observed. When the host's last line shows the child ended (`completed` without a status line, `error`, or a `stopped` it confirmed), the turn waits for your answer like any other report you can answer. When it does not, the child may still be running and the run stops `needs-human` (`stop-unconfirmable`); running the turn again is your call, as a follow-up run. A turn the host stopped at its time limit stops as `deadline` instead, and is still not taken as ended.
 
 ### Time bounds
 
@@ -644,7 +643,7 @@ For each cause, the session names the step, the reason in plain words, and the a
 | `decision-cap`, `no-adjudication` | Decision turns did not settle it. → Decide yourself. |
 | `deadline` | Out of time. → Split the step. |
 | `launch-refused`, `relaunch-cap` | The host refused a launch (quoted), or rejected it twice. → Fix the permission, route or host. |
-| `stop-unconfirmable` | On Pi, a turn ended without a status line and the host's last line does not show it ended. → Check what it left; rerun if safe. |
+| `stop-unconfirmable` | On Pi, a turn ended without a status line and the host's last line does not show it ended (a stop at its time limit is `deadline`). → Check what it left; rerun if safe. |
 | `stop-unconfirmed`, `stop-not-denial`, `restart-cap`, `restart-refused` | On Claude Code, an aborted turn's stop was unconfirmed, showed a refusal that may be the stop itself, aborted again, or the judge refused. → Check what it changed. |
 | `reservation-expired`, `abandoned` | A call was not confirmed sent within 120 seconds, or the session gave up an attempt (unknown whether sent, never returning, or its watchdog refused). → Check whether the child ran; see "Setup" for the watchdog. A continuation of such a run is presented with a warning and needs your approval. |
 | `conflicting-results`, `late-reply` | A recorded reply contradicts another reply or a recorded stop. → Inspect the attempt first. A reply that differs from the child's own record is not a stop: the record decides, and the difference shows in `report`. |

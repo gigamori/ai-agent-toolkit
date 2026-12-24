@@ -63,13 +63,13 @@ wrong reading would skip an approval that cannot be taken back.
 
 ## A reader's key points can mislead
 
-**When it occurs.** You open the answer file a gate or decision question names, or you ask the session about a deliverable.
+**When it occurs.** You ask the session about a deliverable.
 
 **What you see.** Sentences, each with quotes from the file and their line numbers. The code checks that every quote it kept is in the file and gives the lines where it is, not that it supports the sentence; a claim it dropped is shown only as a count. An item on a `Not written:` line is shown as not found and not checked.
 
-**Workaround.** Before a decision you cannot undo, open the lines the quotes name. A missing item is a reason to look, not proof that the file lacks it. When the question says the deliverable was not read, it gives the path: read it.
+**Workaround.** Before a decision you cannot undo, open the lines the quotes name. A missing item is a reason to look, not proof that the file lacks it. When the session says the deliverable was not read, it gives the path: read it.
 
-**The fix not made.** A second reader judging each sentence against its quotes: it doubles the reading cost of every gate and question for a failure that appears only when a quote is misread.
+**The fix not made.** A second reader judging each sentence against its quotes: it doubles the reading cost of every question for a failure that appears only when a quote is misread.
 
 ## Left open after the implementation review
 

@@ -305,116 +305,95 @@ const HOST_END = {
   stopped: lf('[subagent] evidence=host-ref-x', '[subagent] outcome=stopped cause=delegation elapsed=95s'),
 };
 
-const SKIP_REASON = 'the reader model did not resolve to an exact match';
-
-function readerCli(staged, args) {
-  const done = spawnSync(process.execPath, [path.join(scriptsDir, 'reader.js'), ...args], { encoding: 'utf8', env: childEnv(staged.env) });
-  return { status: done.status, out: done.stdout, err: done.stderr };
-}
-
-function skip(staged, id, reason = SKIP_REASON) {
-  const done = readerCli(staged, ['skip', '--run', staged.dir, '--id', id, '--reason', reason]);
-  assert.equal(done.status, 0, `reader.js skip failed: ${done.err}${done.out}`);
-  return done;
-}
+const fragments = JSON.parse(fs.readFileSync(path.join(scriptsDir, 'prompt_fragments.json'), 'utf8'));
+const READER_NOTE = /The reader was skipped: |A read-only reader child extracted from the deliverable/;
+const APPROVER = lf('# Report', 'done', '', '## Verification', 'ran the suite: 12 passed', '', '## For the approver', '1. Which store? A (assumed): keep the file store. B: move to SQLite.', '', '## Notes', 'NOTES-AFTER');
 
 function begin(staged, { until = null } = {}) {
   state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval: 'user-plan', evidence: 'user message: run r0', hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released: [] } });
 }
 
-function gated() {
+function gated(body) {
   const staged = stage(GATED);
   runTurn(staged);
-  runTurn(staged);
+  const action = dispatchOne(staged);
+  for (const attempt of sendAndReply(staged, action, body === undefined ? {} : { body })) accept(staged, attempt);
   return staged;
 }
 
-const READER_NOTE = /The reader was skipped: |A read-only reader child extracted from the deliverable/;
+const readFiles = (staged) => fs.readdirSync(staged.dir).filter((name) => name.startsWith('read-'));
 
-test('accepting the target of a gate returns a read request, not the question, and next and report agree', () => {
+test('accepting the target of a gate returns the gate question at once, and next and report agree', () => {
   const staged = stage(GATED);
   runTurn(staged);
   const [attempt] = sendAndReply(staged, dispatchOne(staged));
   const done = recordRaw(staged, { kind: 'judgement', attempt, accept: true, reason: 'meets the item' });
   assert.equal(done.status, 0, done.err);
-  assert.match(done.out, /OK record kind=judgement attempt=02#1 next=read/);
-  assert.match(done.out, /OK next action=read/);
-  const action = next(staged);
-  assert.equal(action.action, 'read', JSON.stringify(action));
-  assert.deepEqual([action.id, action.kind, action.status, action.file], ['gate-02', 'gate', null, pathAt(staged, '02', 'execute')]);
-  assert.equal(typeof action.effort, 'string', 'the request names the effort');
-  assert.notEqual(action.deadline, undefined, 'the request carries the deadline');
-  const claims = claimsOf(staged).length;
-  assert.deepEqual(next(staged), action);
-  assert.equal(claimsOf(staged).length, claims, 'a read reserves nothing');
-  assert.match(reportOf(staged), /next=read/);
-});
-
-test('an answered read puts one line of counts and the answer path in the gate question and the report, and none of the answer', () => {
-  const staged = gated();
-  const action = next(staged);
-  assert.equal(action.action, 'read', JSON.stringify(action));
-  const launched = readerCli(staged, ['launch', '--run', staged.dir, '--id', action.id, '--file', action.file, '--kind', 'gate', '--harness', 'pi', '--resolved-model', 'pi-claude-agent-sdk/sonnet', '--expected-resolution', 'host-ref-pro']);
-  assert.equal(launched.status, 0, launched.err);
-  const call = JSON.parse(launched.out);
-  const firstLine = fs.readFileSync(action.file, 'utf8').replace(/\r\n/g, '\n').split('\n')[0];
-  const session = path.join(staged.dir, '..', 'reader-child.jsonl');
-  fs.writeFileSync(session, [
-    { type: 'session', id: 's0', parentId: null },
-    { type: 'message', id: 'e1', parentId: 's0', message: { role: 'system', content: 'tools', toolsAdded: ['read', 'grep', 'find'].map((name) => ({ name, description: 'd', parameters: {} })) } },
-    { type: 'message', id: 'e2', parentId: 'e1', message: { role: 'user', content: `Task: ${call.task}` } },
-    { type: 'message', id: 'e3', parentId: 'e2', message: { role: 'assistant', content: [{ type: 'text', text: `Claim: ZEBRA-CLAIM opens the work.\nQuote 1-1: ${JSON.stringify(firstLine)}\nNot written: a rollback plan` }], stopReason: 'stop' } },
-  ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
-  const replied = readerCli(staged, ['reply', '--run', staged.dir, '--id', action.id, '--pi-session', session]);
-  assert.equal(replied.status, 0, replied.err);
-  assert.doesNotMatch(replied.out, /ZEBRA-CLAIM|rollback plan/);
-  const answerFile = slashed(path.join(staged.dir, `read-${action.id}-answer.md`));
-  assert.match(fs.readFileSync(answerFile, 'utf8'), /ZEBRA-CLAIM/);
-  staged.returned = null;
-  const question = next(staged);
-  assert.equal(question.action, 'gate-question', JSON.stringify(question));
-  const report = reportOf(staged);
-  for (const shown of [question.ask, report]) {
-    assert.equal(shown.includes(`1 claim with checked quotes and 1 item it did not find, and the check dropped 0 claims; its answer is in \`${answerFile}\``), true, shown);
-    assert.doesNotMatch(shown, /ZEBRA-CLAIM|rollback plan|Quote, lines/);
-  }
-});
-
-test('a skipped read puts the skip reason in the gate question and the report, and grants nothing', () => {
-  const staged = gated();
-  assert.equal(next(staged).action, 'read');
-  const before = fs.readFileSync(staged.ledger);
-  skip(staged, 'gate-02');
-  assert.equal(Buffer.compare(fs.readFileSync(staged.ledger), before), 0, 'the reader wrote the ledger');
-  staged.returned = null;
+  assert.match(done.out, /OK record kind=judgement attempt=02#1 next=gate-question/);
   const question = next(staged);
   assert.equal(question.action, 'gate-question', JSON.stringify(question));
   assert.equal(question.gate.id, '02');
-  assert.equal(question.ask.includes(SKIP_REASON), true, question.ask);
-  assert.match(question.ask, READER_NOTE);
-  const report = reportOf(staged);
-  assert.match(report, /next=gate-question/);
-  assert.equal(report.includes(SKIP_REASON), true, 'the report leaves out the reader result');
-  assert.match(report, READER_NOTE);
-  assert.equal(next(staged).action, 'gate-question', 'the read is offered again');
-  const answered = record(staged, { kind: 'answer', gate: '02', answer: 'approve', evidence: 'user message: approved' });
-  assert.doesNotMatch(answered.out, /action=read|next=read/);
-  assert.deepEqual(next(staged).calls.map((entry) => entry.attempt), ['03#1']);
+  assert.doesNotMatch(question.ask, READER_NOTE);
+  assert.match(reportOf(staged), /next=gate-question/);
+  assert.deepEqual(readFiles(staged), []);
 });
 
-test('a gate whose deliverable is missing or empty is asked at once, with no read', () => {
+test('only the prompt of a gate\'s target asks for what the person who approves it should decide', () => {
+  const staged = stage(GATED);
+  const survey = runTurn(staged);
+  const target = runTurn(staged);
+  assert.equal(next(staged).action, 'gate-question');
+  record(staged, { kind: 'answer', gate: '02', answer: 'approve', evidence: 'user message: approved' });
+  const held = dispatchOne(staged);
+  assert.equal(textOf(target.calls[0]).includes(fragments.approverSection), true, 'the target is not asked');
+  assert.equal(textOf(survey.calls[0]).includes(fragments.approverSection), false, 'a turn before the gate is asked');
+  assert.equal(textOf(held.calls[0]).includes(fragments.approverSection), false, 'the held turn is asked');
+  const plain = stage();
+  assert.equal(textOf(dispatchOne(plain).calls[0]).includes(fragments.approverSection), false, 'a plan with no gate is asked');
+});
+
+test('a rerun of a gate\'s target is asked too, and a decision turn about it is not', () => {
+  const staged = stage({ ...GATED, decider: 'llm' });
+  child02(staged, { status: 'needs-decision', gist: 'which store?', body: DECISION('stopped') });
+  const turn = dispatchOne(staged);
+  assert.equal(turn.calls[0].kind, 'decision-turn');
+  assert.equal(textOf(turn.calls[0]).includes(fragments.approverSection), false, 'the decision turn is asked');
+  adjudicate(staged, turn, { line: ADJUDICATION('stopped') });
+  const rerun = dispatchOne(staged);
+  assert.equal(rerun.calls[0].kind, 'decision-rerun', JSON.stringify(rerun.calls[0].kind));
+  assert.equal(textOf(rerun.calls[0]).includes(fragments.approverSection), true, 'the rerun is not asked');
+});
+
+test('the gate question carries what the target\'s child wrote for the approver, verbatim and no further than its section', () => {
+  const staged = gated(APPROVER);
+  const question = next(staged);
+  assert.equal(question.action, 'gate-question', JSON.stringify(question));
+  const shown = 'For the approver, as its child wrote it:\n1. Which store? A (assumed): keep the file store. B: move to SQLite.';
+  assert.equal(question.ask.includes(shown), true, question.ask);
+  assert.equal(question.ask.includes('NOTES-AFTER'), false, 'the next section came along');
+  assert.equal(reportOf(staged).includes(shown), true, 'the report leaves the section out');
+});
+
+test('a section that says none, is empty or is absent adds nothing to the gate question', () => {
+  for (const body of [lf('# Report', 'done', '', '## For the approver', 'none'), lf('# Report', 'done', '', '## For the approver', 'None.'), lf('# Report', 'done', '', '## For the approver'), lf('# Report', 'done')]) {
+    const question = next(gated(body));
+    assert.equal(question.action, 'gate-question', JSON.stringify(question));
+    assert.doesNotMatch(question.ask, /For the approver/, JSON.stringify(body));
+  }
+});
+
+test('a gate whose deliverable is missing or empty is asked at once', () => {
   for (const [label, damage] of [['missing', (file) => fs.rmSync(file)], ['empty', (file) => fs.writeFileSync(file, '')]]) {
     const staged = gated();
     damage(pathAt(staged, '02', 'execute'));
     staged.returned = null;
     const question = next(staged);
     assert.equal(question.action, 'gate-question', `${label}: ${JSON.stringify(question)}`);
-    assert.doesNotMatch(question.ask, READER_NOTE, label);
-    assert.doesNotMatch(reportOf(staged), /next=read/, label);
+    assert.doesNotMatch(question.ask, /For the approver/, label);
   }
 });
 
-test('the range gate of --until never asks for a read', () => {
+test('the range gate of --until is asked at once', () => {
   const staged = stage({ started: false });
   begin(staged, { until: 2 });
   runTurn(staged);
@@ -426,31 +405,24 @@ test('the range gate of --until never asks for a read', () => {
 });
 
 for (const [status, gist] of [['needs-human', HUMAN('stopped')], ['blocked', BLOCKED('complete')]]) {
-  test(`a ${status} stop with no readable Decision request returns a read of its deliverable, then the question with the result`, () => {
+  test(`a ${status} stop with no readable Decision request is asked at once with the child's gist and the deliverable`, () => {
     const staged = stage();
     const { attempt, file } = child02(staged, { status, gist });
-    const action = next(staged);
-    assert.equal(action.action, 'read', JSON.stringify(action));
-    assert.deepEqual([action.id, action.kind, action.status, action.file], [`ask-${attempt}`, 'ask', status, file]);
-    const before = fs.readFileSync(staged.ledger);
-    skip(staged, action.id);
-    assert.equal(Buffer.compare(fs.readFileSync(staged.ledger), before), 0, 'the reader wrote the ledger');
-    staged.returned = null;
     const question = next(staged);
     assert.equal(question.action, 'decision-question', JSON.stringify(question));
     assert.equal(question.attempt, attempt);
     assert.equal(question.request.includes(gist), true, 'the request lost the child\'s gist');
     assert.equal(question.ask.includes(gist), true);
-    assert.equal(question.ask.includes(SKIP_REASON), true, question.ask);
-    assert.match(question.ask, READER_NOTE);
+    assert.equal(question.ask.includes(file), true, question.ask);
+    assert.doesNotMatch(question.ask, READER_NOTE);
     assert.equal(question.ask.includes('The run can take one of these answers:'), true, 'the run answers are gone');
     assert.match(reportOf(staged), /next=decision-question/);
-    const answered = decide(staged, attempt, 'approved: run 02 before 03');
-    assert.doesNotMatch(answered.out, /next=read/);
+    decide(staged, attempt, 'approved: run 02 before 03');
+    assert.deepEqual(readFiles(staged), []);
   });
 }
 
-test('a stop whose deliverable carries a readable Decision request is asked with that section verbatim and no read', () => {
+test('a stop whose deliverable carries a readable Decision request is asked with that section verbatim', () => {
   const staged = stage();
   const { attempt } = child02(staged, { status: 'needs-human', gist: HUMAN('complete'), body: DECISION('complete') });
   const question = next(staged);
@@ -460,50 +432,38 @@ test('a stop whose deliverable carries a readable Decision request is asked with
     assert.equal(question.ask.includes(line), true, `the ask leaves out ${line}: ${question.ask}`);
   }
   assert.equal(question.request.includes('**Options**'), false, 'the request is the child\'s own gist');
-  assert.doesNotMatch(question.ask, READER_NOTE);
   assert.match(reportOf(staged), /\*\*Options\*\*: A \(fast\), B \(safe\)/);
 });
 
-test('an incomplete Decision request is read like a missing one, and the question still shows it verbatim', () => {
+test('an incomplete Decision request is asked at once, and the question still shows it verbatim', () => {
   const staged = stage();
-  const { attempt, file } = child02(staged, { status: 'needs-decision', gist: 'which store?', body: REQUEST_NO_WORK_STATE });
-  const action = next(staged);
-  assert.equal(action.action, 'read', JSON.stringify(action));
-  assert.deepEqual([action.id, action.kind, action.file], [`ask-${attempt}`, 'ask', file]);
-  skip(staged, action.id);
-  staged.returned = null;
+  const { attempt } = child02(staged, { status: 'needs-decision', gist: 'which store?', body: REQUEST_NO_WORK_STATE });
   const question = next(staged);
   assert.equal(question.action, 'decision-question', JSON.stringify(question));
   assert.equal(question.attempt, attempt);
   assert.equal(question.ask.includes('**Options**: A (fast), B (safe)'), true, question.ask);
-  assert.equal(question.ask.includes(SKIP_REASON), true, question.ask);
-  assert.match(question.ask, READER_NOTE);
+  assert.doesNotMatch(question.ask, READER_NOTE);
 });
 
-test('a failed survey, read as a stop, is read like any other', () => {
+test('a failed survey, asked as a stop, is asked at once', () => {
   const staged = stage();
   child01(staged, { reply: replyOf('failed', pathAt(staged, '01', 'survey'), 'the survey tool crashed') });
   deliverable(staged, '01', 'survey', lf('# Survey', 'it failed'));
   staged.returned = null;
-  const action = next(staged);
-  assert.equal(action.action, 'read', JSON.stringify(action));
-  assert.deepEqual([action.id, action.kind, action.status, action.file], ['ask-01#1', 'ask', 'needs-human', pathAt(staged, '01', 'survey')]);
+  const question = next(staged);
+  assert.equal(question.action, 'decision-question', JSON.stringify(question));
+  assert.equal(question.attempt, '01#1');
+  assert.equal(question.ask.includes('the survey tool crashed'), true, question.ask);
 });
 
-test('a host end with no report is read when its deliverable exists, and asked at once when it does not', () => {
+test('a host end with no report is asked at once, whether or not its deliverable exists', () => {
   const kept = stage();
   child01(kept, { reply: HOST_END.stopped });
   deliverable(kept, '01', 'survey', lf('# Survey', 'half done'));
   kept.returned = null;
-  const action = next(kept);
-  assert.equal(action.action, 'read', JSON.stringify(action));
-  assert.deepEqual([action.id, action.kind, action.status, action.file], ['ask-01#1', 'ask', 'aborted', pathAt(kept, '01', 'survey')]);
-  skip(kept, action.id);
-  kept.returned = null;
   const question = next(kept);
   assert.equal(question.action, 'decision-question', JSON.stringify(question));
   assert.equal(question.ask.includes('outcome=stopped cause=delegation'), true);
-  assert.equal(question.ask.includes(SKIP_REASON), true);
 
   const bare = stage();
   child01(bare, { reply: HOST_END.stopped });
@@ -512,32 +472,18 @@ test('a host end with no report is read when its deliverable exists, and asked a
   assert.doesNotMatch(asked.ask, READER_NOTE);
 });
 
-test('a decider that returns needs-human leaves a question about the asker, whose deliverable is read first', () => {
+test('a decider that returns needs-human leaves a question about the asker at once', () => {
   const staged = stage({ decider: 'llm' });
   const { attempt } = child02(staged, { status: 'needs-human', gist: HUMAN('stopped') });
   const turn = dispatchOne(staged);
   assert.equal(turn.calls[0].kind, 'decision-turn');
   const file = pathAt(staged, '02a', 'review-dev');
   adjudicate(staged, turn, { status: 'needs-human', reply: lf('Reason: only a person can sign this off', 'Human request: pick the store', `status: needs-human; file: ${file}`) });
-  const action = next(staged);
-  assert.equal(action.action, 'read', JSON.stringify(action));
-  assert.deepEqual([action.id, action.kind, action.file], [`ask-${attempt}`, 'ask', pathAt(staged, '02', 'execute')]);
-  skip(staged, action.id);
-  staged.returned = null;
   const question = next(staged);
   assert.equal(question.action, 'decision-question', JSON.stringify(question));
   assert.equal(question.attempt, attempt);
   assert.equal(question.ask.includes('could not adjudicate this and asks a person'), true, question.ask);
-  assert.equal(question.ask.includes(SKIP_REASON), true);
-});
-
-test('a gate that carries work over is read from the outputs it carries, however many plans it passed through', () => {
-  const { askReadOf, gateReadOf } = require(path.join(scriptsDir, 'exec_state.js'));
-  const st = { run: root, plan: { continues: { gates: [{ id: 'carried:02', outputs: ['/work/a/02-execute.md', '/work/a/02-decision-1.md'] }, { id: '03', outputs: [] }] } } };
-  assert.deepEqual(gateReadOf(st, {}, { target: null, carries: 'carried:02', holds: ['03'] }), { id: 'gate-carried-carried-02', file: '/work/a/02-execute.md', kind: 'gate', status: 'ok' });
-  assert.equal(gateReadOf(st, {}, { target: null, carries: '03', holds: ['04'] }), null, 'a carried gate with no outputs has nothing to read');
-  assert.equal(gateReadOf(st, {}, { until: 2, target: null, holds: ['03'] }), null);
-  assert.equal(typeof askReadOf, 'function');
+  assert.deepEqual(readFiles(staged), []);
 });
 
 NODE
