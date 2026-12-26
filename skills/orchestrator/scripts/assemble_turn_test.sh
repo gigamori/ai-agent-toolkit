@@ -276,6 +276,7 @@ test('a gate\'s target is asked, right after its deliverable path, for what the 
   const at = asked.findIndex((paragraph) => paragraph.startsWith('Write your deliverable to: '));
   assert.equal(asked[at + 1], fragmentText.approverSection);
   assert.ok(fragmentText.approverSection.includes('`## For the approver`'));
+  assert.ok(fragmentText.approverSection.includes('Put no question there'), 'the section lists what the person approves, and a choice still open is a Decision request');
   assert.ok(!args({}).task.includes(fragmentText.approverSection));
   assert.deepEqual(args({approver:false}).task, args({}).task);
   checkRejected(generate({approver:'yes'}), /approver: expected a boolean/);

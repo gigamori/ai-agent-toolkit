@@ -476,27 +476,34 @@ for (const [label, steps, pattern] of boundaryRefused) {
   });
 }
 
-const SPLIT_REASON_NAMES = ['boundary', 'review', 'parallel', 'capacity', 'deliverable', 'user'];
-const NOT_LISTED = /which is not one of boundary, review, parallel, capacity, deliverable, user/;
+const SPLIT_REASON_NAMES = ['boundary', 'review', 'parallel', 'capacity', 'deliverable', 'user', 'approval'];
+const NOT_LISTED = /which is not one of boundary, review, parallel, capacity, deliverable, user, approval/;
 for (const name of ['context', 'foo', 'Capacity', 'capacity, review']) {
-  test(`a steps.md boundary named (split: ${name}) is exit 64 that lists the six reasons`, () => {
+  test(`a steps.md boundary named (split: ${name}) is exit 64 that lists the seven reasons`, () => {
     const staged = stageSteps(original, withReason(` (split: ${name})`, '   split-reason: reads other files'));
     reject(execute(staged.dir, staged.payload), NOT_LISTED);
   });
 }
 test('each of the five reasons that need no quotation is accepted on a steps.md boundary', () => {
-  for (const name of SPLIT_REASON_NAMES.filter((entry) => entry !== 'user')) {
+  for (const name of SPLIT_REASON_NAMES.filter((entry) => entry !== 'user' && entry !== 'approval')) {
     const staged = stageSteps(original, withReason(` (split: ${name})`, '   split-reason: a ground'));
     assert.equal(ok(execute(staged.dir, staged.payload)).items[1].split.reason, name);
   }
 });
-test('a reason outside the six is exit 64 in split-reasons.md as well', () => {
+test('a (split: approval) boundary must quote the user\'s words, and a quoted one is taken here for the plan to find in the user\'s words', () => {
+  const bare = stageSteps(original, withReason(' (split: approval)', '   split-reason: the design must be approved first'));
+  reject(execute(bare.dir, bare.payload), /has \(split: approval\), and its split-reason quotes nothing: quote the user's words in ASCII double quotes/);
+  const quoted = stageSteps(original, withReason(' (split: approval)', '   split-reason: the user asks "approve it first"'));
+  const item = ok(execute(quoted.dir, quoted.payload)).items[1];
+  assert.deepEqual([item.split.reason, item.split.text], ['approval', 'the user asks "approve it first"']);
+});
+test('a reason outside the seven is exit 64 in split-reasons.md as well', () => {
   for (const name of ['context', 'foo']) {
     const staged = stageReasons(lf(`2. (split: ${name})`, '   split-reason: reads other files', '3. (split: deliverable)', '   split-reason: new: report; previous: patch'));
     reject(execute(staged.dir, staged.payload), NOT_LISTED);
   }
 });
-test('a reason outside the six is exit 64 even where the two steps carry different marks', () => {
+test('a reason outside the seven is exit 64 even where the two steps carry different marks', () => {
   const doc = lf('# Plan', '1. one (model: opus)', '2. two (model: haiku)');
   const steps = lf('# Steps', '', '1. one (model: opus)', '2. two (model: haiku) (split: context)', '   split-reason: reads other files');
   reject(driveSteps(doc, steps), NOT_LISTED);

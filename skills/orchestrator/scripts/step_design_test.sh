@@ -109,7 +109,7 @@ test('a Pi launch inherits the conversation, nests nothing, and holds the fixed 
   const mode = (name) => fs.readFileSync(path.join(scripts, '..', 'modes', `${name}.md`), 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
   assert.ok(call.task.startsWith(`${mode('_meta')}\n\nmode: plan\n\n${mode('plan')}\n\n${mode('_common')}\n\n${fragments.stepDesignTask}\n\n`));
   for (const key of ['stepDesignTask', 'stepDesignStep', 'stepDesignSteps', 'stepDesignWhen']) assert.ok(paragraphs.includes(fragments[key]), key);
-  assert.ok(paragraphs.includes(fragments.stepDesignCriteria.replace('<request path>', slash(path.join(dir, 'request.md')))));
+  assert.ok(paragraphs.includes(fragments.stepDesignCriteria.replaceAll('<request path>', slash(path.join(dir, 'request.md')))));
   assert.ok(call.task.endsWith(`\n\n${fragments.stepDesignReply}`));
   assert.ok(call.task.includes(`- the document: ${slash(three)} (the section under the heading on line 1)`));
   const order = ['Task: decide', 'Inputs, read by path:', 'Draw a boundary', 'Write the steps', 'A step whose work you can write now', 'End your reply'].map((text) => call.task.indexOf(text));
@@ -153,10 +153,11 @@ test('the situation and the extra inputs change only their own paragraphs', () =
   const tasked = launched(runDir(), [...piArgs, '--next-steps', task, '--plan']).task;
   assert.ok(tasked.includes(`- the document: ${slash(task)} (the Next Steps section of the task file)`));
 });
-test('the step-design prompt offers the six reasons for a boundary and no other, and context is not among them', () => {
+test('the step-design prompt offers the seven reasons for a boundary and no other, and context is not among them', () => {
   const task = launched(runDir(), [...piArgs, ...doc(three, 1), '--plan']).task;
   const offered = [...task.matchAll(/^- `([a-z]+)`: /gm)].map((match) => match[1]);
-  assert.deepEqual(offered, ['boundary', 'review', 'parallel', 'capacity', 'deliverable', 'user']);
+  assert.deepEqual(offered, ['boundary', 'review', 'parallel', 'capacity', 'deliverable', 'user', 'approval']);
+  assert.equal(/`boundary`:[^\n]*approve/.test(task), false, 'a person\'s approval is no boundary reason but its own');
   assert.equal(task.includes('`context`'), false);
 });
 const remainingFile = write(path.join(docs, 'remaining.md'), '# Remaining work of the earlier run\n\n## Open\n- turn 02 (item 2): incomplete\n');

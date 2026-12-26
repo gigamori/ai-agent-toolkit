@@ -331,7 +331,7 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 | Model | `<selection>: <model> (<match>; thinking <level or state>)`。 |
 | Project | taskflow project、または `none`。 |
 | Runs | `always`、または前のステップを待つステップ（`(when: N)`、`steps.md` だけ）の `only when step <n> leaves work`。N のステップが `followup <step>: none` を報告し、親がそれを受け入れたとき、そのステップは省略される。 |
-| Split | そのステップの前の境界について step-design 子が付けた理由（`boundary`、`review`、`parallel`、`capacity`、`deliverable`、`user` と文。この一覧にない名前は `init` が拒否し、step-design 子がステップを作り直す）。`none needed (marks)` または `(run condition)`、`edited by the user`、それ以外は `—`。 |
+| Split | そのステップの前の境界について step-design 子が付けた理由（`boundary`、`review`、`parallel`、`capacity`、`deliverable`、`user`、`approval` と文。`user` と `approval` はあなたの言葉を引用する。この一覧にない名前は `init` が拒否し、step-design 子がステップを作り直す）。`none needed (marks)` または `(run condition)`、`edited by the user`、それ以外は `—`。 |
 
 ### 表の下の行
 
@@ -352,7 +352,7 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 | `Same todolist: none` または run ディレクトリ | `<ws>/tmp/runs/` にある、同じ todolist（同じ文面、または同じ taskflow のタスクファイル）の開始済みの run。作業はもう済んでいるかもしれない。済んだ作業をタスクに書き戻して settle したタスクの run は載らない。あなた自身が実行コマンドで承認した run は、自動での開始を止めない。 |
 | `Unmatched runs: N` | この run ディレクトリと並ぶ、読めなかった run ディレクトリ（たとえば以前のバージョンのスキルのもの）。 |
 | `Unreleased scope: --until=N (…)` | 継続 plan のみ: 前の run の `--until` の範囲が解かれておらず、範囲の外のステップが並ぶ。plan は提示される。 |
-| `Human gate: turn X must be approved by a person before turn Y; basis: "…"` | X の作業が受け入れられた後、run は待ってあなたに尋ねる。この行はゲートの出所のステップ本文を引用する。あなたのものか確かめる。 |
+| `Human gate: turn X must be approved by a person before turn Y; basis: "…"` | X の作業が受け入れられた後、run は待ってあなたに尋ねる。この行はゲートの出所を引用する（「人の承認ゲート」を参照）。あなたのものか確かめる。 |
 
 ### その下にセッションが書くもの
 
@@ -436,6 +436,15 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 
 `Same todolist:` が、あなたが実行コマンドで承認したのではない開始済みの run を名指していれば（連鎖の run はまとめて数える）、plan は代わりに提示され、headless の run はどのターンよりも前に `needs-human` で止まる。未 settle の run を載せる新しい連鎖の最初の plan は、`--auto` でも 1 回提示される。step-design 子が書いたステップから作られたターンにはそれぞれ、文書が求めていない作業は承認されていないと伝えられる。
 
+**無人の run（`--auto --decider=llm`）でも人に止まる場合:**
+
+- あなたの文書が人に割り当てた選択や承認: decision ターンがあなたに回すので、無人で走らせる文書には書かない
+- 人の承認ゲート。作るのはあなたの言葉だけ（「人の承認ゲート」を参照）。`--release-gates` で先に答えられる
+- decider が裁定しない決定: 取り消せないか外に向かう影響があるもの、run の目的を変えるもの、確信が持てないもの
+- `exact` でない解決、別の model を宣言する agent、落ちた印、解かれていない `--until` の範囲
+- 止まった run の、終わりが確かめられない試行
+- 前の run が計画していなかった、対象を変える作業（`execute` か親のステップ）を、回答が足す継続 plan。読むだけの作業（`survey`、`plan`、`debug`、`review-*`）が足されても待たない
+
 ### 同じ入力をもう一度起動する
 
 このセッションのある入力の plan が提示されて待っていて、その入力を同じ `--workflow`、`--decider`、`--roles`、`--model`、自由文の要求でもう一度起動したとする:
@@ -466,14 +475,14 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 
 ### 人の承認ゲート
 
-後のステップに進む前に人が作業を承認しなければならない、と述べるステップ（作る前の設計、リリースの承認）は**ゲート**になる。対象のターンの作業が受け入れられると、セッションはその作業、deliverable、止めているターンを名指してあなたに尋ねる。言葉で答える:
+後のステップに進む前に人が作業を承認しなければならない、と述べるステップ（作る前の設計、リリースの承認）は**ゲート**になる。作るのはあなたの言葉だけ: step-design 子が書くステップでは、待つステップが `(split: approval)` を持ってあなたの言葉を引用し、コードがその引用をあなたの文書、起動や継続のメッセージ、plan が続ける run であなたが答えた言葉の中に見つける。承認を提案するのが deliverable や Decision request だけなら、ゲートはできない。その選択は decider に回る。対象のターンの作業が受け入れられると、セッションはその作業、deliverable、止めているターンを名指してあなたに尋ねる。言葉で答える:
 
 - **承認**: 止められていたターンが始まり、それぞれ人がその作業を承認したと伝えられる
 - **却下**: run は plan を作り直し、あなたが求める作業が次の plan に入る
 
-質問はコードが組み、セッションは変えずに貼る。パスだけで済ませることはない。中身は、対象ステップの 1 行目、受け入れられた返答の要旨、deliverable に `## Decision request` があればその逐語、対象ステップの子が `## For the approver` の下に書いたもの（先に決めるべき点ごとに、その選択肢と作業が前提にした選択肢）があればその逐語、ゲートが止めているステップの 1 行目、2 つの答え。誰も答えないゲートがあっても、taskflow のタスクへの書き戻しは止まらず、その項目が Next Steps に残る。
+質問はコードが組み、セッションは変えずに貼る。パスだけで済ませることはない。中身は、対象ステップの 1 行目、受け入れられた返答の要旨、deliverable に `## Decision request` があればその逐語、対象ステップの子が `## For the approver` の下に書いたもの（あなたが承認するもの: 止められていたステップが前提にする、作業がした選択。まだ決まっていない選択は、代わりに Decision request としてあなたに来る）があればその逐語、ゲートが止めているステップの 1 行目、2 つの答え。誰も答えないゲートがあっても、taskflow のタスクへの書き戻しは止まらず、その項目が Next Steps に残る。
 
-**ゲートの出所。** どのゲートも `basis` を持つ。対象または保留されるステップ自身の本文の一節で、plan の表の `Human gate:` 行に引用される。`init` は、その本文に無い basis のゲートを拒否する。承認する前に、ゲートがあなたの文書から来たかを見て確かめられる。
+**ゲートの出所。** どのゲートも `basis` を持ち、plan の表の `Human gate:` 行に引用される。あなたの文書のステップをそのまま使うときと、あなたが編集したステップでは、対象または保留されるステップ自身の本文の一節で、`init` がそこに見つける。step-design 子が書いたステップでは、保留されるステップが `(split: approval)` に引用したあなたの言葉。plan が続ける run から持ち越したゲートでは、そのゲートの basis。`init` は、どれにも当たらないゲートを拒否する。承認する前に、ゲートがあなたの言葉から来たかを見て確かめられる。
 
 **作業が済む前に答える。** `--release-gates` は全ゲートを、`--release-gates=02,06` は対象がターン 02 か 06 のゲートだけを、先に答える。トークンは起動メッセージか実行コマンドにそのままの形で現れなければならず、自然文からは読まない。読み違えると取り返せない承認の省略になるため。解放されたターンには、人が作業の前に、待たずに進めてよいと述べたと伝えられる。`--until` の範囲は解放しない。別に、ターンの質問へのあなたの返信が作業の承認も述べているとき、セッションは decision と合わせてその承認を記録することがあるが、返信がそう述べている場合だけで、質問への単なる答えはゲートの承認ではない。
 

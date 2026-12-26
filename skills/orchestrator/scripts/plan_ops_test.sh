@@ -753,7 +753,7 @@ test('an unresolved gate must be carried by a gate that holds every turn carryin
   assert.deepEqual(state.readRecords(ledgerOf(carried))[0].record.plan.continues.ambiguous, []);
 });
 
-const SPLIT_ORIGIN = lf('# Steps', '1. survey the layout (from: 1)', ...SPLIT('2. design the fix', 2), ...SPLIT('3. implement the fix', 2), ...SPLIT('4. review the change', 3));
+const SPLIT_ORIGIN = lf('# Steps', '1. survey the layout (from: 1)', ...SPLIT('2. design the fix', 2), '3. implement the fix (from: 2) (split: approval)', '   split-reason: "implement the fix"', ...SPLIT('4. review the change', 3));
 const splitItems = [{ mode: 'survey', turns: ['01'] }, { mode: 'review-dev', turns: ['02'] }, { mode: 'execute', turns: ['03'] }, { mode: 'review-dev', turns: ['04'] }];
 const splitTurns = [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'review-dev', inputs: ['01'] }, { key: '03', mode: 'execute', inputs: ['02'] }, { key: '04', mode: 'review-dev', inputs: ['03'] }];
 
@@ -944,15 +944,57 @@ test('an answer that does not change the remaining steps does not ground added w
   assert.equal(approveAs(strong, hashOf(strongResult), 'r1', 'auto-invocation').status, 0);
 });
 
-test('added work in a mode the run it continues never planned waits for the user even when an answer asks for it', () => {
-  const prior = started({ flags: ['--auto'] }, 'auto-invocation');
+const modesOf = (modes) => ({
+  items: modes.map((mode, index) => ({ mode, turns: [`0${index + 1}`] })),
+  turns: modes.map((mode, index) => ({ key: `0${index + 1}`, mode, inputs: index === 0 ? [] : [`0${index}`] })),
+});
+
+test('added work that does not change the target starts unapproved though the run it continues never planned its mode', () => {
+  for (const mode of ['review-dev', 'plan', 'debug', 'survey']) {
+    const prior = started({ flags: ['--auto'], ...modesOf(['survey', 'survey', 'survey']) }, 'auto-invocation');
+    askToReplan(prior);
+    const next = stageAdded(prior, { mark: ' (basis: decision:01#1)', mode });
+    const result = init(next);
+    assert.equal(result.status, 0, `${mode}: ${result.err}`);
+    assert.deepEqual(continuesOf(next).ambiguous, [], mode);
+    assert.equal(approveAs(next, hashOf(result), 'r1', 'auto-invocation').status, 0, mode);
+  }
+});
+
+test('added execute work, which the run it continues never planned, waits for the user even when a person\'s answer asks for it', () => {
+  const prior = started({ flags: ['--auto'], ...modesOf(['survey', 'survey', 'survey']) }, 'auto-invocation');
   askToReplan(prior);
-  const next = stageAdded(prior, { mark: ' (basis: decision:01#1)', mode: 'debug' });
+  const next = stageAdded(prior, { mark: ' (basis: decision:01#1)', mode: 'execute' });
   const result = init(next);
   assert.equal(result.status, 0, result.err);
-  assert.equal(continuesOf(next).ambiguous.some((note) => /step 4 adds debug work, and the run it continues planned no debug step/.test(note)), true);
-  refused(approveAs(next, hashOf(result), 'r1', 'auto-invocation'), /cannot be matched/, 'automatic start of work in a new mode');
+  assert.equal(continuesOf(next).ambiguous.some((note) => /step 4 adds execute work, and the run it continues planned no execute step/.test(note)), true);
+  refused(approveAs(next, hashOf(result), 'r1', 'auto-invocation'), /cannot be matched/, 'automatic start of execute work in a new mode');
   assert.equal(approveAs(next, hashOf(result), 'r1', 'user-plan').status, 0);
+});
+
+test('a continuation that adds review, survey and execute work on a person\'s answer starts unapproved when the run it continues planned execute work', () => {
+  const prior = started({ flags: ['--auto'], ...modesOf(['plan', 'execute', 'plan']) }, 'auto-invocation');
+  askToReplan(prior);
+  const added = (number, text) => [`${number}. ${text} (basis: decision:01#1) (split: capacity)`, '   split-reason: reads other files'];
+  const next = stageContinue(prior, {
+    steps: lf('# Steps', '1. survey c instead (from: 1)', ...SPLIT('2. implement the fix', 2), ...SPLIT('3. review the change', 3), ...added(4, 'review the design'), ...added(5, 'survey the callers'), ...added(6, 'implement the callers')),
+    items: [...THREE_ITEMS, { mode: 'review-dev', turns: ['04'] }, { mode: 'survey', turns: ['05'] }, { mode: 'execute', turns: ['06'] }],
+    turns: [...THREE_TURNS, { key: '04', mode: 'review-dev', inputs: ['02'] }, { key: '05', mode: 'survey', inputs: ['02'] }, { key: '06', mode: 'execute', inputs: ['05'] }],
+  });
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(continuesOf(next).ambiguous, []);
+  assert.equal(approveAs(next, hashOf(result), 'r1', 'auto-invocation').status, 0);
+});
+
+test('an added parent step that an answer asks for still waits for the user', () => {
+  const prior = started({ flags: ['--auto'] }, 'auto-invocation');
+  askToReplan(prior);
+  const next = stageAdded(prior, { mark: ' (basis: decision:01#1)', mode: null });
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(continuesOf(next).ambiguous.some((note) => /^step 4 adds .* work, and the run it continues planned no /.test(note)), true);
+  refused(approveAs(next, hashOf(result), 'r1', 'auto-invocation'), /cannot be matched/, 'automatic start of an added parent step');
 });
 
 const CC_HOST = { harness: 'cc', agent: 'orchestrator-turn', deadline: 1800 };
@@ -1176,7 +1218,7 @@ const badConditions = [
   ['a prerequisite no input of the conditional turn comes from', (staged) => { staged.input.turns[2].inputs = ['01']; }, /step 3 waits on step 2, but turn 03 takes no input from it/],
   ['a prerequisite that is a parent step', (staged) => { staged.input.items[1] = { mode: null, turns: ['02'] }; staged.input.turns[1] = { key: '02', mode: null, inputs: ['01'] }; }, /step 3 waits on step 2, which is a parent step/],
   ['a prerequisite that runs no turn', (staged) => { staged.input.items[1] = { mode: 'discuss', turns: [] }; staged.input.turns.splice(1, 1); staged.input.turns[1].inputs = ['01']; }, /step 3 waits on step 2, which runs no turn/],
-  ['a conditional step that is a human gate\'s target', (staged) => { staged.input.gates = [{ target: '03', basis: 'review the change', holds: ['04'] }]; }, /step 3 is conditional, so no human gate can wait on its approval/],
+  ['a conditional step that is a human gate\'s target', (staged) => { fs.writeFileSync(staged.input.source.file, condSteps.replace('4. check (from: 4)', '4. check (from: 4) (split: approval)\n   split-reason: "check"')); staged.input.gates = [{ target: '03', holds: ['04'] }]; }, /step 3 is conditional, so no human gate can wait on its approval/],
   ['a conditional step that runs no turn', (staged) => { staged.input.items[2] = { mode: 'discuss', turns: [] }; staged.input.turns.splice(2, 1); staged.input.turns[2].inputs = ['02']; }, /step 3 waits on step 2, but it runs no turn/],
 ];
 for (const [label, change, pattern] of badConditions) {
@@ -1996,7 +2038,8 @@ test('a (carries:) mark is a continuing plan\'s, lists open steps of the run it 
 });
 
 test('a turn that carries the work a gate of the stopped run held is matched to it with no document item, so the gate carrying it must hold that turn', () => {
-  const prior = stoppedFrom(BULLETED, UNMARKED_STEPS, { gates: [{ target: '01', holds: ['02'], basis: 'implement the fix' }] });
+  const markedSteps = lf('# Steps', '1. survey the layout', '2. implement the fix (split: approval)', '   split-reason: "implement the fix"', '3. review the change (split: capacity)', '   split-reason: reads other files');
+  const prior = stoppedFrom(BULLETED, markedSteps, { gates: [{ target: '01', holds: ['02'] }] });
   const loose = stageContinue(prior, { steps: CARRY_ALL, gates: [{ target: '01', holds: ['03'], carries: '01', basis: 'review the change' }] });
   refused(init(loose), /turn 02 carries the work of turn 02, which gate 01 held, but the gate carrying 01 does not hold it/, 'a carried gate that leaves the carried work out');
   const held = stageContinue(prior, { steps: CARRY_ALL, gates: [{ target: '01', holds: ['02'], carries: '01' }] });
@@ -2089,15 +2132,116 @@ test('a gate needs a basis that is a stretch of the text of its target\'s step o
   assert.match(init(shown).out, /^Human gate: turn 02 must be approved by a person before turn 03; basis: "implement the fix"$/m);
 });
 
-test('a gate that carries another keeps the basis of the gate it carries unless it names its own', () => {
+test('a gate that carries another keeps the basis of the gate it carries, whatever basis the input gives, and needs no (split: approval)', () => {
   const prior = started(HELD);
   askToReplan(prior);
   const next = stageContinue(prior, { gates: [{ target: '02', holds: ['03'], carries: '02' }] });
   const result = init(next);
   assert.equal(result.status, 0, result.err);
   assert.equal(planOfRun(next).gates[0].basis, 'implement the fix');
-  const wrong = stageContinue(prior, { gates: [{ target: '02', basis: 'something else', holds: ['03'], carries: '02' }] });
-  refused(init(wrong), /the basis of the gate on turn 02 is not in the text/, 'an own basis that the steps do not hold');
+  const other = started(HELD);
+  askToReplan(other);
+  const given = stageContinue(other, { gates: [{ target: '02', basis: 'something else', holds: ['03'], carries: '02' }] });
+  const givenResult = init(given);
+  assert.equal(givenResult.status, 0, givenResult.err);
+  assert.equal(planOfRun(given).gates[0].basis, 'implement the fix');
+});
+
+const APPROVAL_DOC = lf('# Plan', '1. design the fix', '2. implement the fix once a person has approved the design', '3. review the change');
+const PLAIN_DOC = lf('# Plan', '1. design the fix', '2. implement the fix', '3. review the change');
+const DESIGN_ITEMS = [{ mode: 'plan', turns: ['01'] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }];
+const DESIGN_TURNS = [{ key: '01', mode: 'plan', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }];
+const REVIEW_SPLIT = ['3. review the change (split: review)', '   split-reason: judges the change step 2 makes'];
+const approvalSteps = (quote) => lf('# Steps', '1. design the fix', '2. implement the fix (split: approval)', `   split-reason: the user asks "${quote}"`, ...REVIEW_SPLIT);
+
+function stageApproval(doc, steps, { gates = [{ target: '01', holds: ['02'] }], request } = {}) {
+  const staged = stageSteps(doc, steps, DESIGN_ITEMS, DESIGN_TURNS);
+  staged.input.gates = gates;
+  if (request !== undefined) fs.writeFileSync(path.join(staged.dir, 'request.md'), request);
+  return staged;
+}
+
+function replanAnswering(staged, answer) {
+  const action = nextOf(staged);
+  assert.equal(action.action, 'dispatch', JSON.stringify(action));
+  answerCall(staged, action.calls[0], 'needs-decision', STOPPED);
+  recorded(staged, { kind: 'decision', attempt: action.calls[0].attempt, answer, option: 'unlisted', changes_plan: true });
+  assert.equal(nextOf(staged).action, 'replan');
+}
+
+const continuingApproval = (prior, quote) => stageContinue(prior, {
+  steps: lf('# Steps', '1. survey c instead (from: 1)', '2. implement the fix (from: 2) (split: approval)', `   split-reason: the user asks "${quote}"`, ...SPLIT('3. review the change', 3)),
+  gates: [{ target: '01', holds: ['02'] }],
+});
+
+test('a gate in steps a step-design child wrote stands on the user\'s words its held step quotes for (split: approval), found in the document or request.md', () => {
+  const fromDocument = stageApproval(APPROVAL_DOC, approvalSteps('once a person has approved the design'), { gates: [{ target: '01', holds: ['02'], basis: 'whatever the parent wrote' }] });
+  const documentResult = init(fromDocument);
+  assert.equal(documentResult.status, 0, documentResult.err);
+  assert.equal(planOfRun(fromDocument).gates[0].basis, 'once a person has approved the design');
+  assert.match(documentResult.out, /^Human gate: turn 01 must be approved by a person before turn 02; basis: "once a person has approved the design"$/m);
+  const fromRequest = stageApproval(PLAIN_DOC, approvalSteps('let me approve the design first'), { request: lf('run it, and let me approve the design first') });
+  const requestResult = init(fromRequest);
+  assert.equal(requestResult.status, 0, requestResult.err);
+  assert.equal(planOfRun(fromRequest).gates[0].basis, 'let me approve the design first');
+});
+
+test('a (split: approval) quote that none of the user\'s words holds goes back to the step-design child, and writes no ledger', () => {
+  const staged = stageApproval(PLAIN_DOC, approvalSteps('a person approves the design'));
+  const result = init(staged);
+  assert.equal(result.status, 64, result.out + result.err);
+  assert.match(result.err, /delegation_plan: steps\.md step 2 quotes "a person approves the design" for \(split: approval\), which none of the user's words holds/);
+  assert.equal(fs.existsSync(ledgerOf(staged)), false);
+});
+
+test('a (split: approval) quote may come from a person\'s answer of the run it continues or of an earlier run of its chain, and not from a deliverable', () => {
+  const prior = started();
+  replanAnswering(prior, 'survey c instead, and let me approve it before the fix');
+  const fromAnswer = continuingApproval(prior, 'let me approve it before the fix');
+  const answerResult = init(fromAnswer);
+  assert.equal(answerResult.status, 0, answerResult.err);
+  assert.equal(planOfRun(fromAnswer).gates[0].basis, 'let me approve it before the fix');
+  const first = started();
+  replanAnswering(first, 'let me approve the survey before the fix');
+  const second = stageContinue(first);
+  assert.equal(approveAs(second, hashOf(init(second)), 'r1', 'user-plan').status, 0);
+  askToReplan(second);
+  const third = continuingApproval(second, 'let me approve the survey before the fix');
+  const chainResult = init(third);
+  assert.equal(chainResult.status, 0, chainResult.err);
+  assert.equal(planOfRun(third).gates[0].basis, 'let me approve the survey before the fix');
+  const proposed = started();
+  askToReplan(proposed);
+  const fromDeliverable = continuingApproval(proposed, 'which survey?');
+  const deliverableResult = init(fromDeliverable);
+  assert.equal(deliverableResult.status, 64, deliverableResult.out + deliverableResult.err);
+  assert.match(deliverableResult.err, /steps\.md step 2 quotes "which survey\?" for \(split: approval\)/);
+});
+
+test('a gate in steps a step-design child wrote, holding no step marked (split: approval), goes back to the step-design child', () => {
+  const staged = stageApproval(PLAIN_DOC, lf('# Steps', '1. design the fix', '2. implement the fix (split: boundary)', '   split-reason: the design must be approved first', ...REVIEW_SPLIT), { gates: [{ target: '01', holds: ['02'], basis: 'implement the fix' }] });
+  const result = init(staged);
+  assert.equal(result.status, 64, result.out + result.err);
+  assert.match(result.err, /steps\.md step 2: a gate holds this step, and no step that gate holds carries \(split: approval\)/);
+});
+
+test('a step marked (split: approval) that no gate holds is refused for the parent to add the gate', () => {
+  const staged = stageApproval(APPROVAL_DOC, approvalSteps('once a person has approved the design'), { gates: [] });
+  refused(init(staged), /step 2 waits for a person's approval \(\(split: approval\): "once a person has approved the design"\), and no gate holds turn 02: add a gate that holds them/, 'an approval wait with no gate');
+});
+
+test('a gate in steps the user edited stands on a basis from the steps\' text, and needs one', () => {
+  const plainSteps = lf('# Steps', '1. design the fix', '2. implement the fix', '3. review the change');
+  const edited = stageApproval(PLAIN_DOC, plainSteps, { gates: [{ target: '01', holds: ['02'], basis: 'implement the fix' }] });
+  edited.input.userEdited = true;
+  const editedResult = init(edited);
+  assert.equal(editedResult.status, 0, editedResult.err);
+  assert.equal(planOfRun(edited).gates[0].basis, 'implement the fix');
+  const bare = stageApproval(PLAIN_DOC, plainSteps);
+  bare.input.userEdited = true;
+  const bareResult = init(bare);
+  assert.equal(bareResult.status, 64, bareResult.out + bareResult.err);
+  assert.match(bareResult.err, /gate 1 needs a basis/);
 });
 
 function inputTodolist(body, request, { omitRequest = false } = {}) {

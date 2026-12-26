@@ -5,10 +5,10 @@ const path = require("path");
 
 const { Refusal, UsageError, foldPath, parseArguments, readJson, requireFlag, samePath } = require("./gate_util");
 const { HARNESS_NAMES, appendRecord, claim, currentSession, effectiveHarness, holds, planHash, readRecords, replay, unfinished } = require("./run_state");
-const { currentSha256, initialTable, marksOfLine, publish, publishProblem, withoutMetadata } = require("./task_sources");
+const { currentSha256, initialTable, marksOfLine, publish, publishProblem, quotesOf, withoutMetadata } = require("./task_sources");
 const { checkBody } = require("./assemble_turn");
 const { deliverablePath } = require("./turn_call");
-const { checkLedgerForm, decide, editsTree, effectivePlan, gateId, loadRun, stoppedRemaining, untilOf } = require("./exec_state");
+const { answersOf, checkLedgerForm, decide, editsTree, effectivePlan, gateId, loadRun, stoppedRemaining, untilOf } = require("./exec_state");
 const { FlagProblem, TokenProblem, hasToken, launchFlags, outsideMessage, planTokensSaid, settingsLine, startScope, untilSaid } = require("./launch_flags");
 const { workTree } = require("./work_tree");
 const { resolveProject } = require("./taskflow_pj");
@@ -64,13 +64,14 @@ function normalizeGate(gate, index) {
   if ((target !== null && typeof target !== "string") || !Array.isArray(gate.holds) || gate.holds.length === 0 || gate.holds.some((key) => typeof key !== "string")) {
     throw new UsageError(`${label} needs a target turn key (null only for a gate it carries) and a non-empty holds array of turn keys`);
   }
-  if (gate.basis !== undefined ? !nonempty(gate.basis) : gate.carries === undefined) {
-    throw new UsageError(`${label} needs a basis: words of the text of its target's step or of a step it holds, which the person reads in the table (a gate that carries another may leave it out)`);
-  }
+  if (gate.basis !== undefined && !nonempty(gate.basis)) throw new UsageError(basisMissing(label));
   return { target, holds: gate.holds, ...(gate.basis === undefined ? {} : { basis: gate.basis }), ...(gate.carries === undefined ? {} : { carries: gate.carries }) };
 }
 
-function checkPlan(table, turns, gates, groups) {
+const basisMissing = (label) => `${label} needs a basis: words of the text of its target's step or of a step it holds, which the person reads in the table (a gate that carries another may leave it out)`;
+
+// textChecked: the gates whose basis must be found in the steps' text.
+function checkPlan(table, turns, gates, groups, textChecked = gates) {
   const refuse = (message) => { throw new Refusal(message); };
   const byKey = new Map();
   for (const turn of turns) {
@@ -144,10 +145,93 @@ function checkPlan(table, turns, gates, groups) {
       if (groupOf.get(key) <= groupOf.get(gate.target)) refuse(`the gate on turn ${gate.target} holds turn ${key}, which runs in the same or an earlier group`);
     }
   }
-  checkGateBasis(table, gates, refuse);
+  checkGateBasis(table, textChecked, refuse);
 }
 
 const squeezed = (text) => String(text).replace(/\s+/g, " ").trim();
+
+// The user's words a plan may quote for (split: approval): the document its
+// steps come from, request.md, and what a person answered in the run it
+// continues and the runs of that run's chain.
+function userWords(table, run, prior) {
+  const read = (file) => {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const texts = [read(isObject(table.source.from) ? table.source.from.file : table.source.file), read(path.join(run, REQUEST_FILE))];
+  if (prior !== null) {
+    const chain = (prior.plan.continues ?? null) === null ? [] : prior.plan.continues.chain;
+    for (const st of [...chain.map((dir) => loadRun(dir)), prior]) {
+      for (const entry of answersOf(st)) {
+        if (entry.by === "human") texts.push(entry.kind === "decision" ? entry.answer : entry.evidence);
+      }
+    }
+  }
+  return texts.filter((text) => typeof text === "string").map(squeezed).join("\n");
+}
+
+// The steps that wait for a person's approval, (split: approval), each with
+// the first of the user's words its split-reason quotes. A quote the user's
+// words do not hold goes back to the step-design child.
+function approvalWaits(table, run, prior) {
+  const waits = new Map();
+  const marked = table.items.filter((row) => isObject(row.split) && row.split.reason === "approval");
+  if (marked.length === 0) return waits;
+  const words = userWords(table, run, prior);
+  for (const row of marked) {
+    const quotes = quotesOf(row.split.text);
+    if (quotes.length === 0) continue;
+    const label = isObject(table.source.from) ? `steps.md step ${row.item}` : `split-reasons.md entry ${row.item}`;
+    const missing = quotes.find((quote) => !words.includes(squeezed(quote)));
+    if (missing !== undefined) {
+      throw new UsageError(`${label} quotes "${missing}" for (split: approval), which none of the user's words holds (the document, request.md, a person's answer of a run this plan continues): quote the words that ask for the approval; when only a deliverable or a decision request proposes it, take the approval wait out of the steps`);
+    }
+    waits.set(row.item, quotes[0]);
+  }
+  return waits;
+}
+
+// The gates the plan records, each with its basis, and those whose basis the
+// steps' text must hold. A gate that carries one of the run this plan
+// continues keeps that gate's basis. In steps a step-design child wrote
+// (written), a gate stands on the user's words a step it holds quotes for
+// (split: approval), and every such step is held by a gate. Otherwise the
+// input's basis stands.
+function settledGates(table, gates, waits, prior, written) {
+  const rowOf = (key) => table.items.find((row) => row.turns.includes(key));
+  const textChecked = [];
+  const settled = gates.map((gate, index) => {
+    const { basis, ...rest } = gate;
+    if (gate.carries !== undefined) {
+      const earlier = prior === null ? undefined : prior.plan.gates.find((entry) => gateId(entry) === gate.carries);
+      if (earlier === undefined) return gate;
+      return earlier.basis === undefined ? rest : { ...rest, basis: earlier.basis };
+    }
+    if (written) {
+      const held = [...new Set(gate.holds.map(rowOf).filter((row) => row !== undefined))].sort((a, b) => a.item - b.item);
+      if (held.length === 0) return gate;
+      const marked = held.find((row) => waits.has(row.item));
+      if (marked === undefined) {
+        throw new UsageError(`steps.md step ${held[0].item}: a gate holds this step, and no step that gate holds carries (split: approval): mark the step that waits for a person's approval with the user's words, or take the approval wait out of the steps`);
+      }
+      return { ...rest, basis: waits.get(marked.item) };
+    }
+    if (basis === undefined) throw new UsageError(basisMissing(`gate ${index + 1}`));
+    textChecked.push(gate);
+    return gate;
+  });
+  if (written) {
+    for (const [item, quote] of waits) {
+      const row = table.items.find((entry) => entry.item === item);
+      if (row.turns.length === 0 || settled.some((gate) => gate.holds.some((key) => row.turns.includes(key)))) continue;
+      throw new Refusal(`step ${item} waits for a person's approval ((split: approval): "${quote}"), and no gate holds turn ${row.turns.join(", ")}: add a gate that holds them, with the turn whose work is approved as its target`);
+    }
+  }
+  return { gates: settled, textChecked };
+}
 
 function checkGateBasis(table, gates, refuse) {
   const rowOf = (key) => table.items.find((row) => row.turns.includes(key));
@@ -483,7 +567,7 @@ function groundsOf(prior, plan, ambiguous, refuse, request) {
     if (!fromItems && !changes && weak.length > 0) {
       ambiguous.push(`step ${item.item} rests on ${weak.join(", ")}, ${weak.length === 1 ? "an answer that does not change" : "answers that do not change"} the remaining steps, so the work it adds is not asked for`);
     }
-    if (bases.length > 0 && item.turns.length > 0 && !modes.has(item.mode)) {
+    if (bases.length > 0 && item.turns.length > 0 && editsTree(item.mode) && !modes.has(item.mode)) {
       ambiguous.push(`step ${item.item} adds ${item.mode} work, and the run it continues planned no ${item.mode} step`);
     }
   }
@@ -762,8 +846,10 @@ function opInit(args) {
   const table = initialTable(sourcesFile);
   const prior = input.continues === undefined ? null : readContinued(input, run);
   if (prior !== null) carriedOf(prior, table);
+  const written = isObject(table.source.from) && input.userEdited !== true;
+  const settled = settledGates(table, gates, approvalWaits(table, run, prior), prior, written);
   const groups = input.groups ?? turns.map((turn) => [turn.key]);
-  checkPlan(table, turns, gates, groups);
+  checkPlan(table, turns, settled.gates, groups, settled.textChecked);
   const delegated = new Set(turns.filter((turn) => turn.mode !== null).map((turn) => turn.key));
   for (const row of table.items) if (row.turns.some((key) => delegated.has(key))) checkBody(withoutMetadata(row.text), `item ${row.item}`);
   for (const turn of turns) if (delegated.has(turn.key)) checkBody(turn.part, `turn ${turn.key} part`);
@@ -782,11 +868,7 @@ function opInit(args) {
   if (prior !== null) checkNotContinued(prior);
   const followed = input.follows === undefined ? null : readFollowed(input, run);
   const { notes, scope, settings } = launchOf(own, prior, followed, table, run);
-  const carriedBasis = (gate) => {
-    const earlier = prior === null ? undefined : prior.plan.gates.find((entry) => gateId(entry) === gate.carries);
-    return gate.carries === undefined || gate.basis !== undefined || earlier === undefined || earlier.basis === undefined ? gate : { ...gate, basis: earlier.basis };
-  };
-  const plan = fixedPlan(table, turns, gates.map(carriedBasis), groups, projects, settings, ws, host, selections, route, agents);
+  const plan = fixedPlan(table, turns, settled.gates, groups, projects, settings, ws, host, selections, route, agents);
   if (prior !== null) {
     plan.continues = checkContinuation(prior, plan, run);
     plan.continues.ambiguous.push(...notes);

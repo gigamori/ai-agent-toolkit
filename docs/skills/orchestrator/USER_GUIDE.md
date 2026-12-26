@@ -331,7 +331,7 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 | Model | `<selection>: <model> (<match>; thinking <level or state>)`. |
 | Project | The taskflow project, or `none`. |
 | Runs | `always`, or `only when step <n> leaves work` for a step that waits on an earlier step (`(when: N)`, only in `steps.md`): the step is skipped when step N reports `followup <step>: none` and the parent accepted that. |
-| Split | The step-design child's reason for the boundary before the step (`boundary`, `review`, `parallel`, `capacity`, `deliverable`, `user`, with text; a name outside this list makes `init` refuse and the step-design child redoes the steps); `none needed (marks)` or `(run condition)`; `edited by the user`; else `—`. |
+| Split | The step-design child's reason for the boundary before the step (`boundary`, `review`, `parallel`, `capacity`, `deliverable`, `user`, `approval`, with text; `user` and `approval` quote your words; a name outside this list makes `init` refuse and the step-design child redoes the steps); `none needed (marks)` or `(run condition)`; `edited by the user`; else `—`. |
 
 ### Lines below the table
 
@@ -352,7 +352,7 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 | `Same todolist: none` or run directories | Started runs of the same todolist (same text, or same taskflow task file) under `<ws>/tmp/runs/`: the work may be done already. A task's run whose finished work was written back and settled into the task is not listed. A run you approved yourself with an execution command does not stop an automatic start. |
 | `Unmatched runs: N` | Run directories beside this one that could not be read (from an earlier skill version, say). |
 | `Unreleased scope: --until=N (…)` | A continuing plan only: the earlier run's `--until` range was not released, and the steps outside it are listed. The plan is presented. |
-| `Human gate: turn X must be approved by a person before turn Y; basis: "…"` | The run waits after X's work is accepted and asks you. The line quotes the step text the gate comes from: check that it is yours. |
+| `Human gate: turn X must be approved by a person before turn Y; basis: "…"` | The run waits after X's work is accepted and asks you. The line quotes what the gate comes from (see "Human gates"): check that it is yours. |
 
 ### What the session writes below
 
@@ -436,6 +436,15 @@ The first plan starts unpresented (the steps the step-design child wrote under `
 
 If `Same todolist:` names a started run that you did not approve yourself with an execution command (the runs of one chain count together), the plan is presented instead and a headless run stops `needs-human` before any turn; the first plan of a new chain that lists an unsettled run is presented once, even under `--auto`. Each turn made from steps the step-design child wrote is told that work your document does not ask for is not approved.
 
+**What still stops an unattended run for a person** (`--auto --decider=llm`):
+
+- a choice or an approval your document gives a person: a decision turn passes it on to you, so leave it out of a document meant to run unattended;
+- a human gate, which only your own words make (see "Human gates"); `--release-gates` answers one in advance;
+- a decision the decider does not take: one with an irreversible or outward-facing effect, one that changes what the run is for, or one it is unsure of;
+- a resolution that is not `exact`, an agent declaring another model, a lost mark, an unreleased `--until` range;
+- an attempt of a stopped run whose end is not confirmed;
+- a continuing plan to which an answer adds work that changes the target (`execute`, or a parent step) where the earlier run planned none; added work that only reads (`survey`, `plan`, `debug`, `review-*`) does not wait.
+
 ### Launching the same input again
 
 Suppose a plan of this session waits presented for an input, and you launch that input again with the same `--workflow`, `--decider`, `--roles`, `--model` and free-text requests:
@@ -466,14 +475,14 @@ Turns share a group only when their inputs are ready, neither needs the other's 
 
 ### Human gates
 
-A step saying a person must approve work before later steps go on (a design before it is built, a release sign-off) becomes a **gate**. Once its target turn's work is accepted, the session asks you, naming the work, its deliverable and the turns held. Answer in words:
+A step saying a person must approve work before later steps go on (a design before it is built, a release sign-off) becomes a **gate**. Only your words make one: in steps the step-design child writes, the step that waits carries `(split: approval)` and quotes them, and the code finds the quote in your document, your launch or continuation message, or an answer you gave in a run the plan continues. A deliverable or a decision request that proposes an approval makes none; its choice goes to the decider. Once its target turn's work is accepted, the session asks you, naming the work, its deliverable and the turns held. Answer in words:
 
 - **approve**: the held turns start, each told that a person approved that work;
 - **reject**: the run re-plans, with the work you ask for in the next plan.
 
-The code builds the question and the session pastes it unchanged, never a bare path: the target step's first line, the gist of its accepted reply, the deliverable's `## Decision request` verbatim when it has one, what the target's child wrote under `## For the approver` (each point you should decide first, with its options and the option the work assumed) verbatim when it wrote any, the first line of the step the gate holds, and the two answers. A gate nobody answers does not stop the work being written back into a taskflow task: the item stays in its Next Steps.
+The code builds the question and the session pastes it unchanged, never a bare path: the target step's first line, the gist of its accepted reply, the deliverable's `## Decision request` verbatim when it has one, what the target's child wrote under `## For the approver` (what you are approving: the choices the work made that the held steps build on; a choice still open comes to you as a decision request instead) verbatim when it wrote any, the first line of the step the gate holds, and the two answers. A gate nobody answers does not stop the work being written back into a taskflow task: the item stays in its Next Steps.
 
-**Where a gate comes from.** Every gate carries a `basis`: a passage of the target or held step's own text, quoted on the `Human gate:` line of the plan table. `init` refuses a gate whose basis is not in that text. You see before approving whether the gate came from your document.
+**Where a gate comes from.** Every gate carries a `basis`, quoted on the `Human gate:` line of the plan table: for steps your document gave as they stand, or that you edited, a passage of the target or held step's own text, which `init` finds there; for steps the step-design child wrote, the words of yours the held step quotes for `(split: approval)`; for a gate carried from the run a plan continues, that gate's basis. `init` refuses a gate that has none of these. You see before approving that the gate came from your words.
 
 **Answering before the work is done.** `--release-gates` answers every gate in advance, `--release-gates=02,06` only the gates whose target is turn 02 or 06. The token must appear word for word in your launch message or in the execution command; it is never read from natural language, because a wrong reading would skip an approval that cannot be taken back. Turns it releases are told that a person said, before the work, to go on without waiting. It never lifts a `--until` range. Separately, when a turn asks you a question and your reply also approves its work, the session may record that approval together with the decision, but only when the reply says so; a plain answer to the question is not an approval of the gate.
 

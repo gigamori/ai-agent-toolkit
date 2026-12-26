@@ -31,7 +31,7 @@ const ORDINAL_RE = /^\d+[.)][ \t]+/;
 const REQUEST_FILE = "request.md";
 const SPLIT_REASONS_FILE = "split-reasons.md";
 const COMMON_MARK = "Common to every step:";
-const SPLIT_REASON_NAMES = ["boundary", "review", "parallel", "capacity", "deliverable", "user"];
+const SPLIT_REASON_NAMES = ["boundary", "review", "parallel", "capacity", "deliverable", "user", "approval"];
 const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
 const FROM_MARK_RE = /[ \t]*\(\s*from\s*:\s*([^)]*?)\s*\)/;
 const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
@@ -247,6 +247,9 @@ function publish(inputFile, table) {
 
 const squeeze = (text) => text.replace(/\s+/g, " ").trim();
 
+// The words a split-reason quotes, in ASCII double quotes or \u300c\u300d.
+const quotesOf = (text) => [...text.matchAll(QUOTE_RE)].map((match) => squeeze(match[1] ?? match[2]));
+
 function explicitOf(line) {
   const found = {};
   for (const match of line.matchAll(EXPLICIT_RE)) found[match[1]] = squeeze(match[2]);
@@ -388,8 +391,11 @@ function judgeSplit({ label, previous, current, split, carriedEfforts, requestFi
   }
   const { reason, text } = split;
   if (!SPLIT_REASON_NAMES.includes(reason)) invalid(`${label} has (split: ${reason}), which is not one of ${SPLIT_REASON_NAMES.join(", ")}`);
+  if (reason === "approval" && quotesOf(text).length === 0) {
+    invalid(`${label} has (split: approval), and its split-reason quotes nothing: quote the user's words in ASCII double quotes ("...") or \u300c\u300d`);
+  }
   if (reason === "user") {
-    const quotes = [...text.matchAll(QUOTE_RE)].map((match) => squeeze(match[1] ?? match[2]));
+    const quotes = quotesOf(text);
     if (quotes.length === 0) {
       invalid(`${label} split-reason for user must quote the user's words in ASCII double quotes ("...") or \u300c\u300d`);
     }
@@ -632,7 +638,7 @@ function opFollowUp(args) {
   process.stdout.write(`OK follow-up deliverable=${found.deliverable ?? "none"} from=${found.from} lists=${found.lists.length}\n${rows.join("")}`);
 }
 
-module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, itemSha256, initialTable, publish, publishProblem, listsOf, followUp };
+module.exports = { interactive, marksOfLine, withoutMetadata, currentSha256, extractDocument, extractTaskflow, itemSha256, initialTable, publish, publishProblem, listsOf, followUp, quotesOf };
 if (require.main === module) {
   const oneLine = (text) => String(text).replace(/[\r\n]+/g, " ");
   const following = process.argv[2] === "follow-up";
