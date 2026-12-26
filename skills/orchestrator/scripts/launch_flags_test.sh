@@ -218,7 +218,7 @@ test('a plan that continues a run takes its plan flags from it, and refuses othe
     };
     return { dir, input };
   };
-  refused(init(continuing(['--auto=4'])), /a plan that continues a run keeps the plan flags of that run/, 'other plan flags', 64);
+  refused(init(continuing(['--auto=4'])), /a plan that continues a run takes its settings from that run and from the leading tokens of the continuation request \(--auto --decider=llm\), and flags would give --auto=4 --decider=llm: leave the plan tokens out of flags/, 'other plan flags', 64);
   refused(init(continuing(['--until=2'])), /a plan that continues a run takes no start token at init/, 'a start token', 64);
   const same = continuing(['--decider=llm', '--auto']);
   assert.equal(init(same).status, 0);
@@ -356,7 +356,7 @@ test('approve records the session, the time, the range and the gates a start rel
   const done = approve(staged, hashOf(result), { env: { PI_SESSION_ID: 'session-a' } });
   assert.equal(done.status, 0, done.err);
   const { data } = startRow(staged);
-  assert.deepEqual({ ...data, at: typeof data.at, evidence: undefined }, { approval: 'user-plan', evidence: undefined, hash: hashOf(result), session: 'session-a', at: 'number', until: null, released: [] });
+  assert.deepEqual({ ...data, at: typeof data.at, evidence: undefined }, { approval: 'user-plan', evidence: undefined, hash: hashOf(result), session: 'session-a', at: 'number', until: null, released: [], flags: [] });
   assert.match(done.out, /until=none released=none session=session-a/);
   const unobserved = stage({ gates });
   const other = approve(unobserved, hashOf(init(unobserved)));
@@ -449,5 +449,133 @@ test('approve takes only the three kinds of approval', () => {
   const staged = stage({});
   refused(approve(staged, hashOf(init(staged)), { kind: 'nonsense' }), /--kind must be user-plan, auto-invocation or continue-request/, 'another kind', 64);
   assert.equal(startRow(staged), undefined);
+});
+
+const { FlagProblem, planTokensSaid } = require(path.join(scriptsDir, 'launch_flags.js'));
+const { loadRun } = require(path.join(scriptsDir, 'exec_state.js'));
+
+test('the plan tokens of a message are its leading ones; one after the path or in the text is outside them, and one in code is a mention', () => {
+  assert.deepEqual(planTokensSaid('pj:proj /orchestrator --decider=llm C:/ws/work/r'), { tokens: ['--decider=llm'], outside: [] });
+  assert.deepEqual(planTokensSaid('--auto=1 続けろ'), { tokens: ['--auto=1'], outside: [] });
+  assert.deepEqual(planTokensSaid('mode:execute --plan --until=2 --replans=2 c:/x'), { tokens: ['--replans=2'], outside: [] });
+  assert.deepEqual(planTokensSaid('/orchestrator C:/runs/r --decider=llm'), { tokens: [], outside: ['--decider=llm'] });
+  assert.deepEqual(planTokensSaid('続けろ。README に --auto の説明も足せ'), { tokens: [], outside: ['--auto'] });
+  assert.deepEqual(planTokensSaid('続けろ。`--auto` の説明'), { tokens: [], outside: [] });
+  assert.deepEqual(planTokensSaid(lf('go', '```', '--decider=llm', '```')), { tokens: [], outside: [] });
+  assert.deepEqual(planTokensSaid('--automatic --auto-x --plan go --auto-invocation'), { tokens: [], outside: [] });
+  assert.throws(() => planTokensSaid('--decider=gpt go'), FlagProblem);
+  assert.throws(() => planTokensSaid('--auto --replans=1 go'), FlagProblem);
+});
+
+test('before a plan starts, the settings its run would use are the plan\'s own', () => {
+  for (const [label, flags, task] of LAUNCHES) {
+    const staged = stage({ flags, task });
+    assert.equal(init(staged).status, 0, label);
+    const { plan } = planRow(staged);
+    const { settings } = loadRun(staged.dir);
+    assert.deepEqual([settings.start, settings.auto, settings.decider], [plan.start, plan.auto, plan.decider], label);
+  }
+});
+
+function continuingStopped(prior, appended) {
+  const dir = path.join(path.dirname(prior.dir), `next${++counter}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const steps = path.join(dir, 'steps.md');
+  fs.writeFileSync(steps, lf('# Steps', '1. survey the layout (from: 1)', '2. implement the fix (from: 2) (split: boundary)', '   split-reason: reads other files', '3. review the change (from: 3) (split: boundary)', '   split-reason: reads other files'));
+  fs.writeFileSync(path.join(dir, 'request.md'), `${fs.readFileSync(path.join(prior.dir, 'request.md'), 'utf8')}${appended}\n`);
+  const input = {
+    plan: 'r1', approvalRef: 'ap2', continues: slashed(prior.dir),
+    source: { kind: 'document', file: slashed(steps), heading_line: 1, from: { file: slashed(prior.file), heading_line: 1 } },
+    items: [{ mode: 'survey', turns: ['01'] }, { mode: 'execute', turns: ['02'] }, { mode: 'review-dev', turns: ['03'] }],
+    turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }, { key: '03', mode: 'review-dev', inputs: ['02'] }],
+  };
+  return { dir, input };
+}
+
+function stoppedWith(words) {
+  const prior = stage({ request: lf('launch') });
+  assert.equal(approve(prior, hashOf(init(prior)), { evidence: words }).status, 0);
+  ranToStop(prior);
+  return prior;
+}
+
+const tableOf = (staged, plan = 'r1') => fs.readFileSync(path.join(staged.dir, `${plan}-table.md`), 'utf8');
+const approveContinue = (staged, result) => cli(['approve', '--run', staged.dir, '--plan', 'r1', '--hash', hashOf(result), '--kind', 'continue-request']);
+
+test('a plan that continues a run takes the settings that run used, not the ones its plan recorded', () => {
+  const prior = stoppedWith('--decider=llm go');
+  const next = continuingStopped(prior, 'go on');
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(planRow(next).plan.decider, 'llm');
+  assert.match(tableOf(next), new RegExp(`^Decider: llm \\(--decider=llm carried from ${escaped(slashed(prior.dir))}\\)$`, 'm'));
+});
+
+test('the leading tokens of a continuation request set the plan that continues a stopped run; one after its text sets nothing and holds the plan for approval; one in backticks is a mention', () => {
+  const leading = continuingStopped(stoppedWith('go'), '--decider=llm \u7d9a\u3051\u308d');
+  const leadingResult = init(leading);
+  assert.equal(leadingResult.status, 0, leadingResult.err);
+  assert.match(tableOf(leading), /^Decider: llm \(--decider=llm from request\.md\)$/m);
+  assert.equal(approveContinue(leading, leadingResult).status, 0);
+  assert.deepEqual(startRow(leading).data.flags, []);
+  const trailing = continuingStopped(stoppedWith('go'), '\u7d9a\u3051\u308d --decider=llm');
+  const trailingResult = init(trailing);
+  assert.equal(trailingResult.status, 0, trailingResult.err);
+  assert.equal(planRow(trailing).plan.decider, 'human');
+  assert.match(tableOf(trailing), /^Warning: the continuation request in request\.md holds --decider=llm outside its leading tokens: it was not applied \(the user sets it by writing it first, or mentions it in backticks\); this plan waits for the user's approval$/m);
+  refused(approveContinue(trailing, trailingResult), /cannot be matched/, 'continue-request over a token outside the leading ones');
+  const mentioned = continuingStopped(stoppedWith('go'), '\u7d9a\u3051\u308d\u3002`--decider=llm` \u306e\u8aac\u660e\u3092\u76f4\u305b');
+  assert.equal(init(mentioned).status, 0);
+  assert.equal(planRow(mentioned).plan.decider, 'human');
+  assert.deepEqual(planRow(mentioned).plan.continues.ambiguous, []);
+});
+
+test('a plan that continues a stopped run takes plan tokens in flags that give the settings the code reads, and refuses ones that would change them', () => {
+  const appended = '--decider=llm 続けろ。--replans=1 の説明';
+  const none = continuingStopped(stoppedWith('go'), appended);
+  assert.equal(init(none).status, 0);
+  assert.equal(planRow(none).plan.decider, 'llm');
+  const same = continuingStopped(stoppedWith('go'), appended);
+  same.input.flags = ['--decider=llm'];
+  const sameResult = init(same);
+  assert.equal(sameResult.status, 0, sameResult.err);
+  assert.equal(planRow(same).plan.decider, 'llm');
+  const other = continuingStopped(stoppedWith('go'), appended);
+  other.input.flags = ['--replans=1'];
+  refused(init(other), /takes its settings from that run and from the leading tokens of the continuation request \(--decider=llm\), and flags would give --replans=1 --decider=llm: leave the plan tokens out of flags/, 'a plan token that changes the settings', 64);
+  assert.equal(fs.existsSync(ledgerOf(other)), false);
+});
+
+test('approve takes no plan token as an argument: it reads the settings from approval.md', () => {
+  const staged = stage({});
+  const hash = hashOf(init(staged));
+  refused(approve(staged, hash, { evidence: '--decider=llm go', extra: ['--decider=llm'] }), /unknown argument: --decider=llm/, 'a plan token as an argument', 64);
+  assert.equal(startRow(staged), undefined);
+  const begun = approve(staged, hash, { evidence: '--decider=llm go' });
+  assert.equal(begun.status, 0, begun.err);
+  assert.deepEqual(startRow(staged).data.flags, ['--decider=llm']);
+  assert.match(begun.out, /^Settings: re-plans 0 \(as planned\); decider llm \(--decider=llm from approval\.md\)$/m);
+});
+
+test('a follow-up takes the re-plan limit the run it follows started with', () => {
+  const prior = stage({ request: lf('launch') });
+  assert.equal(approve(prior, hashOf(init(prior)), { evidence: '--replans=1 go' }).status, 0);
+  const after = followUp(prior, []);
+  const result = init(after);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(planRow(after).plan.auto, 1);
+  assert.match(result.out, new RegExp(`^Re-plans: 1 \\(--replans=1 carried from ${escaped(slashed(prior.dir))}\\)$`, 'm'));
+});
+
+test('a re-planned run whose ledger is of an earlier form is counted as unmatched and does not stop a new plan of its todolist', () => {
+  const old = stage({});
+  assert.equal(approve(old, hashOf(init(old))).status, 0);
+  const rows = rowsOf(old).map((row) => (row.record === 'claim' && row.kind === 'start' ? { ...row, data: { ...row.data, flags: undefined } } : row));
+  rows.push({ record: 'claim', kind: 'replan', keys: ['r0'], id: 'old-replan', data: { at: Date.now(), cause: { interrupt: 'user message: change it' } } });
+  fs.writeFileSync(ledgerOf(old), rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  const fresh = stage({ at: path.join(path.dirname(old.dir), 'fresh') });
+  const result = init(fresh);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, /^Unmatched runs: 1$/m);
 });
 NODE

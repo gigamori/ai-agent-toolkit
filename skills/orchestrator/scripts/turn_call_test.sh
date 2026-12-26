@@ -263,7 +263,7 @@ test('a plan the user approved carries no start basis, and neither does a docume
 
 function continued(evidence) {
   const staged = stage({ steps: STEPS, started: false });
-  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval: 'continue-request', evidence, hash: staged.hash, session: null, at: Date.now(), until: null, released: [] } });
+  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval: 'continue-request', evidence, hash: staged.hash, session: null, at: Date.now(), until: null, released: [], flags: [] } });
   return staged;
 }
 const CONTINUING = 'the user\'s request to continue the earlier run: ';

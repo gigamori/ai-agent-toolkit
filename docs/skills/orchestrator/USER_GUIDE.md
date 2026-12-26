@@ -173,6 +173,14 @@ Before any plan, the session rejects the input, writing nothing, when:
 
 **How the code reads flags.** The session hands `init` the tokens of your launch message (`--auto`, `--replans`, `--decider`, `--until`, `--release-gates`) as written. `init` checks that each appears word for word in `request.md` (exit 64 otherwise) and reads them itself; the session no longer states what they mean. A token the session leaves out cannot be detected. `--plan --auto` is allowed and runs without a presentation.
 
+**Settings given when a run starts.** `--auto`, `--replans` and `--decider` can also be written in an execution command, or in your request to continue a stopped run, among its leading tokens: before its path and its text (`--decider=llm <run dir>`, `--decider=llm go on`). They then set that run's settings over the plan's, and plans that continue the run, and follow-ups, carry them. A start that changed them prints a `Settings:` line from `approve` and in `report`; the session is not asked to pass the first one on, so `report` is where you can always read them. The code reads them from your words, not from the session:
+
+- a plan token after the path or inside the text is not applied. In an execution command it stops the start (`needs-human`): put it first, or write it in backticks if you only mean to mention it. In a continuation request the plan waits for your approval with a warning;
+- a token in backticks or in a code block is a mention and is not read;
+- a re-plan limit counts the re-plans the chain of runs has already used, so a limit given to a continuing plan may leave none.
+
+A token among the leading ones is applied even if you did not mean it as a setting.
+
 There is no `--agent`: use `(agent: NAME)` on a step, or your launch message's words. Flags use `--` because a `mode:` or `role:` token would be taken by the role-mode hook.
 
 **These stop before any plan:**
@@ -335,12 +343,12 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 | `Environment: basic <state>; pro <state>; ultra <state>` | Pi only: each effort's child-model setting as observed when the plan was made (`configured` with its model and thinking, `absent`, `unset`, …). A configured effort's turns should show an `environment` selection, not `skill`. |
 | `Selection <name>: …; <source> request "<words>"; …` | Where each model came from (`runtime`, `environment`, `skill`), in your words. |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | Is that the model you meant? |
-| `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | Steps written from your document lost a `(model:)`, `(thinking:)`, `(agent:)`, `(pj:)`, `(workflow-step:)` or auto-* mark you wrote (in a continuing plan, on the items its steps come from). Approve only if the steps should run without it. |
+| `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | Steps written from your document lost a `(model:)`, `(thinking:)`, `(agent:)`, `(pj:)`, `(workflow-step:)` or auto-* mark you wrote (in a continuing plan, on the items its steps come from, and as `step <m> of <run>: <marks>` on the earlier steps it carries). Approve only if the steps should run without it. |
 | `Start:`, `Re-plans:`, `Decider:` | `presented` or `automatic`; the limit of automatic re-plans (0 = none); `human` or `llm`. Each is followed by its source: `<token> from request.md`, `<token> carried from <run>`, `taskflow task default` (re-plans of a taskflow task only), or `default`. |
 | `Cost forecast: …` | Source items, plan steps, delegations, parent steps, groups, step-design launches used. Loop-inserted turns are not forecast (`conditional 0`). |
 | `Work place:`, `Changed files: observed in <repo>` | Where turns work; editing turns' (`execute`, parent step) changed files will be recorded. |
 | `Warning: the changed files of turn(s) … cannot be observed (<reason>)` | No git work tree or no work place: no snapshot can show those turns' changed files. Where the child's record can be read, the list holds only the files the child wrote with its file tools (scope `tool-calls`); changes made by commands are not in it, and an empty list does not mean nothing changed. |
-| `Continues:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | A continuing plan (see "After a run"): whether it may start unapproved, the steps that rest on an answer, parts not matched to the earlier run, and, for a stopped run, any attempt whose end is not confirmed or any `--until` range still unreleased. |
+| `Continues:`, `Carries:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | A continuing plan (see "After a run"): whether it may start unapproved, the earlier run's open steps each step carries on (with their first lines), the steps that rest on an answer, parts not matched to the earlier run, and, for a stopped run, any attempt whose end is not confirmed, any `--until` range still unreleased, or a plan token of your request that was not applied. |
 | `Same todolist: none` or run directories | Started runs of the same todolist (same text, or same taskflow task file) under `<ws>/tmp/runs/`: the work may be done already. A task's run whose finished work was written back and settled into the task is not listed. A run you approved yourself with an execution command does not stop an automatic start. |
 | `Unmatched runs: N` | Run directories beside this one that could not be read (from an earlier skill version, say). |
 | `Unreleased scope: --until=N (…)` | A continuing plan only: the earlier run's `--until` range was not released, and the steps outside it are listed. The plan is presented. |
@@ -413,7 +421,7 @@ A plan or a run can be taken up in a new session by naming its run directory (or
 
 - **The driving session.** The code records which session drives a run and the time of each hand-over (the id comes from `CLAUDE_CODE_SESSION_ID` on Claude Code, `PI_SESSION_ID` on Pi; where it cannot be read the check is skipped and the report says so). A message in another session that tries to go on without taking the run over is refused, naming the driving session; so is the approval of a plan another session started. Closing the first session in the middle of a turn leaves that attempt unknown, so the run cannot be taken over until the reservation expires.
 - **Another host.** Pi and Claude Code do not keep separate runs. A run can go on in the other harness when every model request of its turns still resolves exactly on the new host and every agent passes that host's checks (the model id may change); the code records the move (`rebind`), prints each turn's old and new model, and asks nothing. If one request does not resolve, the code names the turn and the run goes on only in its first harness, or in a new plan. A call a host refused is not moved to another host. On Claude Code, the denial check and the stop observation of a taken-over run read the transcript of the session that sent the attempt, and while one is still pending the run is not moved to Pi.
-- **Flags.** A start by run directory accepts `--until` and `--release-gates` only; plan-deciding flags (`--auto`, `--replans`, `--decider`) are ignored and named as `ignored-flags`. To change them make a new plan.
+- **Flags.** A start by run directory, and a task's bare one-shot launch, take `--until` and `--release-gates`, and the plan settings `--auto`, `--replans`, `--decider` as settings of that start (see "Flags"); other flags are named as `ignored-flags`. A plan setting named for a run that already started is refused: leave it out and launch again.
 - **For a taskflow task**, see "Taskflow project context".
 
 ### Under `--auto`
@@ -436,7 +444,7 @@ Suppose a plan of this session waits presented for an input, and you launch that
 - **with `--auto`**, that is another launch setting, so a new plan is made. It is the first plan of this launch, so `--auto` approves it, and a check that stops an automatic start shows it and waits. The plan that waited stays unapproved, and once the new plan has started, approving the old one is stopped `needs-human`;
 - **with `--plan`**, a new plan is made.
 
-Other settings make a new plan, `--replans=N` and `--decider` among them. A plan's flags are fixed once it is made.
+Other settings make a new plan, `--replans=N` and `--decider` among them. To change them for a plan already presented, write them in the execution command instead (see "Flags").
 
 ### Changing a presented plan
 
@@ -664,20 +672,20 @@ Running turns are collected and the run ends. `<run dir>/remaining.md` holds `##
 
 **The continuing plan.**
 
-- **Directory**: a new run directory with the same slug and a copy of `request.md`; your launch settings are unchanged.
-- **Steps**: always written by the step-design child from the same document and `remaining.md`. It changes only what the answers ask and leaves out finished work.
+- **Directory**: a new run directory with the same slug and a copy of `request.md`; the settings are the ones the earlier run used.
+- **Steps**: always written by the step-design child from the same document and `remaining.md`. It changes only what the answers ask and leaves out finished work. A step that carries on an open step of the earlier run says so with `(carries: N)`, the mark `remaining.md` gives that open step: it takes that step's document items as its own, a mark of that step it drops is shown as a warning, and the mark alone grounds it, so a run of a document with no numbered line can be continued. `remaining.md` also gives each step's first line.
 - **Gates**: every unresolved gate carries over.
 - **Table**: `Continues:`, `Basis:` and any unmatched-part `Warning:` lines.
 - **Once only**: a run can be continued only once.
 - **Starting**: it starts unapproved only when the run's `Re-plans:` limit (from `--auto`, `--replans=N`, or the default 2 for a taskflow task's Next Steps) has one left, the cause was not a changed resolution, the plan is not stale, no `--until` range is still unreleased, and no warning says it waits. A re-plan you caused (a rejected gate, your interrupt, your answer) uses the limit too. Otherwise it is presented.
 
-**A run that stopped.** When `next` stops a run whose source is a document it writes `<run dir>/remaining.md`, built as for a re-plan. Asking to continue makes a continuing plan from it: the new `request.md` is the old one plus your words, and a step that your words add beyond the document is marked `(basis: request)`. Your request starts the plan without a second approval (the table is pasted, not waited on) only when the table has no ambiguity, every selection is exact, the stopped run holds no attempt whose end is unconfirmed (`reservation-expired`, `abandoned`, a Pi `stop_unconfirmed`) and no `--until` range is unreleased. Otherwise it is presented with a warning and you approve it yourself. It does not use the re-plan limit, and `--auto` alone never starts it. A taskflow task's stopped run is written back into the task's Next Steps, and the next plan starts from them (its step-design child also reads the stopped run's `remaining.md`); when the write-back was refused and Next Steps still stand as planned, the continuing plan is used instead, and the task's Next Steps stay as they are until that run ends.
+**A run that stopped.** When `next` stops a run whose source is a document it writes `<run dir>/remaining.md`, built as for a re-plan. Asking to continue makes a continuing plan from it: the new `request.md` is the old one plus your words, and a step that your words add beyond the document is marked `(basis: request)`, and plan tokens among the leading ones of your words set the new plan's settings. Your request starts the plan without a second approval (the table is pasted, not waited on) only when the table has no ambiguity, every selection is exact, the stopped run holds no attempt whose end is unconfirmed (`reservation-expired`, `abandoned`, a Pi `stop_unconfirmed`) and no `--until` range is unreleased. Otherwise it is presented with a warning and you approve it yourself. It does not use the re-plan limit, and `--auto` alone never starts it. A taskflow task's stopped run is written back into the task's Next Steps, and the next plan starts from them (its step-design child also reads the stopped run's `remaining.md`); when the write-back was refused and Next Steps still stand as planned, the continuing plan is used instead, and the task's Next Steps stay as they are until that run ends.
 
 ### Follow-up runs
 
 A request for more autonomous work after a run ended, stopped or re-planned starts a **follow-up run**: a new run in the same session with its own plan and approval. It never changes the earlier plan.
 
-- **Carried**: `--workflow`, `--decider`, `--roles`, and your model, thinking and agent requests. A request in the follow-up message replaces the carried one. The plan flags (`--auto`, `--replans`, `--decider`) are carried too unless the follow-up message gives its own, so a follow-up of an `--auto` run starts unpresented. `--until` and `--release-gates` are never carried: step numbers and gates belong to one plan.
+- **Carried**: `--workflow`, `--decider`, `--roles`, and your model, thinking and agent requests. A request in the follow-up message replaces the carried one. The plan settings (`--auto`, `--replans`, `--decider`) the earlier run used, those its start set included, are carried too unless the follow-up message gives its own, so a follow-up of an `--auto` run starts unpresented. `--until` and `--release-gates` are never carried: step numbers and gates belong to one plan.
 - **Its todolist**, the first case that applies:
   1. **You supply one**: a document, a task file's name, or text stating the work ("go on" and "implement it" state none).
   2. **An earlier deliverable holds a numbered list**: the one you name, else the last accepted `plan` deliverable, taken as written.
@@ -687,6 +695,10 @@ A request for more autonomous work after a run ended, stopped or re-planned star
 ### A re-plan never continued
 
 If a re-planned run never got its continuing plan, a later launch on the same todolist is refused, naming that run. `KNOWN_ISSUES.md` gives the workaround.
+
+### Runs begun before this version
+
+This version records the settings a start took and the steps a continuing plan carries. A run or plan made before it is not read: naming it is refused, it cannot be continued, and a new launch on its todolist counts it under `Unmatched runs:` and is not stopped by it. Nothing converts it (`KNOWN_ISSUES.md`).
 
 ## Taskflow project context (optional)
 

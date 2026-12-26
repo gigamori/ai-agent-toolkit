@@ -175,7 +175,7 @@ test('a launch on a task\'s Next Steps asks every step for its origin, except in
 test('a continuing launch adds the remaining-work input and its paragraph, and records the situation continue', () => {
   const dir = runDir();
   const call = launched(dir, [...piArgs, ...doc(three, 1), '--continue', remainingFile]).task;
-  assert.ok(call.includes(fragments.stepDesignContinue.replace('<remaining path>', slash(remainingFile))));
+  assert.ok(call.includes([fragments.stepDesignContinue, fragments.stepDesignContinueFrom, fragments.stepDesignContinueBasis].join(' ').replace('<remaining path>', slash(remainingFile))));
   assert.ok(call.includes(`- the remaining work of the run this plan continues: ${slash(remainingFile)}`));
   const record = JSON.parse(fs.readFileSync(path.join(dir, 'step-design-1.json'), 'utf8'));
   assert.equal(record.situation, 'continue');
@@ -183,6 +183,20 @@ test('a continuing launch adds the remaining-work input and its paragraph, and r
   const plain = launched(runDir(), [...piArgs, ...doc(three, 1), '--plan']).task;
   assert.equal(plain.includes('the remaining work of the run this plan continues'), false);
   assert.equal(plain.includes(fixedLead('stepDesignContinue')), false);
+});
+test('a continuing launch asks every step for (from:) only when the document has numbered lines or is a task\'s Next Steps, and asks a carried step for its mark always', () => {
+  const carries = fragments.stepDesignContinue.replace('<remaining path>', slash(remainingFile));
+  const numbered = launched(runDir(), [...piArgs, ...doc(three, 1), '--continue', remainingFile]).task;
+  const bulleted = launched(runDir(), [...piArgs, ...doc(bullets), '--continue', remainingFile]).task;
+  const tasked = launched(runDir(), [...piArgs, '--next-steps', task, '--continue', remainingFile]).task;
+  for (const [label, text] of [['numbered', numbered], ['bulleted', bulleted], ['task', tasked]]) {
+    assert.ok(text.includes(carries), label);
+    assert.ok(text.includes(fragments.stepDesignContinueBasis), label);
+  }
+  assert.ok(numbered.includes(`${carries} ${fragments.stepDesignContinueFrom} ${fragments.stepDesignContinueBasis}`));
+  assert.ok(tasked.includes(fragments.stepDesignContinueFrom));
+  assert.equal(bulleted.includes(fragments.stepDesignContinueFrom), false);
+  assert.ok(bulleted.includes(`${carries} ${fragments.stepDesignContinueBasis}`));
 });
 test('a continuing launch names a readable file and no other situation', () => {
   const dir = runDir();

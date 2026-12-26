@@ -711,11 +711,11 @@ test('a person answers the asking turn after its decision turn returned needs-hu
 test('under --decider=llm a person cannot answer a non-ok report before its decision turn has asked, or after it adjudicated', () => {
   const staged = stage({ decider: 'llm' });
   const { attempt } = child02(staged, { status: 'needs-human', gist: HUMAN('complete') });
-  refused(recordRaw(staged, { kind: 'decision', attempt, answer: 'approved', option: 'listed', changes_plan: false }), /decider=llm/, 'before the decision turn');
+  refused(recordRaw(staged, { kind: 'decision', attempt, answer: 'approved', option: 'listed', changes_plan: false }), /decider is llm/, 'before the decision turn');
   const action = dispatchOne(staged);
-  refused(recordRaw(staged, { kind: 'decision', attempt, answer: 'approved', option: 'listed', changes_plan: false }), /decider=llm/, 'while the decision turn runs');
+  refused(recordRaw(staged, { kind: 'decision', attempt, answer: 'approved', option: 'listed', changes_plan: false }), /decider is llm/, 'while the decision turn runs');
   adjudicate(staged, action);
-  refused(recordRaw(staged, { kind: 'decision', attempt, answer: 'approved', option: 'listed', changes_plan: false }), /decider=llm|already answered/, 'after it adjudicated');
+  refused(recordRaw(staged, { kind: 'decision', attempt, answer: 'approved', option: 'listed', changes_plan: false }), /decider is llm|already answered/, 'after it adjudicated');
 });
 
 test('a decision turn that returns blocked stops the run as reported, and the third decision turn of a turn stops it at the cap', () => {

@@ -450,13 +450,13 @@ test('a plan with a newer plan of the same todolist is superseded and names it; 
 });
 
 const CASES_FLAGS_A = [
-  { label: 'plan flags are ignored and named', tokens: ['--auto'], planned: [], expect: { 'ignored-flags': ['--auto'], 'start-flags': undefined } },
-  { label: 'every plan flag family is ignored', tokens: ['--auto=3', '--replans=1', '--decider=llm'], planned: [], expect: { 'ignored-flags': ['--auto=3', '--replans=1', '--decider=llm'] } },
+  { label: 'a plan flag is taken by the start and named in no field', tokens: ['--auto'], planned: [], expect: { 'settings-flags': undefined, 'ignored-flags': undefined, 'start-flags': undefined } },
+  { label: 'every plan flag family is taken by the start and named in no field', tokens: ['--replans=1', '--decider=llm'], planned: [], expect: { 'settings-flags': undefined, 'ignored-flags': undefined } },
   { label: 'a range is taken at the start', tokens: ['--until=2'], planned: [], expect: { 'start-flags': ['--until=2'], 'ignored-flags': undefined } },
   { label: 'a gate release is taken at the start', tokens: ['--release-gates=01,02'], planned: [], expect: { 'start-flags': ['--release-gates=01,02'], 'ignored-flags': undefined } },
   { label: 'a bare gate release is taken at the start', tokens: ['--release-gates'], planned: [], expect: { 'start-flags': ['--release-gates'] } },
-  { label: 'both families at once split by use', tokens: ['--auto', '--until=2'], planned: [], expect: { 'start-flags': ['--until=2'], 'ignored-flags': ['--auto'] } },
-  { label: 'a plan fixed with --auto is not changed by flags of another kind', tokens: ['--replans=1'], planned: ['--auto'], expect: { 'ignored-flags': ['--replans=1'] } },
+  { label: 'both families at once split by use', tokens: ['--auto', '--until=2'], planned: [], expect: { 'start-flags': ['--until=2'], 'settings-flags': undefined, 'ignored-flags': undefined } },
+  { label: 'a plan made with --auto starts with another plan flag, not as a new plan', tokens: ['--replans=1'], planned: ['--auto'], expect: { 'settings-flags': undefined, 'ignored-flags': undefined } },
   { label: 'a flag the code does not use is named as ignored', tokens: ['--workflow=x'], planned: [], expect: { 'ignored-flags': ['--workflow=x'] } },
 ];
 
@@ -610,14 +610,29 @@ test('a stopped task run that was settled is over, not continued', () => {
   assert.equal(found.fields.state, 'stopped');
 });
 
-test('flags do not change a run that already started: every one is named as ignored', () => {
+test('start-time and other flags do not change a run that already started and are named as ignored, and a plan flag for it is refused before anything is written', () => {
   const w = workspace();
   const run = started(w, docSource(docIn(w)));
   acceptNext(run);
-  const found = untouched(w, () => resumed(w, ['--run', run.dir], SESSION_A, ['--auto', '--until=2', '--workflow=x']));
+  const found = untouched(w, () => resumed(w, ['--run', run.dir], SESSION_A, ['--until=2', '--workflow=x']));
   assert.equal(found.fields.action, 'next');
-  assert.deepEqual(found.fields['ignored-flags'], ['--auto', '--until=2', '--workflow=x']);
+  assert.deepEqual(found.fields['ignored-flags'], ['--until=2', '--workflow=x']);
   assert.equal(found.fields['start-flags'], undefined);
+  for (const token of ['--auto', '--decider=human', '--replans=0']) {
+    const refusedRun = untouched(w, () => resume(w, ['--run', run.dir], SESSION_B, [token, '--until=2']));
+    assert.equal(refusedRun.status, 1, `${token}: ${refusedRun.out}${refusedRun.err}`);
+    assert.match(refusedRun.err, new RegExp(`${token}: the run .* already started, and plan settings apply only where a run starts or a stopped run is continued: nothing was done\\. The user names the run again without them`));
+  }
+});
+
+test('a plan flag given for a stopped run is taken by its continuation and named in no field', () => {
+  const w = workspace();
+  const stopped = started(w, docSource(docIn(w)));
+  halt(stopped);
+  const found = untouched(w, () => resumed(w, ['--run', stopped.dir], SESSION_A, ['--decider=llm']));
+  assert.equal(found.fields.action, 'continue');
+  assert.equal(found.fields['settings-flags'], undefined);
+  assert.equal(found.fields['ignored-flags'], undefined);
 });
 
 test('a running run with no attempt open goes on with next, and its driver session stays', () => {
@@ -701,6 +716,35 @@ test('a run planned for Pi, resumed from Claude Code, is bound to the new host b
   assert.equal(resumed(w, ['--run', run.dir], SESSION_A).fields.action, 'next');
 });
 
+test('a plan flag for an unstarted plan of another host is neither ignored nor used at the rebind, and is used at the start that follows it', () => {
+  const w = workspace();
+  const fresh = planned(w, docSource(docIn(w, 'a.md')));
+  const moved = untouched(w, () => resumed(w, ['--run', fresh.dir], CC_SESSION, ['--decider=llm']));
+  assert.equal(moved.fields.action, 'rebind');
+  assert.equal(moved.fields['ignored-flags'], undefined);
+  assert.equal(moved.fields['settings-flags'], undefined);
+  const begun = untouched(w, () => resumed(w, ['--run', fresh.dir], SESSION_A, ['--decider=llm']));
+  assert.equal(begun.fields.action, 'start');
+  assert.equal(begun.fields['settings-flags'], undefined);
+  assert.equal(begun.fields['ignored-flags'], undefined);
+});
+
+test('a task\'s unstarted continuing plan that cannot be matched to the run it continues is presented, not started, by a bare project launch', () => {
+  const w = workspace();
+  const task = taskIn(w, '1_in_progress', 't.md');
+  const first = started(w, taskSource(task), { name: 'first' });
+  const reserved = nextOf(first);
+  assert.equal(reserved.action, 'dispatch', JSON.stringify(reserved));
+  recorded(first, { kind: 'abandon', attempt: reserved.calls[0].attempt });
+  assert.equal(nextOf(first).action, 'stop');
+  const second = continuing(w, task, first, 'second');
+  const found = untouched(w, () => resumed(w, ['--project', 'proj', '--sid', SID]));
+  assert.equal(found.fields.action, 'present');
+  assert.equal(found.fields.run, slashed(second.dir));
+  assert.match(found.lines.join('\n'), /guard: the plan cannot be matched to .*may still be running/);
+  assert.equal(resumed(w, ['--run', second.dir]).fields.action, 'start');
+});
+
 test('an unstarted plan of another host is bound to this host before it starts, and a stopped run needs no rebind', () => {
   const w = workspace();
   const fresh = planned(w, docSource(docIn(w, 'a.md')));
@@ -779,28 +823,29 @@ for (const [label, shape, pattern] of CASES_GUARDS) {
   });
 }
 
-test('a plan made with other plan flags than this launch has is replaced by a new plan; a start-only flag does not replace it', () => {
+test('a task\'s unstarted plan starts whatever plan flags this launch has, and names them in no field', () => {
   const w = workspace();
   const { run } = taskRunWith(w, '1_in_progress', 't.md', { flags: ['--auto'] }, THREE_STEPS, 'proj', true);
   const same = untouched(w, () => resumed(w, ['--project', 'proj', '--sid', SID], undefined, ['--auto']));
   assert.equal(same.fields.action, 'start');
+  assert.equal(same.fields['settings-flags'], undefined);
   assert.equal(same.fields['ignored-flags'], undefined);
   const withRange = resumed(w, ['--project', 'proj', '--sid', SID], undefined, ['--auto', '--until=2']);
   assert.equal(withRange.fields.action, 'start');
   assert.deepEqual(withRange.fields['start-flags'], ['--until=2']);
   const none = untouched(w, () => resumed(w, ['--project', 'proj', '--sid', SID]));
-  assert.equal(none.fields.action, 'new');
-  assert.equal(none.fields.reason, 'flags-differ');
-  assert.equal(none.fields.supersedes, slashed(run.dir));
+  assert.equal(none.fields.action, 'start');
+  assert.equal(none.fields.run, slashed(run.dir));
+  assert.equal(none.fields['settings-flags'], undefined);
   const other = resumed(w, ['--project', 'proj', '--sid', SID], undefined, ['--replans=1']);
-  assert.equal(other.fields.action, 'new');
-  assert.deepEqual(other.fields.flags, ['--replans=1']);
+  assert.equal(other.fields.action, 'start');
+  assert.equal(other.fields['settings-flags'], undefined);
+  assert.equal(other.fields['ignored-flags'], undefined);
 });
 
 test('a plan replaced by a new one is superseded once the new plan exists, and the new one starts', () => {
   const w = workspace();
   const { task, run } = taskRunWith(w, '1_in_progress', 't.md', { flags: ['--auto'], name: 'old' }, THREE_STEPS, 'proj', true);
-  assert.equal(resumed(w, ['--project', 'proj', '--sid', SID]).fields.action, 'new');
   const fresh = planned(w, taskSource(task), { name: 'fresh' });
   const found = resumed(w, ['--project', 'proj', '--sid', SID]);
   assert.equal(found.fields.action, 'start');

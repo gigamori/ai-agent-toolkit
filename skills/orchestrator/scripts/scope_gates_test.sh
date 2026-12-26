@@ -117,8 +117,8 @@ function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC
   return staged;
 }
 
-function begin(staged, { approval = 'user-plan', evidence = 'user message: run r0', until = null, released = [] } = {}) {
-  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval, evidence, hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released } });
+function begin(staged, { approval = 'user-plan', evidence = 'user message: run r0', until = null, released = [], flags = [] } = {}) {
+  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval, evidence, hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released, flags } });
 }
 
 function inSession(staged, work) {
@@ -448,7 +448,7 @@ test('a run that stops writes what it finished and left open to remaining.md and
   assert.equal(stop.action, 'stop');
   assert.equal(fs.readFileSync(staged.ledger, 'utf8'), before);
   const text = fs.readFileSync(stop.remaining_file, 'utf8');
-  assert.match(text, /## Open\n- turn 01 \(item 1, survey\): incomplete; evidence: .*01-survey\.md\n- turn 02 \(item 2, execute\): not-started\n- turn 03 \(item 3, review-dev\): not-started/);
+  assert.match(text, /## Open\n- turn 01 \(item 1, survey\): incomplete; evidence: .*01-survey\.md; mark: \(carries: 1\); first line: survey the layout\n- turn 02 \(item 2, execute\): not-started; mark: \(carries: 2\); first line: implement the fix\n- turn 03 \(item 3, review-dev\): not-started; mark: \(carries: 3\); first line: review the change/);
   assert.equal(text.includes('## Scope'), false);
 });
 

@@ -48,7 +48,7 @@ function planOf({ harness = 'pi', turns = TURNS, selections, environment = ENV_A
   return {
     ws: null, host: bound.host, selections: bound.selections, route: bound.route, agents: bound.agents, auto: 0, decider: 'human', continues: null, start: 'presented', flags: [],
     groups: turns.map((entry) => [entry.key]), projects: [], source: { kind: 'document', file: 'todolist.md', sha256: 'a'.repeat(64), heading_line: 1 }, common: null,
-    items: turns.map((entry, index) => ({ item: index + 1, text: `step ${index + 1}`, mode: entry.mode, turns: [entry.key], split: null, origins: null, bases: null, when: null })),
+    items: turns.map((entry, index) => ({ item: index + 1, text: `step ${index + 1}`, mode: entry.mode, turns: [entry.key], split: null, origins: null, bases: null, carries: null, when: null })),
     turns, gates: [],
   };
 }
@@ -66,7 +66,7 @@ const finishRows = (key, harness = 'pi') => [
 function makeRun({ plan = planOf(), session = 'P1', rows = [], started = true, dir = path.join(root, `run${++counter}`) } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const planRow = { record: 'plan', id: 'r0', hash: state.planHash(plan), plan, shown: { same: [] } };
-  const start = started ? [claimRow('start', ['r0'], { approval: 'user-plan', evidence: 'run it', hash: planRow.hash, at: 1000, session, until: null, released: [] }, 'start-r0')] : [];
+  const start = started ? [claimRow('start', ['r0'], { approval: 'user-plan', evidence: 'run it', hash: planRow.hash, at: 1000, session, until: null, released: [], flags: [] }, 'start-r0')] : [];
   fs.writeFileSync(path.join(dir, 'ledger.jsonl'), jsonl([planRow, ...start, ...rows]));
   return dir;
 }

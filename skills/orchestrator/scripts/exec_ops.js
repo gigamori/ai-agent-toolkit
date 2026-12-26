@@ -8,6 +8,7 @@ const { Refusal, UsageError, parseArguments, requireFlag } = require("./gate_uti
 const { appendRecord, canonical, checkDriver, claim, currentSession, holdsToken, unfinished } = require("./run_state");
 const { JUDGE_VERDICTS, OBSERVATIONS, PARENT_STATUSES, SCAN_VERDICTS, STOP_VERDICTS, TIME_BOUND_CAUSES, UNTIL_GATE, readRecordReply, recordSource, taskFileOf, taskReadOf, outOfScopeOf, askKindOfView, awaitingJudgement, changedFilesOf, checkRecordReply, describe, deciderStopOf, editsTree, humanDecisionsOf, lastReplyOf, replyTextOf, treeFile, untilOf, awaitingScan, carriedGate, decide, gateId, decisionFile, decisionRequestOf, deliverableProblem, loadRun, materialOf, reportProblem, outputsOf, parseReply, remainingOf, renderRemaining, stemOf, stopCause, stoppedRemaining, viewOf } = require("./exec_state");
 const { gateQuestionOf, questionOf, waitingOf } = require("./question");
+const { settingsLine } = require("./launch_flags");
 const { deliverablePath, deriveCall, deriveInsertedCall, taskPath } = require("./turn_call");
 const { changedSince, snapshotTree } = require("./work_tree");
 const { costLines, costOf } = require("./run_cost");
@@ -93,19 +94,19 @@ const REMAINING_FILE = "remaining.md";
 
 function stopAction(st, decided) {
   const file = path.join(st.run, REMAINING_FILE);
-  const text = renderRemaining(st.run, stoppedRemaining(st, decided), null);
+  const text = renderRemaining(st.run, stoppedRemaining(st, decided), null, st.plan);
   if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== text) fs.writeFileSync(file, text);
   return { action: "stop", causes: decided.causes, remaining_file: slashed(file) };
 }
 
 function replanAction(st, row) {
   const file = path.join(st.run, REMAINING_FILE);
-  if (!fs.existsSync(file)) fs.writeFileSync(file, renderRemaining(st.run, row.data.remaining, row.data.auto));
+  if (!fs.existsSync(file)) fs.writeFileSync(file, renderRemaining(st.run, row.data.remaining, row.data.auto, st.plan));
   return { action: "replan", continues: st.run.split(path.sep).join("/"), cause: row.data.cause, auto: row.data.auto, remaining: row.data.remaining, remaining_file: file.split(path.sep).join("/") };
 }
 
 function recordReplan(st, decided) {
-  const limit = st.plan.auto;
+  const limit = st.settings.auto;
   const used = (st.plan.continues ?? null) === null ? 0 : st.plan.continues.used;
   const auto = { limit, used, granted: used < limit && decided.cause.stale_plan === undefined && untilOf(st) === null };
   const result = claim(st.ledgerFile, { kind: "replan", keys: [st.planId], data: { at: Date.now(), cause: decided.cause, auto, remaining: remainingOf(st, decided, decided.cause) } });
@@ -648,10 +649,10 @@ function applyFact(st, input) {
     return reply("observation", input.attempt, "", st);
   }
   if (input.kind === "decision") {
-    const via = st.plan.decider === "llm" ? deciderStopOf(decide(st).views, view) : null;
-    if (st.plan.decider === "llm" && via === null) {
+    const via = st.settings.decider === "llm" ? deciderStopOf(decide(st).views, view) : null;
+    if (st.settings.decider === "llm" && via === null) {
       const asked = view.turn.kind === "decision-turn" ? ` The person's answer belongs to the attempt that was asked, ${view.turn.parent}, not to the decision turn.` : "";
-      throw new Refusal(`the run was launched with --decider=llm: a decision turn answers the Decision request of attempt ${input.attempt}, not the parent, unless that turn returned needs-human.${asked}`);
+      throw new Refusal(`this run's decider is llm: a decision turn answers the Decision request of attempt ${input.attempt}, not the parent, unless that turn returned needs-human.${asked}`);
     }
     if (view.decision !== null) {
       const given = view.decision;
@@ -772,6 +773,9 @@ function opReport(args) {
   if (differing.length > 0) lines.push("", `The child's own record differs from the parent's copy of the reply (the record was read for the status): ${differing.join(", ")}`);
   const { driver, driverAt } = st.replayed;
   lines.push("", driver === null ? "Driven by a session that was not identified" : `Driven by session ${driver}${driverAt === null ? "" : ` since ${timeOf(driverAt)}`}`);
+  if (st.startData !== null && Array.isArray(st.startData.flags) && st.startData.flags.length > 0) {
+    lines.push("", settingsLine(st.settings, "approval.md", (st.plan.continues ?? null) === null ? null : st.plan.continues.used));
+  }
   lines.push(...scopeLines(st, decided), ...rebindLines(st), ...unfinishedLines(st));
   const waiting = waitingOf(st, decided);
   if (waiting.length > 0) lines.push("", "Waiting for a person's answer:", ...waiting.flatMap((block) => ["", block]));

@@ -35,6 +35,7 @@ const SPLIT_REASON_NAMES = ["boundary", "review", "parallel", "capacity", "deliv
 const SPLIT_MARK_RE = /[ \t]*\(\s*split\s*:\s*([^)]*?)\s*\)/;
 const FROM_MARK_RE = /[ \t]*\(\s*from\s*:\s*([^)]*?)\s*\)/;
 const BASIS_MARK_RE = /[ \t]*\(\s*basis\s*:\s*([^)]*?)\s*\)/;
+const CARRIES_MARK_RE = /[ \t]*\(\s*carries\s*:\s*([^)]*?)\s*\)/g;
 const WHEN_MARK_RE = /[ \t]*\(\s*when\s*:\s*([^)]*?)\s*\)/g;
 const SPLIT_REASON_RE = /^[ \t]*split-reason:[ \t]*(.*?)[ \t]*$/;
 const EXPLICIT_RE = /\(\s*(model|thinking|agent|effort|workflow-step)\s*:\s*([^)]*?)\s*\)/g;
@@ -156,7 +157,7 @@ function extractDocument(file, headingLine) {
   }
   const preamble = firstItem === -1 ? [] : lines.slice(headingLine === 0 ? first : first + 1, firstItem)
     .map(({ text: line }, offset) => ({ text: line, heading: marks[(headingLine === 0 ? first : first + 1) + offset].level > 0 }));
-  return { items, preamble, lateCommon, bulleted, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
+  return { items, preamble, lateCommon, bulleted, numbered: found.length > 0, sha256: crypto.createHash("sha256").update(text.slice(from, to), "utf8").digest("hex") };
 }
 
 function extractTaskflow(file) {
@@ -410,6 +411,16 @@ function readOrigins(list, itemCount, label) {
   return values;
 }
 
+// Every (carries:) mark of a first line, taken together: the step numbers in
+// any order, each once, ascending.
+function readCarries(lists, label) {
+  const numbers = lists.flatMap((list) => list.split(",").map((part) => part.trim()));
+  if (numbers.some((part) => !/^[1-9][0-9]*$/.test(part))) {
+    invalid(`${label} (carries: ...) must list step numbers of the run it continues, each from 1`);
+  }
+  return [...new Set(numbers.map(Number))].sort((a, b) => a - b);
+}
+
 function readBases(list) {
   return list.split(",").map((part) => part.trim());
 }
@@ -461,6 +472,7 @@ function initialTable(inputFile) {
   const splits = new Array(count).fill(null);
   const origins = new Array(count).fill(null);
   const bases = new Array(count).fill(null);
+  const carries = new Array(count).fill(null);
   const common = document ? readCommon(found.preamble, steps ? STEPS_FILE : "the source document", steps) : null;
   const whens = new Array(count).fill(null);
   const judge = (index, split, label, carriedEfforts) => judgeSplit({
@@ -504,8 +516,13 @@ function initialTable(inputFile) {
       }
       const based = BASIS_MARK_RE.exec(first);
       if (based !== null) bases[index] = readBases(based[1]);
+      const carried = [...first.matchAll(CARRIES_MARK_RE)].map((match) => match[1]);
+      if (carried.length > 0) {
+        if (input.continuing !== true) invalid(`${label} carries a (carries: ...) mark, which only a plan that continues a run takes`);
+        carries[index] = readCarries(carried, label);
+      }
       const rowsOfText = texts[index].split("\n");
-      rowsOfText[0] = rowsOfText[0].replace(FROM_MARK_RE, "").replace(BASIS_MARK_RE, "").replace(WHEN_MARK_RE, "");
+      rowsOfText[0] = rowsOfText[0].replace(FROM_MARK_RE, "").replace(BASIS_MARK_RE, "").replace(CARRIES_MARK_RE, "").replace(WHEN_MARK_RE, "");
       texts[index] = rowsOfText.join("\n");
       const autos = marksOfLine(first).filter((mark) => mark.startsWith("mode auto-"));
       if (autos.length === 0) return;
@@ -543,6 +560,7 @@ function initialTable(inputFile) {
       ...(splits[index] === null ? {} : { split: splits[index] }),
       ...(origins[index] === null ? {} : { origins: origins[index] }),
       ...(bases[index] === null ? {} : { bases: bases[index] }),
+      ...(carries[index] === null ? {} : { carries: carries[index] }),
       ...(whens[index] === null ? {} : { when: whens[index] }),
     })),
     ...(common === null ? {} : { common }),

@@ -1,5 +1,7 @@
 "use strict";
 
+const { maskCode } = require("./text_mask");
+
 class FlagProblem extends Error {}
 class TokenProblem extends Error {}
 
@@ -10,6 +12,10 @@ const WHOLE = /^[0-9]+$/;
 const STEP = /^[1-9][0-9]*$/;
 const TURN_KEY = /^[0-9]{2,}$/;
 const NAME_LIST = `plan flags ${PLAN_NAMES.join(", ")}; start flags ${START_NAMES.join(", ")}`;
+const FLAG_WORD = /^--/;
+const TAG_WORD = /^[A-Za-z][A-Za-z0-9_-]+:\S*$/;
+const SKILL_WORD = /^[/$][A-Za-z0-9_][A-Za-z0-9_:.-]*$/;
+const PLAN_SAID = /(?<![A-Za-z0-9_-])--(?:auto|replans|decider)(?![A-Za-z0-9_-])(?:=[^\s`]*)?/g;
 
 function count(value, token) {
   const number = Number(value);
@@ -143,8 +149,37 @@ function hasToken(text, token) {
   return false;
 }
 
+// The plan tokens of a message that starts a run. `tokens`: the ones among
+// its leading tokens, the words before its path or text (flags, `name:value`
+// tags, skill invocations). `outside`: a bare plan token anywhere after them.
+// Closed code spans and fences are mentions and are not read.
+function planTokensSaid(text) {
+  const masked = maskCode(String(text).replace(/\r\n?|[\u2028\u2029]/g, "\n"));
+  const head = [];
+  let end = 0;
+  for (const match of masked.matchAll(/\S+/g)) {
+    const word = match[0];
+    if (!FLAG_WORD.test(word) && !TAG_WORD.test(word) && !SKILL_WORD.test(word)) break;
+    head.push(word);
+    end = match.index + word.length;
+  }
+  const tokens = head.filter((word) => PLAN_NAMES.includes(word.split("=")[0]));
+  families(tokens, ["auto", "decider"]);
+  const outside = [...masked.slice(end).matchAll(PLAN_SAID)].map((match) => match[0]);
+  return { tokens, outside };
+}
+
+const outsideMessage = (file, token) => `${file} holds ${token} outside its leading tokens`;
+
+// The run's settings as `approve` and `report` show them: each family's own
+// token with the file it came from, or `as planned`.
+function settingsLine(found, file, used = null) {
+  const said = (family) => (found.origin[family] === "request" ? `${found.tokens[family]} from ${file}` : "as planned");
+  return `Settings: re-plans ${found.auto}${used === null ? "" : `, ${used} used`} (${said("auto")}); decider ${found.decider} (${said("decider")})`;
+}
+
 function untilSaid(text) {
   return [...text.matchAll(/(?<![A-Za-z0-9_-])--until[= ]([0-9]+)(?![A-Za-z0-9_-])/g)].map((match) => Number(match[1]));
 }
 
-module.exports = { FlagProblem, TokenProblem, partition, startScope, launchFlags, hasToken, untilSaid };
+module.exports = { FlagProblem, TokenProblem, partition, startScope, launchFlags, hasToken, untilSaid, planTokensSaid, outsideMessage, settingsLine };

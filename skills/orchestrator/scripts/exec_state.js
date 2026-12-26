@@ -10,6 +10,7 @@ const { ccCommands, ccPrompt, ccReply, ccUsage, piCommands, piPrompt, piReply, p
 const { FILE_LIMIT } = require("./work_tree");
 const { canonical, holds, planHash, readRecords, replay, unfinished } = require("./run_state");
 const { withoutMetadata } = require("./task_sources");
+const { launchFlags } = require("./launch_flags");
 const { deliverablePath } = require("./turn_call");
 
 const RESERVE_MS = 120 * 1000;
@@ -190,14 +191,30 @@ function checkLedgerForm(ledgerFile, planRow, replayed, entries) {
   if (!START_STATES.includes(plan.start)) throw unread("the plan records no start state (presented or automatic)");
   if (!Number.isInteger(plan.auto) || plan.auto < 0) throw unread("the plan's automatic re-plan limit is not a number");
   if (!Array.isArray(plan.flags)) throw unread("the plan records no flags");
+  if (!Array.isArray(plan.items) || plan.items.some((item) => item === null || typeof item !== "object" || !Object.hasOwn(item, "carries"))) throw unread("the plan's steps record no carries");
+  if ((plan.continues ?? null) !== null && !Array.isArray(plan.continues.carried)) throw unread("the continuation records no carried steps");
   const begun = replayed.holders.get(`start\u0000${planRow.id}`);
   if (begun !== undefined) {
     const data = begun.data ?? {};
     if (!Object.hasOwn(data, "session") || !Object.hasOwn(data, "until") || !Array.isArray(data.released)) throw unread("the start records no session, range and released gates");
+    if (!Array.isArray(data.flags)) throw unread("the start records no settings flags");
   }
   for (const { record: row } of entries) {
     if (row.record !== "claim" || row.kind !== "attempt" || !replayed.valid.has(row.id)) continue;
     if (row.data === undefined || !Object.hasOwn(row.data, "session")) throw unread(`the reservation of ${row.keys.join(", ")} records no session`);
+  }
+}
+
+// The settings the run uses: the tokens its start took over the plan's, or
+// the plan's own before it starts.
+function settingsOf(ledgerFile, plan, startData) {
+  const from = plan.source.from;
+  const isTask = plan.source.kind === "taskflow-next-steps" || (from !== null && typeof from === "object" && from.taskflow === true);
+  const own = startData !== null && startData !== undefined && Array.isArray(startData.flags) ? startData.flags : [];
+  try {
+    return launchFlags(own, plan.flags, isTask);
+  } catch (error) {
+    throw new Refusal(`${ledgerFile}: the settings tokens of the plan or its start do not read (${error.message})`);
   }
 }
 
@@ -265,6 +282,7 @@ function loadRun(run, given) {
     run: absolute, ledgerFile, entries, replayed, plan: planRow.plan, planId: planRow.id, planRow,
     effective: effectivePlan(planRow.plan, replayed.binding ?? null),
     started: holds(replayed, "start", planRow.id), startData: begun === undefined ? null : begun.data, attempts, answers, turns, replanned, interrupted, halted,
+    settings: settingsOf(ledgerFile, planRow.plan, begun === undefined ? null : begun.data),
   };
   adoptAdjudications(st);
   return st;
@@ -522,7 +540,7 @@ function frontierOf(st, views, origin) {
   if (asked !== null) {
     if (lv.decision === null) {
       if (asked === "host-end" && whole.some((view) => view.id !== lv.id && view.hostEnd !== null && view.hostEnd.confirmed)) return cause("restart-cap", "needs-human", lv);
-      if (st.plan.decider !== "llm") return { state: "question", view: lv, ask: asked, via: null };
+      if (st.settings.decider !== "llm") return { state: "question", view: lv, ask: asked, via: null };
       if (series.filter((turn) => turn.kind === "decision-turn").length >= DECISION_CAP) return cause("decision-cap", "needs-human", lv);
       return { state: "need", need: { type: "decision-turn", asker: lv, ask: asked } };
     }
@@ -632,7 +650,7 @@ function insertionFor(st, summary, origin, need) {
         remaining: remainingFile,
         ...(stop ? { from_reply: replyFile, work_state: workStateOf(st.run, asker.attempt, asker.turn, asker.reported, need.ask) } : {}),
       },
-      write: { path: remainingFile, text: renderRemaining(st.run, remaining, null) },
+      write: { path: remainingFile, text: renderRemaining(st.run, remaining, null, null) },
     };
   }
   const askerOwn = deliverableProblem(st.run, asker.turn, asker.n) === null ? [slashed(deliverablePath(st.run, asker.turn, asker.n))] : [];
@@ -809,16 +827,23 @@ function targetOutputs(st, summary, gate) {
   return carried === null ? [] : carried.outputs;
 }
 
-function renderRemaining(run, remaining, auto) {
+// The run's remaining work. With the plan, each step's first line, and on an
+// open step the mark a continuing step copies; without it, neither.
+function renderRemaining(run, remaining, auto, plan) {
+  const firstLine = (item) => {
+    const row = plan === null ? undefined : plan.items.find((entry) => entry.item === item);
+    return row === undefined ? "" : `; first line: ${row.text.split("\n", 1)[0].trim()}`;
+  };
+  const mark = (item) => (plan === null ? "" : `; mark: (carries: ${item})`);
   const lines = [`# Remaining work of ${slashed(run)}`, "", `Cause: ${JSON.stringify(remaining.cause)}`];
   if (auto !== null) lines.push(`Automatic: limit ${auto.limit}, used ${auto.used}, ${auto.granted ? "the next plan may start unapproved" : "the next plan waits for the user's approval"}`);
   lines.push("", "## Done");
-  for (const entry of remaining.done) lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.skipped === true ? "skipped" : entry.outputs.join(", ")}`);
+  for (const entry of remaining.done) lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.skipped === true ? "skipped" : entry.outputs.join(", ")}${firstLine(entry.item)}`);
   lines.push("", "## Open");
   for (const entry of remaining.open) {
     const answer = entry.answer === undefined ? "" : `; answer: ${entry.answer}; work: ${entry.work_state}`;
     const evidence = entry.evidence.length === 0 ? "" : `; evidence: ${entry.evidence.join(", ")}`;
-    lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.state}${answer}${evidence}`);
+    lines.push(`- turn ${entry.turn} (item ${entry.item}, ${entry.mode ?? "parent"}${entry.part === null ? "" : `, part ${entry.part}`}): ${entry.state}${answer}${evidence}${mark(entry.item)}${firstLine(entry.item)}`);
   }
   lines.push("", "## Unresolved human gates");
   for (const gate of remaining.gates) lines.push(`- gate ${gate.id}, holding ${gate.holds.join(", ")}: ${gate.state}${gate.answer === undefined ? "" : `; answer: ${gate.answer}; evidence: ${gate.evidence}`}`);
@@ -1059,7 +1084,7 @@ function materialOf(st, view) {
 module.exports = {
   RESERVE_MS, SCAN_VERDICTS, OBSERVATIONS, VERIFICATION_HEADING,
   UNTIL_GATE, untilOf, scopeOf, outOfScopeOf, gateStates, effectivePlan, stoppedRemaining, humanDecisionsOf,
-  parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, approverSectionOf, answersOf, remainingOf, renderRemaining,
+  checkLedgerForm, parseReply, loadRun, viewOf, decide, awaitingJudgement, awaitingScan, deliverableProblem, reportProblem, decisionRequestOf, approverSectionOf, answersOf, remainingOf, renderRemaining,
   decisionFile, outputsOf, materialOf, usageOf, effectiveOf, seriesOf, nextKey, stemOf, stopCause, TIME_BOUND_CAUSES, STOP_VERDICTS, JUDGE_VERDICTS, gateId, carriedGate, editsTree, treeFile, changedFilesOf, PARENT_STATUSES,
   describe, checkRecordReply, lastReplyOf, lastReplyPath, IN_MEMORY, replyTextOf, hostEndOf, askKindOf, askKindOfView, workStateOf, deciderStopOf, hardStopOf,
   recordSource, readRecordReply, taskFileOf, taskReadOf,

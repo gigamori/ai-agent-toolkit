@@ -310,7 +310,7 @@ const READER_NOTE = /The reader was skipped: |A read-only reader child extracted
 const APPROVER = lf('# Report', 'done', '', '## Verification', 'ran the suite: 12 passed', '', '## For the approver', '1. Which store? A (assumed): keep the file store. B: move to SQLite.', '', '## Notes', 'NOTES-AFTER');
 
 function begin(staged, { until = null } = {}) {
-  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval: 'user-plan', evidence: 'user message: run r0', hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released: [] } });
+  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval: 'user-plan', evidence: 'user message: run r0', hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released: [], flags: [] } });
 }
 
 function gated(body) {

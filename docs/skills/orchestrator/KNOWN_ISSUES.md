@@ -36,12 +36,14 @@ is accepted.
 re-planned and not yet continued when this version was installed.
 
 **What you see.** The run is not read: naming its run directory, or a launch
-on its todolist, finds no run to continue. `Same todolist:` only counts it.
+on its todolist, finds no run to continue. A launch on its todolist counts it
+under `Unmatched runs:` and is not stopped by it, so an unresolved gate or the
+automatic re-plans it used are not carried to the new plan.
 
-**Why.** This version changed the ledger's records (the plan's start, flags
-and time; the start's range and released gates; the reservation's session; and
-the new `drive` and `rebind` records). Nothing converts a ledger, and a ledger
-that does not read is refused, never guessed at.
+**Why.** This version changed the ledger's records (the settings a start took;
+the steps a plan's steps carry, and the carried steps of a continuation).
+Nothing converts a ledger, and a ledger that does not read is refused, never
+guessed at.
 
 **Workaround.** Finish or drop such runs before installing this version, or
 make a new plan from the same document.

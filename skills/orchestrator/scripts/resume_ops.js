@@ -250,19 +250,12 @@ function guardsOf(st) {
   reasons.push(...agentWarnings(effective).filter((warning) => warning.autoStops).map((warning) => warning.text));
   const dropped = droppedMarks(plan);
   if (dropped.length > 0) reasons.push(`no step carries these marks of the document: ${dropped.join("; ")}`);
-  return reasons;
-}
-
-function planFlagsDiffer(plan, tokens) {
-  let effective;
-  try {
-    effective = launchFlags(tokens, [], true).flags;
-  } catch (error) {
-    if (error instanceof FlagProblem) throw new Refusal(error.message);
-    throw error;
+  const continues = plan.continues ?? null;
+  if (continues !== null) {
+    if (continues.ambiguous.length > 0) reasons.push(`the plan cannot be matched to ${continues.run}: ${continues.ambiguous.join("; ")}`);
+    if (continues.until !== null) reasons.push(`the run ${continues.run} has an unreleased scope (--until=${continues.until})`);
   }
-  const sorted = (list) => [...list].sort();
-  return JSON.stringify(sorted(effective)) !== JSON.stringify(sorted(plan.flags));
+  return reasons;
 }
 
 function remainingRefs(scan, key) {
@@ -307,9 +300,6 @@ function planAction(state, ctx) {
         if (ctx.project) return { action: "new", fields: { ...common, reason: "source-changed", supersedes: run, task: slashed(state.task), context: remainingRefs(ctx.scan, entry.key), linked_at: linkedAtOf(ctx.linked, state.task) } };
         return { action: "needs-human", fields: { ...common, reason: "source-changed", plan: st.planId }, lines: [`the source of plan ${st.planId} changed since init: run init again and present the new plan`] };
       }
-      if (ctx.project && planFlagsDiffer(st.plan, ctx.flags.plan)) {
-        return { action: "new", fields: { ...common, reason: "flags-differ", supersedes: run, task: slashed(state.task), context: remainingRefs(ctx.scan, entry.key), linked_at: linkedAtOf(ctx.linked, state.task) } };
-      }
       const reasons = ctx.project ? guardsOf(st) : [];
       if (reasons.length > 0) return { action: "present", fields: { ...common, plan: st.planId, hash: st.planRow.hash, table: slashed(path.join(entry.dir, `${st.planId}-table.md`)) }, lines: reasons.map((reason) => `guard: ${reason}`), startable: false };
       return { action: "start", fields: { ...common, plan: st.planId, hash: st.planRow.hash, table: slashed(path.join(entry.dir, `${st.planId}-table.md`)), kind: "user-plan" }, startable: true };
@@ -340,21 +330,32 @@ function planAction(state, ctx) {
   }
 }
 
+const STARTED_KINDS = new Set(["b", "b'", "c", "d", "e2"]);
+
 // The flags of a launch by what became of them: the start-time ones are taken
-// where a run starts, the plan ones where a plan is made or, for a task's
-// unstarted plan, where the plan already has them; the rest is named as
-// ignored.
-function flagFields(action, flags, project) {
+// where a run starts; the plan ones where a plan is made, and, named in no
+// field, where a run starts or a stopped run is continued (approve and init
+// read them from the words of the message); the rest is named as ignored. A
+// plan token for a run that already started is refused: it cannot be applied.
+// A rebind is followed by the same resume again, which settles the flags.
+function refuseStartedSettings(state, flags) {
+  if (state === null || flags.plan.length === 0 || !STARTED_KINDS.has(state.kind)) return;
+  throw new Refusal(`${flags.plan.join(" ")}: the run ${slashed(state.entry.dir)} already started, and plan settings apply only where a run starts or a stopped run is continued: nothing was done. The user names the run again without them`);
+}
+
+function flagFields(state, action, flags) {
+  const kind = state === null ? null : state.kind;
+  if (action === "rebind" || action === "choose") return {};
   const used = { start: [], plan: [] };
   if (action === "start" || action === "new") used.start = flags.start;
-  if (action === "new" || (action === "start" && project)) used.plan = flags.plan;
+  if (action === "new" || action === "start" || (action === "continue" && kind === "e1")) used.plan = flags.plan;
   const taken = new Set([...used.start, ...used.plan, ...(action === "new" ? flags.other : [])]);
   const all = [...flags.plan, ...flags.start, ...flags.other];
   const ignored = all.filter((token) => !taken.has(token));
   const fields = {};
   if (used.start.length > 0) fields["start-flags"] = used.start;
   if (action === "new") fields.flags = used.plan;
-  if (action !== "choose" && ignored.length > 0) fields["ignored-flags"] = ignored;
+  if (ignored.length > 0) fields["ignored-flags"] = ignored;
   return fields;
 }
 
@@ -382,8 +383,9 @@ function deliver(state, planned, ctx) {
 }
 
 function result(state, ctx) {
+  refuseStartedSettings(state, ctx.flags);
   const planned = deliver(state, planAction(state, ctx), ctx);
-  const fields = { action: planned.action, ...planned.fields, ...flagFields(planned.action, ctx.flags, ctx.project) };
+  const fields = { action: planned.action, ...planned.fields, ...flagFields(state, planned.action, ctx.flags) };
   return format(fields, planned.lines ?? []);
 }
 
@@ -469,8 +471,9 @@ function resumeProject(ws, args, flags) {
 
 function resultOf(candidate, unreadable) {
   const { state, planned, ctx } = candidate;
+  refuseStartedSettings(state, ctx.flags);
   const delivered = state === null ? planned : deliver(state, planned, ctx);
-  return format({ action: delivered.action, ...delivered.fields, ...flagFields(delivered.action, ctx.flags, true), unreadable: unreadable === 0 ? undefined : unreadable }, delivered.lines ?? []);
+  return format({ action: delivered.action, ...delivered.fields, ...flagFields(state, delivered.action, ctx.flags), unreadable: unreadable === 0 ? undefined : unreadable }, delivered.lines ?? []);
 }
 
 function opResume(args) {

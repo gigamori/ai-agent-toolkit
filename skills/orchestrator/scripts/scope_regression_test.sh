@@ -364,16 +364,4 @@ test('a source-changed new plan names the remaining work of its own task\'s runs
   assert.equal(found.linked_at, LINKED_AT);
 });
 
-test('a flags-differ new plan names no remaining work of other todolists', () => {
-  const w = workspace();
-  const linked = taskIn(w, 'proj', 't.md', true);
-  const sibling = taskIn(w, 'proj', 'u.md', false);
-  strays(w, sibling);
-  const later = planned(w, taskSource(linked), 'later');
-  const found = resumeNew(w, slashed(later.dir), ['--auto']);
-  assert.equal(found.action, 'new');
-  assert.equal(found.reason, 'flags-differ');
-  assert.deepEqual(found.context, []);
-  assert.equal(found.linked_at, LINKED_AT);
-});
 NODE

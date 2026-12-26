@@ -172,8 +172,7 @@ function situationOf(flags) {
   return named[0];
 }
 
-function countOf(document) {
-  const found = itemsOf(document);
+function countOf(found) {
   if (found.items.length === 0 && !found.bulleted) throw new Refusal("the document's section holds no text");
   return found.items.length;
 }
@@ -226,7 +225,7 @@ function readMode(name) {
   return fs.readFileSync(path.join(__dirname, "..", "modes", `${name}.md`), "utf8").replace(/\r\n/g, "\n").replace(/\n$/, "");
 }
 
-function promptOf({ document, request, situation, remaining, spec, contexts, retry }) {
+function promptOf({ document, request, situation, remaining, spec, contexts, retry, numbered }) {
   const fragments = require("./prompt_fragments.json");
   const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(key, () => value), text);
   const where = document.kind === "taskflow-next-steps" ? "the Next Steps section of the task file"
@@ -239,7 +238,10 @@ function promptOf({ document, request, situation, remaining, spec, contexts, ret
   inputs.push("You may also read the files the work is about, as far as deciding the steps needs.");
   const pieces = [readMode("_meta"), "mode: plan", readMode("plan"), readMode("_common"), fragments.stepDesignTask, fragments.stepDesignStep, inputs.join("\n")];
   if (situation === "draft") pieces.push(fragments.stepDesignDraft);
-  if (situation === "continue") pieces.push(fill(fragments.stepDesignContinue, { "<remaining path>": slash(remaining) }));
+  if (situation === "continue") {
+    const continuing = [fragments.stepDesignContinue, ...(numbered ? [fragments.stepDesignContinueFrom] : []), fragments.stepDesignContinueBasis];
+    pieces.push(fill(continuing.join(" "), { "<remaining path>": slash(remaining) }));
+  }
   pieces.push(fill(fragments.stepDesignCriteria, { "<request path>": slash(request) }), fragments.stepDesignSteps);
   if (document.kind === "taskflow-next-steps" && situation !== "continue") pieces.push(fragments.stepDesignNextSteps);
   pieces.push(fragments.stepDesignWhen);
@@ -298,8 +300,10 @@ function opLaunch(args) {
     if (!earlierReply.exists) throw new Refusal(`not taken, stop blocked: the reply of launch ${earlier} was never read, so the tools its child held were never checked`);
     if (earlierReply.refused) throw new Refusal(`not taken, stop blocked: the tools of launch ${earlier}'s child did not pass the check, so the step-design child is not launched again`);
   }
-  const items = countOf(document);
-  const prompt = promptOf({ document, request, situation, remaining, spec, contexts, retry });
+  const found = itemsOf(document);
+  const items = countOf(found);
+  const numbered = document.kind === "taskflow-next-steps" || found.numbered === true;
+  const prompt = promptOf({ document, request, situation, remaining, spec, contexts, retry, numbered });
   const description = `step design ${attempt} ${path.basename(run)}`;
   const call = harness === "pi"
     ? { agent: AGENT, agentScope: "user", task: prompt, contextMode: "inherit", nested: false, expectedResolution: flags["expected-resolution"], timeout: DEADLINE_SECONDS }

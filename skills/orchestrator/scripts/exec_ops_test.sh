@@ -116,8 +116,8 @@ function stage({ turns = SERIAL, items, groups, gates, started = true, doc = DOC
   return staged;
 }
 
-function begin(staged, { approval = 'user-plan', evidence = 'user message: run r0', until = null, released = [] } = {}) {
-  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval, evidence, hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released } });
+function begin(staged, { approval = 'user-plan', evidence = 'user message: run r0', until = null, released = [], flags = [] } = {}) {
+  state.claim(staged.ledger, { kind: 'start', keys: ['r0'], data: { approval, evidence, hash: staged.hash, session: staged.env.CLAUDE_CODE_SESSION_ID || staged.env.PI_SESSION_ID, at: Date.now(), until, released, flags } });
 }
 
 function inSession(staged, work) {
@@ -656,6 +656,7 @@ test('under --decider=llm a Decision request is answered by an inserted review-d
   assert.match(text, /turn 02 \(item 2/);
   assert.match(text, /turn 03 \(item 3/);
   assert.doesNotMatch(text.split('## Open')[1], /turn 01 /, 'done work is not among the open steps');
+  assert.doesNotMatch(text, /first line:|mark:/, 'a decision turn\'s remaining steps carry no first line and no mark');
   const sent = textOf(action.calls[0]);
   assert.equal(sent.includes(slashed(remaining)), true, 'the decision turn is told where the remaining steps are');
   assert.equal(sent.includes(slashed(deliverablePath(staged.dir, { key: '02', mode: 'execute' }))), true, 'it reads the asking deliverable');
@@ -731,14 +732,54 @@ test('two decision turns per originating turn: the third fork stops needs-human'
   assert.equal(stop.causes[0].attempt, '02d#1');
 });
 
+function startedWith(staged, words) {
+  fs.writeFileSync(path.join(staged.dir, 'approval.md'), words);
+  const approved = cli(['approve', '--run', staged.dir, '--plan', 'r0', '--hash', staged.hash, '--kind', 'user-plan'], scriptsDir, staged.env);
+  assert.equal(approved.status, 0, approved.err);
+  return approved.out;
+}
+
+test('a plan made with no decider takes --decider=llm from the words that start it: the decision turn answers, the report and the audit agree', () => {
+  const staged = stage({ started: false });
+  const out = startedWith(staged, '--decider=llm C:/runs/the-run');
+  assert.match(out, /^Settings: re-plans 0 \(as planned\); decider llm \(--decider=llm from approval\.md\)$/m);
+  const { action } = askUnderLlm(staged);
+  assert.deepEqual(action.calls.map((entry) => [entry.attempt, entry.kind]), [['02a#1', 'decision-turn']]);
+  assert.match(cli(['report', '--run', staged.dir], scriptsDir, staged.env).out, /^Settings: re-plans 0 \(as planned\); decider llm \(--decider=llm from approval\.md\)$/m);
+  const audited = cli(['audit', '--run', staged.dir], scriptsDir, staged.env);
+  assert.equal(audited.status, 0, audited.out + audited.err);
+});
+
+test('a re-plan limit given in the words that start the run grants the automatic start of the next plan, and the plan\'s own limit does without it', () => {
+  const plain = stage({ started: false });
+  assert.doesNotMatch(startedWith(plain, 'run it'), /^Settings:/m, 'a start that changes no setting prints no Settings line');
+  record(plain, { kind: 'decision', attempt: askDecision(plain, DECISION('stopped')), answer: 'drop step 3', option: 'unlisted', changes_plan: true });
+  assert.deepEqual(replanOf(plain).auto, { limit: 0, used: 0, granted: false });
+  const given = stage({ started: false });
+  startedWith(given, '--replans=1 go');
+  record(given, { kind: 'decision', attempt: askDecision(given, DECISION('stopped')), answer: 'drop step 3', option: 'unlisted', changes_plan: true });
+  assert.deepEqual(replanOf(given).auto, { limit: 1, used: 0, granted: true });
+});
+
+test('a plan token outside the leading tokens of the words that start the run starts nothing, and one in backticks is a mention', () => {
+  const staged = stage({ started: false });
+  fs.writeFileSync(path.join(staged.dir, 'approval.md'), '承認。README に --auto の説明も足せ');
+  const refusedStart = cli(['approve', '--run', staged.dir, '--plan', 'r0', '--hash', staged.hash, '--kind', 'user-plan'], scriptsDir, staged.env);
+  assert.equal(refusedStart.status, 1, refusedStart.out + refusedStart.err);
+  assert.match(refusedStart.err, /needs-human: approval\.md holds --auto outside its leading tokens, so it is not known whether the user sets it or mentions it; plan r0 was not started\. Ask the user: a setting is written before the path and the text, a mention in backticks/);
+  assert.equal(rows(staged).some((row) => row.record === 'claim' && row.kind === 'start'), false);
+  assert.doesNotMatch(startedWith(staged, '承認。README に `--auto` の説明も足せ'), /^Settings:/m, 'a mention in backticks changes no setting');
+  assert.deepEqual(rows(staged).find((row) => row.record === 'claim' && row.kind === 'start').data.flags, []);
+});
+
 test('under --decider=llm the parent does not answer a Decision request itself', () => {
   const staged = stage({ decider: 'llm' });
   const asked = askDecision(staged);
-  refused(recordRaw(staged, { kind: 'decision', attempt: asked, answer: 'use B', option: 'listed', changes_plan: false }), /decider=llm/, 'before the decision turn');
+  refused(recordRaw(staged, { kind: 'decision', attempt: asked, answer: 'use B', option: 'listed', changes_plan: false }), /decider is llm/, 'before the decision turn');
   const action = dispatchOne(staged);
-  refused(recordRaw(staged, { kind: 'decision', attempt: asked, answer: 'use B', option: 'listed', changes_plan: false }), /decider=llm/, 'while the decision turn runs');
+  refused(recordRaw(staged, { kind: 'decision', attempt: asked, answer: 'use B', option: 'listed', changes_plan: false }), /decider is llm/, 'while the decision turn runs');
   adjudicate(staged, action);
-  refused(recordRaw(staged, { kind: 'decision', attempt: asked, answer: 'use B', option: 'listed', changes_plan: false }), /decider=llm|already answered/, 'after it adjudicated');
+  refused(recordRaw(staged, { kind: 'decision', attempt: asked, answer: 'use B', option: 'listed', changes_plan: false }), /decider is llm|already answered/, 'after it adjudicated');
 });
 
 test('a decision turn runs as the default agent, and the rerun it permits as the agent the plan named', () => {
@@ -2664,7 +2705,8 @@ test('a remaining-work file lists a skipped step as done and skipped, and leaves
   const action = replanOf(staged);
   assert.deepEqual(action.remaining.done.map((entry) => [entry.turn, entry.skipped === true]), [['01', false], ['02', false], ['03', true]]);
   assert.deepEqual(action.remaining.open.map((entry) => entry.turn), ['04']);
-  assert.match(fs.readFileSync(path.join(staged.dir, 'remaining.md'), 'utf8'), /^- turn 03 \(item 3, execute\): skipped$/m);
+  assert.match(fs.readFileSync(path.join(staged.dir, 'remaining.md'), 'utf8'), /^- turn 03 \(item 3, execute\): skipped; first line: remediate the findings$/m);
+  assert.match(fs.readFileSync(path.join(staged.dir, 'remaining.md'), 'utf8'), /^- turn 04 \(item 4, execute\): not-started; mark: \(carries: 4\); first line: check the build$/m);
 });
 
 const rawNext = (staged) => cli(['next', '--run', staged.dir], scriptsDir, staged.env);

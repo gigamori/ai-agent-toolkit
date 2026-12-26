@@ -8,8 +8,8 @@ const { HARNESS_NAMES, appendRecord, claim, currentSession, effectiveHarness, ho
 const { currentSha256, initialTable, marksOfLine, publish, publishProblem, withoutMetadata } = require("./task_sources");
 const { checkBody } = require("./assemble_turn");
 const { deliverablePath } = require("./turn_call");
-const { decide, editsTree, effectivePlan, gateId, loadRun, stoppedRemaining, untilOf } = require("./exec_state");
-const { FlagProblem, TokenProblem, hasToken, launchFlags, startScope, untilSaid } = require("./launch_flags");
+const { checkLedgerForm, decide, editsTree, effectivePlan, gateId, loadRun, stoppedRemaining, untilOf } = require("./exec_state");
+const { FlagProblem, TokenProblem, hasToken, launchFlags, outsideMessage, planTokensSaid, settingsLine, startScope, untilSaid } = require("./launch_flags");
 const { workTree } = require("./work_tree");
 const { resolveProject } = require("./taskflow_pj");
 const { agentLine, agentWarnings, bindTurns, checkAgents, checkEnvironment, environmentLine, inexactSelections, normalizeAgents, normalizeHost, normalizeRoute, normalizeSelections, selectionCell } = require("./binding");
@@ -186,7 +186,18 @@ function droppedMarks(plan) {
       else found.push({ item, marks: [mark] });
     }
   }
-  return found.map(({ item, marks }) => `document item ${item}: ${marks.join(", ")}`);
+  const shown = found.map(({ item, marks }) => `document item ${item}: ${marks.join(", ")}`);
+  const reported = new Set(found.flatMap(({ marks }) => marks));
+  const steps = (plan.continues ?? null) === null || !Array.isArray(plan.continues.carried) ? [] : plan.continues.carried.flatMap((entry) => entry.steps);
+  const seen = new Set();
+  for (const { step, line } of steps) {
+    if (seen.has(step)) continue;
+    seen.add(step);
+    const missing = marksOfLine(line).flatMap(individualMarks).filter((mark) => !carried.has(mark) && !reported.has(mark));
+    for (const mark of missing) reported.add(mark);
+    if (missing.length > 0) shown.push(`step ${step} of ${plan.continues.run}: ${missing.join(", ")}`);
+  }
+  return shown;
 }
 
 function marksCarried(table) {
@@ -251,6 +262,12 @@ function scanRuns(run, key, exclude = []) {
     if (found === undefined) continue;
     if (!isObject(found.plan) || !isObject(found.plan.source)) { unmatched += 1; continue; }
     if (todolistKey(found.plan.source) !== key) continue;
+    try {
+      checkLedgerForm(ledgerFile, found, replayed, entries);
+    } catch (error) {
+      if (error instanceof Refusal) { unmatched += 1; continue; }
+      throw error;
+    }
     if (holds(replayed, "start", found.id) && !holds(replayed, "settle", found.id)) started.push(slashed(other));
     if (!holds(replayed, "start", found.id)) unstarted.push({ run: slashed(other), id: found.id, at: typeof found.plan.at === "number" ? found.plan.at : 0 });
     if (holds(replayed, "replan", found.id) && !holds(replayed, "continue", found.id)) uncontinued.push(slashed(other));
@@ -355,6 +372,9 @@ function planTable(id, hash, plan, run, scan) {
     lines.push(continuesLine(plan));
     if (plan.continues.until !== null) lines.push(`Unreleased scope: --until=${plan.continues.until} (steps after ${plan.continues.until} of ${plan.continues.run}: ${plan.continues.outside.join("; ")})`);
     for (const note of plan.continues.ambiguous) lines.push(`Warning: ${note}; this plan waits for the user's approval`);
+    for (const entry of plan.continues.carried) {
+      lines.push(`Carries: step ${entry.item} carries on ${entry.steps.map(({ step, line }) => `step ${step} (${withoutMetadata(line).trim()})`).join(", ")} of ${plan.continues.run}`);
+    }
     for (const ground of plan.continues.grounds) {
       const said = [ground.answer, ground.evidence].filter((part) => typeof part === "string" && part.trim() !== "").map((part) => part.replace(/\s+/g, " ").trim().slice(0, 200)).join("; ");
       lines.push(`Basis: step ${ground.item} rests on ${ground.token} (${ground.by}: ${said})`);
@@ -388,7 +408,7 @@ function fixedPlan(table, turns, gates, groups, projects, settings, ws, host, se
     projects,
     source: table.source,
     common: table.common ?? null,
-    items: table.items.map((row) => ({ item: row.item, text: row.text, mode: row.mode, turns: row.turns, split: row.split ?? null, origins: row.origins ?? null, bases: row.bases ?? null, when: row.when ?? null })),
+    items: table.items.map((row) => ({ item: row.item, text: row.text, mode: row.mode, turns: row.turns, split: row.split ?? null, origins: row.origins ?? null, bases: row.bases ?? null, carries: row.carries ?? null, when: row.when ?? null })),
     turns,
     gates,
   };
@@ -408,6 +428,11 @@ function originsOfItem(plan, item) {
 function originsOf(plan, key) {
   const item = plan.items.find((row) => row.turns.includes(key));
   return item === undefined ? null : originsOfItem(plan, item);
+}
+
+function carriesOf(plan, key) {
+  const item = plan.items.find((row) => row.turns.includes(key));
+  return item !== undefined && Array.isArray(item.carries) && item.carries.length > 0 ? item.carries : null;
 }
 
 function basesOf(plan, key) {
@@ -474,16 +499,42 @@ function continuedOf(prior) {
     throw new Refusal(`${slashed(prior.run)} is neither re-planned nor stopped (next would say ${decided.action}): ${hint}`);
   }
   const used = (prior.plan.continues ?? null) === null ? 0 : prior.plan.continues.used;
-  return { cause: remaining.cause, auto: { limit: prior.plan.auto, used, granted: false }, remaining, stopped: true };
+  return { cause: remaining.cause, auto: { limit: prior.settings.auto, used, granted: false }, remaining, stopped: true };
 }
 
 function readContinued(input, run) {
   const named = path.resolve(input.continues);
   if (samePath(named, run)) throw new Refusal("a plan cannot continue its own run directory");
   const prior = loadRun(named);
-  if (holds(prior.replayed, "continue", prior.planId)) throw new Refusal(`${slashed(named)} is already continued by another plan`);
   prior.continued = continuedOf(prior);
   return prior;
+}
+
+function checkNotContinued(prior) {
+  if (holds(prior.replayed, "continue", prior.planId)) throw new Refusal(`${slashed(prior.run)} is already continued by another plan`);
+}
+
+// The (carries:) marks of a continuing plan's steps, checked against the open
+// steps of the run it continues, and the document items of the steps they
+// name added to their origins while the document is the one that run was
+// planned from.
+function carriedOf(prior, table) {
+  const marked = table.items.filter((row) => Array.isArray(row.carries));
+  if (marked.length === 0) return;
+  const open = [...new Set(prior.continued.remaining.open.map((entry) => entry.item))].sort((a, b) => a - b);
+  for (const row of marked) {
+    const wrong = row.carries.find((number) => !open.includes(number));
+    if (wrong !== undefined) {
+      throw new UsageError(`steps.md step ${row.item} carries step ${wrong}, which is no open step of the run it continues (its open steps: ${open.length === 0 ? "none" : open.join(", ")})`);
+    }
+  }
+  const from = table.source.from;
+  if (!isObject(from) || from.sha256 !== rootOf(prior.plan).sha256) return;
+  for (const row of marked) {
+    const inherited = row.carries.flatMap((number) => originsOfItem(prior.plan, prior.plan.items.find((entry) => entry.item === number)) ?? []);
+    const union = [...new Set([...(row.origins ?? []), ...inherited])].sort((a, b) => a - b);
+    if (union.length > 0) row.origins = union;
+  }
 }
 
 function checkContinuation(prior, plan, run) {
@@ -508,8 +559,10 @@ function checkContinuation(prior, plan, run) {
     if (gate === undefined) refuse(`the run it continues leaves the gate ${old.id} unresolved: carry it with a gate that names it in carries`);
     for (const held of old.holds) {
       const heldOrigins = originsOf(prior.plan, held);
-      if (heldOrigins === null) { ambiguous.push(`turn ${held}, which gate ${old.id} held, names no document item, so its work cannot be matched to this plan's turns`); continue; }
-      const matches = plan.turns.filter((turn) => (originsOf(plan, turn.key) ?? []).some((number) => heldOrigins.includes(number)));
+      const heldItem = prior.plan.items.find((row) => row.turns.includes(held)).item;
+      const carrying = (key) => (carriesOf(plan, key) ?? []).includes(heldItem);
+      if (heldOrigins === null && !plan.turns.some((turn) => carrying(turn.key))) { ambiguous.push(`turn ${held}, which gate ${old.id} held, names no document item and no step of this plan carries it, so its work cannot be matched to this plan's turns`); continue; }
+      const matches = plan.turns.filter((turn) => carrying(turn.key) || (heldOrigins !== null && (originsOf(plan, turn.key) ?? []).some((number) => heldOrigins.includes(number))));
       for (const turn of matches.filter((entry) => entry.key !== gate.target)) {
         if (!gate.holds.includes(turn.key)) refuse(`turn ${turn.key} carries the work of turn ${held}, which gate ${old.id} held, but the gate carrying ${old.id} does not hold it`);
       }
@@ -524,8 +577,17 @@ function checkContinuation(prior, plan, run) {
     ambiguous.push(`attempt ${entry.attempt}${entry.call_id === null ? "" : ` (call ${entry.call_id})`} of the run it continues may still be running: ${entry.why}`);
   }
   const grounds = groundsOf(prior, plan, ambiguous, refuse, requestAdded(run, prior));
+  const carried = [];
+  for (const item of plan.items) {
+    if (!Array.isArray(item.carries)) continue;
+    const named = item.carries.map((number) => prior.plan.items.find((row) => row.item === number));
+    carried.push({ item: item.item, steps: named.map((row) => ({ step: row.item, line: row.text.split("\n", 1)[0].trim() })) });
+    if (item.turns.length > 0 && !named.some((row) => row.mode === item.mode)) {
+      ambiguous.push(`step ${item.item} is ${item.mode} work and carries step ${item.carries.join(", ")} of the run it continues, which ${item.carries.length === 1 ? "is" : "are"} ${[...new Set(named.map((row) => row.mode ?? "parent"))].join(", ")} work`);
+    }
+  }
   for (const turn of plan.turns) {
-    if (originsOf(plan, turn.key) !== null || basesOf(plan, turn.key) !== null) continue;
+    if (originsOf(plan, turn.key) !== null || basesOf(plan, turn.key) !== null || carriesOf(plan, turn.key) !== null) continue;
     ambiguous.push(`turn ${turn.key} names no document item and no answer of the run it continues, so the work it adds is not grounded${open.length > 0 && !changed ? " and it cannot be matched against the unresolved gates" : ""}`);
   }
   const until = untilOf(prior);
@@ -535,7 +597,7 @@ function checkContinuation(prior, plan, run) {
     chain: [...((prior.plan.continues ?? null) === null ? [] : prior.plan.continues.chain), slashed(prior.run)],
     used: record.auto.used + (record.auto.granted ? 1 : 0), granted: record.auto.granted,
     stopped: record.stopped, until, outside,
-    gates: open, ambiguous, grounds,
+    gates: open, ambiguous, grounds, carried,
   };
 }
 
@@ -627,24 +689,40 @@ function readFollowed(input, run) {
   return loadRun(named);
 }
 
-const sortedTokens = (tokens) => [...tokens].sort().join(" ");
-
-function launchOf(own, prior, followed, table) {
-  const carried = prior !== null ? prior.plan.flags : followed !== null ? followed.plan.flags : [];
-  let found;
-  try {
-    found = launchFlags(own, carried, taskFileOf(table.source) !== null);
-  } catch (error) {
-    throw flagFailure(error);
-  }
+function launchOf(own, prior, followed, table, run) {
+  const carried = prior !== null ? prior.settings.flags : followed !== null ? followed.settings.flags : [];
+  const read = (body) => {
+    try {
+      return body();
+    } catch (error) {
+      throw flagFailure(error);
+    }
+  };
+  const isTask = taskFileOf(table.source) !== null;
+  let mine = own;
+  let given = null;
+  const notes = [];
   if (prior !== null) {
-    if (found.scope.tokens.length > 0) throw new UsageError("a plan that continues a run takes no start token at init: the user gives --until or --release-gates when approving");
-    if (sortedTokens(found.flags) !== sortedTokens(prior.plan.flags)) {
-      throw new UsageError(`a plan that continues a run keeps the plan flags of that run (${prior.plan.flags.join(" ") || "none"}): leave the plan tokens out, or plan a new run`);
+    given = read(() => launchFlags(own, [], false));
+    if (given.scope.tokens.length > 0) throw new UsageError("a plan that continues a run takes no start token at init: the user gives --until or --release-gates when approving");
+    mine = [];
+    const request = prior.continued.stopped ? requestAdded(run, prior) : null;
+    if (request !== null && request.added !== null && request.extended && request.added !== "") {
+      const said = read(() => planTokensSaid(request.added));
+      mine = said.tokens;
+      for (const token of said.outside) notes.push(`${outsideMessage(`the continuation request in ${REQUEST_FILE}`, token)}: it was not applied (the user sets it by writing it first, or mentions it in backticks)`);
+    }
+  }
+  const found = read(() => launchFlags(mine, carried, isTask));
+  if (given !== null && given.flags.length > 0) {
+    const withGiven = read(() => launchFlags(given.flags, found.flags, isTask));
+    if (withGiven.start !== found.start || withGiven.auto !== found.auto || withGiven.decider !== found.decider) {
+      throw new UsageError(`a plan that continues a run takes its settings from that run and from the leading tokens of the continuation request (${found.flags.join(" ") || "none"}), and flags would give ${withGiven.flags.join(" ")}: leave the plan tokens out of flags`);
     }
   }
   return {
-    scope: found.scope,
+    notes,
+    scope: prior !== null ? { until: null, release: null, tokens: [] } : found.scope,
     settings: {
       start: found.start, auto: found.auto, decider: found.decider, flags: found.flags,
       launch: { auto: { token: found.tokens.auto, origin: found.origin.auto }, decider: { token: found.tokens.decider, origin: found.origin.decider } },
@@ -682,6 +760,8 @@ function opInit(args) {
   if (typeof input.plan !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(input.plan)) throw new UsageError("plan must be a plain name");
   fs.writeFileSync(sourcesFile, JSON.stringify(sources));
   const table = initialTable(sourcesFile);
+  const prior = input.continues === undefined ? null : readContinued(input, run);
+  if (prior !== null) carriedOf(prior, table);
   const groups = input.groups ?? turns.map((turn) => [turn.key]);
   checkPlan(table, turns, gates, groups);
   const delegated = new Set(turns.filter((turn) => turn.mode !== null).map((turn) => turn.key));
@@ -699,16 +779,18 @@ function opInit(args) {
     if (resolved.failure !== undefined) throw new Refusal(resolved.failure);
     projects[name] = { dir: resolved.dir, index: resolved.index, rules: resolved.rules };
   }
-  const prior = input.continues === undefined ? null : readContinued(input, run);
+  if (prior !== null) checkNotContinued(prior);
   const followed = input.follows === undefined ? null : readFollowed(input, run);
-  const { scope, settings } = launchOf(own, prior, followed, table);
+  const { notes, scope, settings } = launchOf(own, prior, followed, table, run);
   const carriedBasis = (gate) => {
     const earlier = prior === null ? undefined : prior.plan.gates.find((entry) => gateId(entry) === gate.carries);
     return gate.carries === undefined || gate.basis !== undefined || earlier === undefined || earlier.basis === undefined ? gate : { ...gate, basis: earlier.basis };
   };
   const plan = fixedPlan(table, turns, gates.map(carriedBasis), groups, projects, settings, ws, host, selections, route, agents);
-  if (prior !== null) plan.continues = checkContinuation(prior, plan, run);
-  else {
+  if (prior !== null) {
+    plan.continues = checkContinuation(prior, plan, run);
+    plan.continues.ambiguous.push(...notes);
+  } else {
     if (gates.some((gate) => gate.carries !== undefined)) throw new UsageError("a gate carries another gate only in a plan that continues a run");
   }
   const hash = planHash(plan);
@@ -825,7 +907,7 @@ function planProblem(plan) {
   }
   const next = plan.continues ?? null;
   if (next === null) return null;
-  const lists = ["chain", "gates", "ambiguous", "grounds", "outside"];
+  const lists = ["chain", "gates", "ambiguous", "grounds", "outside", "carried"];
   if (!isObject(next) || typeof next.run !== "string" || typeof next.stopped !== "boolean" || typeof next.granted !== "boolean" || !Number.isSafeInteger(next.used) || (next.until !== null && !Number.isSafeInteger(next.until)) || lists.some((name) => !Array.isArray(next[name]))) {
     return "its continuation record is incomplete";
   }
@@ -931,6 +1013,23 @@ function opApprove(args) {
     if (added.added === "") throw new UsageError(`${REQUEST_FILE} appends nothing to the request of ${continues.run}: append the user's continuation request to it, word for word`);
     evidence = added.added;
   } else evidence = continues === null ? startLine(plan) : continuesLine(plan);
+  let settingsSaid = [];
+  if (kind === "user-plan") {
+    let read;
+    try {
+      read = planTokensSaid(evidence);
+    } catch (error) {
+      throw flagFailure(error);
+    }
+    if (read.outside.length > 0) throw new Refusal(`needs-human: ${outsideMessage(APPROVAL_FILE, read.outside[0])}, so it is not known whether the user sets it or mentions it; plan ${planId} was not started. Ask the user: a setting is written before the path and the text, a mention in backticks`);
+    settingsSaid = read.tokens;
+  }
+  let settings;
+  try {
+    settings = launchFlags(settingsSaid, plan.flags, taskFileOf(plan.source) !== null);
+  } catch (error) {
+    throw flagFailure(error);
+  }
   const scan = scanRuns(run, todolistKey(plan.source), continues === null ? [] : continues.chain);
   if (automatic) {
     const acknowledged = continues === null ? new Set() : acknowledgedBy(continues.chain);
@@ -967,10 +1066,10 @@ function opApprove(args) {
   const releaseToken = callerRelease ?? launchedRelease;
   const released = [...new Set(releasedBy(plan, releaseToken, scope.release ?? launchedScope.release))];
   const session = currentSession().session;
-  const data = { approval: kind, evidence, hash, session, at: Date.now(), until, released };
+  const data = { approval: kind, evidence, hash, session, at: Date.now(), until, released, flags: settingsSaid };
   const result = claim(ledgerFile, { kind: "start", keys: [planId], data });
   if (!result.won) throw new Refusal(`needs-human: another start of plan ${planId} was recorded first`);
-  process.stdout.write(`OK approve plan=${planId} hash=${hash} kind=${kind} until=${until === null ? "none" : until} released=${released.length === 0 ? "none" : released.join(",")} session=${session ?? "unobserved"}\n`);
+  process.stdout.write(`OK approve plan=${planId} hash=${hash} kind=${kind} until=${until === null ? "none" : until} released=${released.length === 0 ? "none" : released.join(",")} session=${session ?? "unobserved"}\n${settingsSaid.length === 0 ? "" : `${settingsLine(settings, APPROVAL_FILE, continues === null ? null : continues.used)}\n`}`);
   return 0;
 }
 

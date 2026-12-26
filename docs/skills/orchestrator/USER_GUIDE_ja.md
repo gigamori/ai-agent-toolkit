@@ -173,6 +173,14 @@ plan を作る前に、セッションは次の場合に入力をリジェクト
 
 **コードがフラグを読む仕組み。** セッションは、起動メッセージのトークン（`--auto`、`--replans`、`--decider`、`--until`、`--release-gates`）をそのまま `init` に渡す。`init` は各トークンが `request.md` にそのままの形で現れることを確かめ（現れなければ exit 64）、意味はコードが読む。セッションが意味を述べることはもうない。セッションが渡し忘れたトークンは検出できない。`--plan --auto` は許され、提示なしで走る。
 
+**run を始めるときに渡す設定。** `--auto`、`--replans`、`--decider` は、実行コマンドや、止まった run を続ける依頼の冒頭のトークン列（パスと本文より前）にも書ける（`--decider=llm <run dir>`、`--decider=llm 続けろ`）。そうすると、その run の設定が plan の値より優先され、その run を継続する plan と後続 run が引き継ぐ。設定を変えた開始では、`approve` と `report` が `Settings:` 行を出す。前者をあなたに伝えるようにはセッションに指示していないので、いつでも読めるのは `report` のほう。コードはこれをセッションからではなく、あなたの言葉から読む:
+
+- パスの後ろや本文の中にある plan のトークンは適用されない。実行コマンドでは開始が止まる（`needs-human`）。冒頭に置くか、言及のつもりならバッククォートで囲む。継続の依頼では、plan が警告つきで承認待ちになる;
+- バッククォートやコードブロックの中のトークンは言及で、読まない;
+- 作り直しの上限は、run の連鎖がすでに使った回数から数えるので、継続 plan に付けた上限では残りが無いことがある。
+
+冒頭のトークン列にあるトークンは、設定のつもりでなくても適用される。
+
 `--agent` は無い。ステップの `(agent: NAME)` か、起動メッセージの言葉で指定する。フラグが `--` を使うのは、`mode:` や `role:` のトークンだと role-mode の hook に取られてしまうため。
 
 **次のものは plan を作る前に止まる:**
@@ -335,12 +343,12 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 | `Environment: basic <state>; pro <state>; ultra <state>` | Pi のみ: plan を作った時点で観測した、effort ごとの子 model 設定（`configured` は model と thinking つき、`absent`、`unset` など）。設定がある effort のターンは、`skill` ではなく `environment` の selection を示しているはず。 |
 | `Selection <name>: …; <source> request "<words>"; …` | 各 model の出所（`runtime`、`environment`、`skill`）を、あなたの言葉で示す。 |
 | `Warning: selection <name> matched its request as <match>, not exact: --auto cannot start this plan` | それは意図した model か。 |
-| `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | あなたの文書から書かれたステップが、あなたが書いた `(model:)`、`(thinking:)`、`(agent:)`、`(pj:)`、`(workflow-step:)`、auto-* の印を落とした（継続 plan では、そのステップが元にする項目の印）。その印なしで走らせてよいときだけ承認する。 |
+| `Warning: marks the document gives and no step carries (document item <n>: <marks>): --auto cannot start this plan` | あなたの文書から書かれたステップが、あなたが書いた `(model:)`、`(thinking:)`、`(agent:)`、`(pj:)`、`(workflow-step:)`、auto-* の印を落とした（継続 plan では、そのステップが元にする項目の印と、`step <m> of <run>: <marks>` として、引き継ぐ前の run のステップの印）。その印なしで走らせてよいときだけ承認する。 |
 | `Start:`, `Re-plans:`, `Decider:` | `presented` か `automatic`、自動での作り直しの上限（0 は無し）、`human` か `llm`。それぞれに出所が付く: `<token> from request.md`、`<token> carried from <run>`、`taskflow task default`（taskflow のタスクの作り直しのみ）、`default`。 |
 | `Cost forecast: …` | 元の項目、plan のステップ、委譲、親ステップ、グループ、使った step-design の起動。ループで挿入されるターンは見込まない（`conditional 0`）。 |
 | `Work place:`, `Changed files: observed in <repo>` | ターンが作業する場所。編集するターン（`execute`、親ステップ）が変更したファイルが記録される。 |
 | `Warning: the changed files of turn(s) … cannot be observed (<reason>)` | git の作業ツリーが無いか、作業場所が無い。snapshot ではそれらのターンの変更ファイルを示せない。子の記録が読めるときは、子が file tool で書いたファイルだけが載る（scope `tool-calls`）。コマンドによる変更は含まれず、空でも変更が無いとは限らない。 |
-| `Continues:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | 継続 plan（「run の後」を参照）: 承認なしで始めてよいか、回答に依るステップ、前の run と対応が取れなかった部分、止まった run なら終わりが確かめられない試行や解かれていない `--until` の範囲。 |
+| `Continues:`, `Carries:`, `Basis:`, `Warning: …; this plan waits for the user's approval` | 継続 plan（「run の後」を参照）: 承認なしで始めてよいか、各ステップが引き継ぐ前の run の未完のステップ（その 1 行目つき）、回答に依るステップ、前の run と対応が取れなかった部分、止まった run なら終わりが確かめられない試行、解かれていない `--until` の範囲、適用されなかった依頼の plan のトークン。 |
 | `Same todolist: none` または run ディレクトリ | `<ws>/tmp/runs/` にある、同じ todolist（同じ文面、または同じ taskflow のタスクファイル）の開始済みの run。作業はもう済んでいるかもしれない。済んだ作業をタスクに書き戻して settle したタスクの run は載らない。あなた自身が実行コマンドで承認した run は、自動での開始を止めない。 |
 | `Unmatched runs: N` | この run ディレクトリと並ぶ、読めなかった run ディレクトリ（たとえば以前のバージョンのスキルのもの）。 |
 | `Unreleased scope: --until=N (…)` | 継続 plan のみ: 前の run の `--until` の範囲が解かれておらず、範囲の外のステップが並ぶ。plan は提示される。 |
@@ -413,7 +421,7 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 
 - **駆動セッション。** run を駆動するセッションと引き継ぎの時刻はコードが記録する（id は Claude Code では `CLAUDE_CODE_SESSION_ID`、Pi では `PI_SESSION_ID` から読む。読めないときは照合を省き、report にそう出る）。引き取らずに別のセッションから続けようとするメッセージは、駆動セッションを名指して拒否される。別のセッションが始めた plan の承認も同じ。ターンの途中で最初のセッションを閉じるとその試行は終わり不明になり、予約が失効するまで引き取れない。
 - **別のホスト。** Pi と Claude Code で run は分かれない。ターンの model の要求がすべて新しいホストで完全一致に解決し、各 agent がそのホストの検査を通れば、別の harness でも続けられる（model の id は変わってよい）。コードがその移動を記録し（`rebind`）、ターンごとの旧 → 新の model を印字し、承認は求めない。1 つでも解決しなければ、コードがそのターンを名指し、run は最初の harness か新しい plan でしか続けられない。ホストが拒否した呼出しは別のホストに移されない。引き取った Claude Code の run の拒否の検査と停止の観測は、その試行を送ったセッションの transcript を読む。どちらかが残る間、run は Pi に移されない。
-- **フラグ。** run ディレクトリでの開始が受けるのは `--until` と `--release-gates` だけで、plan を決めるフラグ（`--auto`、`--replans`、`--decider`）は無視され、`ignored-flags` として示される。変えるには新しい plan を作る。
+- **フラグ。** run ディレクトリでの開始とタスクの一発起動は、`--until` と `--release-gates` に加え、plan の設定（`--auto`、`--replans`、`--decider`）をその開始の設定として受ける（「フラグ」を参照）。それ以外のフラグは `ignored-flags` として示される。すでに始まった run に plan の設定を付けると拒否される: 外して起動し直す。
 - **taskflow のタスク**は「taskflow プロジェクト対応」を参照。
 
 ### `--auto` のとき
@@ -436,7 +444,7 @@ Human gate: turn 02 must be approved by a person before turn 03; basis: "A perso
 - **`--auto` 付き**なら、起動の設定が違うので新しい plan が作られる。これはこの起動の最初の plan なので `--auto` で承認され、自動での開始を止める検査に掛かれば、示されて待つ。待っていた plan は承認されないまま残り、新しい plan が開始した後でその古い plan を承認しようとすると、`needs-human` で止まる
 - **`--plan` 付き**なら、新しい plan が作られる
 
-設定が違えば新しい plan が作られる。`--replans=N` や `--decider` もそうで、plan のフラグは作られた時点で固定される。
+設定が違えば新しい plan が作られる。`--replans=N` や `--decider` もそうだ。提示済みの plan の設定を変えるには、代わりに実行コマンドに書く（「フラグ」を参照）。
 
 ### 提示された plan を変える
 
@@ -664,20 +672,20 @@ OK report state=<ended|stopped|replan|waiting|not-started> turns=<n> complete=<n
 
 **継続 plan。**
 
-- **ディレクトリ**: 同じ slug の新しい run ディレクトリで、`request.md` の写しを持つ。起動時の設定は変わらない。
-- **ステップ**: 必ず step-design 子が、同じ文書と `remaining.md` から書く。回答が求めることだけを変え、済んだ作業は外す。
+- **ディレクトリ**: 同じ slug の新しい run ディレクトリで、`request.md` の写しを持つ。設定は前の run が使ったもの。
+- **ステップ**: 必ず step-design 子が、同じ文書と `remaining.md` から書く。回答が求めることだけを変え、済んだ作業は外す。前の run の未完のステップを引き継ぐステップは、`remaining.md` がその未完のステップに示す印 `(carries: N)` でそう示す。そのステップの文書の項目を自分の出所として持ち、そのステップの印を落とすと警告が出る。印だけで根拠になるので、番号付きの行が無い文書の run も継続できる。`remaining.md` は各ステップの 1 行目も示す。
 - **ゲート**: 未解決のゲートはすべて持ち越す。
 - **表**: `Continues:`、`Basis:`、対応の取れない部分があればその `Warning:` の行。
 - **1 回だけ**: run を続けられるのは 1 回だけ。
 - **開始**: 承認なしで始まるのは、run の `Re-plans:` の上限（`--auto`、`--replans=N`、taskflow のタスクの Next Steps なら既定の 2）が残っていて、原因が解決の変化でなく、plan が古くなく、`--until` の範囲が解かれないままでなく、待つと述べる警告が無いときだけ。あなたが起こした作り直し（却下したゲート、割り込み、回答）も上限を使う。それ以外は提示される。
 
-**止まった run。** 文書が元の run を `next` が止めるとき、再 plan と同じ組み立てで `<run dir>/remaining.md` を書く。続けるよう頼むとそこから継続 plan が作られる: 新しい `request.md` は古いものにあなたの言葉を足したもので、あなたの言葉が文書以上に加えた作業のステップには `(basis: request)` が付く。あなたの依頼が 2 度目の承認なしで plan を始める（表は貼るが待たない）のは、表に曖昧さが無く、選択がすべて exact で、止まった run に終わりが確かめられない試行（`reservation-expired`、`abandoned`、Pi の `stop_unconfirmed`）が無く、`--until` の範囲が解かれないままでもないときだけ。それ以外は警告つきで提示され、あなたが承認する。作り直しの上限は使わず、`--auto` だけでは始まらない。taskflow のタスクの止まった run はタスクの Next Steps に書き戻され、次の plan はそこから始まる（その step-design 子は止まった run の `remaining.md` も読む）。書き戻しが拒否されて Next Steps が計画時のままなら代わりに継続 plan が使われ、タスクの Next Steps はその run が終わるまで変わらない。
+**止まった run。** 文書が元の run を `next` が止めるとき、再 plan と同じ組み立てで `<run dir>/remaining.md` を書く。続けるよう頼むとそこから継続 plan が作られる: 新しい `request.md` は古いものにあなたの言葉を足したもので、あなたの言葉が文書以上に加えた作業のステップには `(basis: request)` が付き、あなたの言葉の冒頭にある plan のトークンは新しい plan の設定になる。あなたの依頼が 2 度目の承認なしで plan を始める（表は貼るが待たない）のは、表に曖昧さが無く、選択がすべて exact で、止まった run に終わりが確かめられない試行（`reservation-expired`、`abandoned`、Pi の `stop_unconfirmed`）が無く、`--until` の範囲が解かれないままでもないときだけ。それ以外は警告つきで提示され、あなたが承認する。作り直しの上限は使わず、`--auto` だけでは始まらない。taskflow のタスクの止まった run はタスクの Next Steps に書き戻され、次の plan はそこから始まる（その step-design 子は止まった run の `remaining.md` も読む）。書き戻しが拒否されて Next Steps が計画時のままなら代わりに継続 plan が使われ、タスクの Next Steps はその run が終わるまで変わらない。
 
 ### 後続 run
 
 run が終わった、止まった、または plan を作り直した後に、さらに autonomous な作業を頼むと、**後続 run** が始まる。これは同じセッションの中の新しい run で、自分の plan と承認を持つ。前の plan を変えることはない。
 
-- **引き継ぐもの**: `--workflow`、`--decider`、`--roles` と、model・thinking・agent の要求。後続のメッセージにある要求は、引き継いだものを置き換える。plan のフラグ（`--auto`、`--replans`、`--decider`）も、後続のメッセージが自分のものを述べない限り引き継がれるので、`--auto` の run の後続は提示なしで始まる。`--until` と `--release-gates` は引き継がない: ステップの番号とゲートは plan ごとのものだから。
+- **引き継ぐもの**: `--workflow`、`--decider`、`--roles` と、model・thinking・agent の要求。後続のメッセージにある要求は、引き継いだものを置き換える。前の run が使った plan の設定（`--auto`、`--replans`、`--decider`。開始時に付けたものを含む）も、後続のメッセージが自分のものを述べない限り引き継がれるので、`--auto` の run の後続は提示なしで始まる。`--until` と `--release-gates` は引き継がない: ステップの番号とゲートは plan ごとのものだから。
 - **todolist** は、最初に当てはまる場合から取る:
   1. **あなたが渡す**: 文書、タスクファイルの名前、または作業を述べた文（「進めて」「実装して」は作業を述べていない）。
   2. **前の deliverable に番号付きリストがある**: あなたが名指したもの、なければ最後に受け入れられた `plan` の deliverable を、書かれたとおりに使う。
@@ -687,6 +695,10 @@ run が終わった、止まった、または plan を作り直した後に、�
 ### 継続されなかった作り直し
 
 plan を作り直した run が継続 plan を得られなかった場合、同じ todolist での後の起動は、その run を名指して拒否される。回避策は `KNOWN_ISSUES.md` にある。
+
+### この版より前に始めた run
+
+この版は、開始が受けた設定と、継続 plan が引き継ぐステップを記録する。それより前に作った run や plan は読まれない: 名指すと拒否され、継続できず、同じ todolist での新しい起動はそれを `Unmatched runs:` に数え、止められない。変換する手段は無い（`KNOWN_ISSUES.md`）。
 
 ## taskflow プロジェクト対応（任意）
 

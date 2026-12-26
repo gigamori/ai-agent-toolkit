@@ -158,7 +158,7 @@ test('approve starts the plan once and records the approval', () => {
   const replayed = state.replay(state.readRecords(ledgerOf(staged)));
   assert.equal(state.holds(replayed, 'start', 'r0'), true);
   const row = state.readRecords(ledgerOf(staged)).map((entry) => entry.record).find((record) => record.record === 'claim');
-  assert.deepEqual({ ...row.data, at: typeof row.data.at }, { approval: 'user-plan', evidence: 'user message: run plan r0', hash, session: null, at: 'number', until: null, released: [] });
+  assert.deepEqual({ ...row.data, at: typeof row.data.at }, { approval: 'user-plan', evidence: 'user message: run plan r0', hash, session: null, at: 'number', until: null, released: [], flags: [] });
 });
 
 test('a second approve of the same plan is refused for a human and adds no claim', () => {
@@ -566,7 +566,7 @@ test('a plan that continues a re-planned run claims the continuation once and fi
   assert.match(result.out, new RegExp(`Continues: ${slashed(prior.dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   const plan = state.readRecords(ledgerOf(next))[0].record.plan;
   assert.equal(plan.auto, 2, 'the --auto setting comes from the run it continues');
-  assert.deepEqual({ ...plan.continues, gates: undefined }, { run: slashed(prior.dir), plan: 'r0', chain: [slashed(prior.dir)], used: 1, granted: true, stopped: false, until: null, outside: [], gates: undefined, ambiguous: [], grounds: [] });
+  assert.deepEqual({ ...plan.continues, gates: undefined }, { run: slashed(prior.dir), plan: 'r0', chain: [slashed(prior.dir)], used: 1, granted: true, stopped: false, until: null, outside: [], gates: undefined, ambiguous: [], grounds: [], carried: [] });
   assert.equal(continueClaims(prior).length, 1);
   const again = stageContinue(prior);
   refused(init(again), /already continued/, 'a second continuation');
@@ -1929,6 +1929,134 @@ test('a step cannot rest on the request when the new request.md adds nothing, or
   const after = stageAdded(replanned, { mark: ' (basis: request)' });
   withRequest(replanned, after, ADDED);
   refused(init(after), /step 4 rests on request, which only a stopped run's continuation has/, 'a request after a re-plan');
+});
+
+const BULLETED = lf('# Plan', '- survey the layout', '- implement the fix', '- review the change');
+const UNMARKED_STEPS = lf('# Steps', '1. survey the layout', '2. implement the fix (split: capacity)', '   split-reason: reads other files', '3. review the change (split: capacity)', '   split-reason: reads other files');
+const CARRIED = (text, numbers) => [`${text} (carries: ${numbers}) (split: capacity)`, '   split-reason: reads other files'];
+const CARRY_ALL = lf('# Steps', '1. survey the layout (carries: 1)', ...CARRIED('2. implement the fix', 2), ...CARRIED('3. review the change', 3));
+const approveContinue = (staged, result) => cli(scriptsDir, ['approve', '--run', staged.dir, '--plan', 'r1', '--hash', hashOf(result), '--kind', 'continue-request']);
+
+function stoppedFrom(original, steps, { abandon = false, gates } = {}) {
+  const prior = stageSteps(original, steps, THREE_ITEMS, THREE_TURNS);
+  if (gates !== undefined) prior.input.gates = gates;
+  prior.file = path.join(prior.dir, 'document.md');
+  const result = init(prior);
+  assert.equal(result.status, 0, result.err);
+  assert.equal(approve(prior, hashOf(result)).status, 0);
+  if (abandon) {
+    const action = nextOf(prior);
+    recorded(prior, { kind: 'abandon', attempt: action.calls[0].attempt });
+    assert.equal(nextOf(prior).action, 'stop');
+  } else ensureStopped(prior);
+  return prior;
+}
+
+test('the steps of a plan that continues a stopped run of a document with no numbered line rest on the open steps they carry, and the continuation request starts it', () => {
+  const prior = stoppedFrom(BULLETED, UNMARKED_STEPS);
+  const next = stageContinue(prior, { steps: CARRY_ALL });
+  withRequest(prior, next, 'go on');
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(continuesOf(next).ambiguous, []);
+  assert.deepEqual(planOfRun(next).items.map((item) => [item.text, item.carries, item.origins]), [['survey the layout', [1], null], ['implement the fix', [2], null], ['review the change', [3], null]]);
+  assert.match(result.out, new RegExp(`^Carries: step 2 carries on step 2 \\(implement the fix\\) of ${escaped(slashed(prior.dir))}$`, 'm'));
+  assert.equal(approveContinue(next, result).status, 0);
+});
+
+test('carried steps do not get past an attempt of the stopped run that may still be running', () => {
+  const prior = stoppedFrom(BULLETED, UNMARKED_STEPS, { abandon: true });
+  const next = stageContinue(prior, { steps: CARRY_ALL });
+  withRequest(prior, next, 'go on');
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(continuesOf(next).ambiguous.map((note) => /may still be running/.test(note)), [true]);
+  refused(approveContinue(next, result), /cannot be matched/, 'continue-request over an attempt of unknown end');
+});
+
+test('a (carries:) mark is a continuing plan\'s, lists open steps of the run it continues in order, and a step that differs in mode from them waits for approval', () => {
+  const first = stageSteps(BULLETED, CARRY_ALL, THREE_ITEMS, THREE_TURNS);
+  const firstResult = init(first);
+  assert.equal(firstResult.status, 64, firstResult.out + firstResult.err);
+  assert.match(firstResult.err, /steps\.md step 1 carries a \(carries: \.\.\.\) mark, which only a plan that continues a run takes/);
+  const prior = stoppedFrom(BULLETED, UNMARKED_STEPS);
+  for (const [mark, pattern] of [['(carries: x)', /steps\.md step 1 \(carries: \.\.\.\) must list step numbers of the run it continues, each from 1/], ['(carries: 9)', /steps\.md step 1 carries step 9, which is no open step of the run it continues \(its open steps: 1, 2, 3\)/]]) {
+    const wrong = stageContinue(prior, { steps: lf('# Steps', `1. survey the layout ${mark}`, ...CARRIED('2. implement the fix', 2), ...CARRIED('3. review the change', 3)) });
+    const result = init(wrong);
+    assert.equal(result.status, 64, `${mark}: ${result.out}${result.err}`);
+    assert.match(result.err, pattern, mark);
+  }
+  const otherMode = stageContinue(prior, {
+    steps: CARRY_ALL,
+    items: [{ mode: 'review-dev', turns: ['01'] }, ...THREE_ITEMS.slice(1)],
+    turns: [{ key: '01', mode: 'review-dev', inputs: [] }, ...THREE_TURNS.slice(1)],
+  });
+  assert.equal(init(otherMode).status, 0);
+  assert.equal(continuesOf(otherMode).ambiguous.some((note) => /step 1 is review-dev work and carries step 1 of the run it continues, which is survey work/.test(note)), true);
+});
+
+test('a turn that carries the work a gate of the stopped run held is matched to it with no document item, so the gate carrying it must hold that turn', () => {
+  const prior = stoppedFrom(BULLETED, UNMARKED_STEPS, { gates: [{ target: '01', holds: ['02'], basis: 'implement the fix' }] });
+  const loose = stageContinue(prior, { steps: CARRY_ALL, gates: [{ target: '01', holds: ['03'], carries: '01', basis: 'review the change' }] });
+  refused(init(loose), /turn 02 carries the work of turn 02, which gate 01 held, but the gate carrying 01 does not hold it/, 'a carried gate that leaves the carried work out');
+  const held = stageContinue(prior, { steps: CARRY_ALL, gates: [{ target: '01', holds: ['02'], carries: '01' }] });
+  const result = init(held);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(continuesOf(held).ambiguous, []);
+});
+
+test('the (carries:) marks of a first line are taken together, in any order, and none is left in the step text', () => {
+  const prior = stoppedFrom(BULLETED, UNMARKED_STEPS);
+  const next = stageContinue(prior, {
+    steps: lf('# Steps', '1. survey the layout (carries: 1)', '2. implement the fix (carries: 3) (carries: 2) (split: capacity)', '   split-reason: reads other files', '3. review the change (carries: 3, 2) (split: capacity)', '   split-reason: reads other files'),
+  });
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(planOfRun(next).items.map((item) => [item.text, item.carries]), [['survey the layout', [1]], ['implement the fix', [2, 3]], ['review the change', [2, 3]]]);
+});
+
+test('a step that carries an auto step and a plain step of the run it continues merges their document items and is refused', () => {
+  const doc = lf('# Plan', '1. survey the layout', '2. auto-execute implement the fix', '3. review the change');
+  const modes = ['survey', 'auto-execute', 'review-dev'];
+  const prior = stage(doc, {
+    items: modes.map((mode, index) => ({ mode, turns: [`0${index + 1}`] })),
+    turns: modes.map((mode, index) => ({ key: `0${index + 1}`, mode, inputs: index === 0 ? [] : [`0${index}`] })),
+  });
+  const presented = init(prior);
+  assert.equal(presented.status, 0, presented.err);
+  assert.equal(approve(prior, hashOf(presented)).status, 0);
+  ensureStopped(prior);
+  const next = stageContinue(prior, {
+    steps: lf('# Steps', '1. survey the layout (carries: 1)', ...CARRIED('2. implement and review the fix', '2, 3')),
+    items: [{ mode: 'survey', turns: ['01'] }, { mode: 'execute', turns: ['02'] }],
+    turns: [{ key: '01', mode: 'survey', inputs: [] }, { key: '02', mode: 'execute', inputs: ['01'] }],
+  });
+  refused(init(next), /item 2 merges document items with different auto modes/, 'auto and plain work carried into one step');
+});
+
+test('a mark on a step the continuing plan carries, which no step keeps, is shown as dropped and stops the continuation request', () => {
+  const marked = lf('# Plan', '1. survey the layout', '2. implement the fix', '3. review the change (agent: builder)');
+  const markedSteps = lf('# Steps', '1. survey the layout', '2. implement the fix (split: capacity)', '   split-reason: reads other files', '3. review the change (agent: builder) (split: capacity)', '   split-reason: reads other files');
+  const prior = stoppedFrom(marked, markedSteps);
+  const next = stageContinue(prior, { steps: CARRY_ALL });
+  withRequest(prior, next, 'go on');
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.match(result.out, new RegExp(`^Warning: marks the document gives and no step carries \\(step 3 of ${escaped(slashed(prior.dir))}: \\(agent: builder\\)\\)`, 'm'));
+  refused(approveContinue(next, result), /no step carries these marks of the document: step 3 of/, 'continue-request over a dropped mark');
+});
+
+test('a carried step of a task takes the task items of the step it carries as its origins', () => {
+  const task = taskFileOf();
+  const prior = stageTask(task, { mode: 'steps' });
+  assert.equal(approve(prior, hashOf(init(prior))).status, 0);
+  ensureStopped(prior);
+  const next = stageContinue(prior, { steps: CARRY_ALL });
+  next.input.source.from = { file: slashed(task), heading_line: NEXT_STEPS_LINE, taskflow: true };
+  const result = init(next);
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(planOfRun(next).items.map((item) => item.origins), [[1], [2], [3]]);
+  assert.deepEqual(continuesOf(next).ambiguous, []);
 });
 
 test('an unreleased range of the run it continues is shown, and no automatic start or continue-request passes it', () => {
